@@ -1,0 +1,1058 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  Download,
+  MessageSquarePlus,
+  Pencil,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type {
+  NonFunctionalRequirementGroup,
+  ProjectRecord,
+  RequirementRecord,
+  RequirementsContent,
+} from '@/db/types';
+import {
+  approveRequirementsVersion,
+  createRevisionDraftFromVersion,
+  generateRequirementsDraft,
+  listRequirementsVersions,
+  updateDraftRequirements,
+  validateRequirementsContent,
+} from '@/orchestrator';
+import { executeGenerateDraftFlow } from '@/orchestrator/requirementsDraftFlow';
+import { humanizeErrorMessage } from '@/providers';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { LoadingBlock, LoadingButton } from '@/components/Loading';
+import { buildTextDownloadFilename } from '@/utils/plainText';
+import { formatRequirementsPlainText } from '@/utils/textExportFormatters';
+import { triggerTextDownload } from '@/utils/download';
+import { sanitizeModelOutput } from '@/engine/untrusted';
+
+interface RequirementsPageProps {
+  project: ProjectRecord | null;
+  focusVersionId?: string | null;
+  requirementsLocked?: boolean;
+  onRequestChangesInChat: (promptText: string) => void;
+  onRefreshWorkspace: () => Promise<void>;
+}
+
+function linesToArray(text: string): string[] {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function statusLabel(status: RequirementRecord['status']): { text: string; tone: string } {
+  if (status === 'approved') {
+    return { text: 'Approved', tone: 'text-[var(--ok-text)]' };
+  }
+  if (status === 'superseded') {
+    return { text: 'Earlier version', tone: 'ui-text-muted' };
+  }
+  return { text: 'Draft', tone: 'text-[var(--warn-text)]' };
+}
+
+function createdByLabel(createdBy: RequirementRecord['created_by']): string | null {
+  if (createdBy === 'orchestrator') return 'Written by Orchestrator';
+  if (createdBy === 'user') return 'Written by you';
+  return null;
+}
+
+const LOCKED_ACTION_TITLE =
+  'Locked while a team review is running or paused. Stop or reset the review on the Collaboration page first.';
+
+function formatDate(ts: number): string {
+  return new Date(ts).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function formatNfrForEdit(groups: NonFunctionalRequirementGroup[]): string {
+  return groups
+    .map((g) => `[${g.category}]\n${g.items.join('\n')}`)
+    .join('\n\n');
+}
+
+function parseNfrFromEdit(text: string): NonFunctionalRequirementGroup[] {
+  const groups: NonFunctionalRequirementGroup[] = [];
+  let current: NonFunctionalRequirementGroup | null = null;
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const headerMatch = line.match(/^\[(.+)\]$/);
+    if (headerMatch) {
+      if (current && current.items.length > 0) groups.push(current);
+      current = { category: headerMatch[1].trim(), items: [] };
+      continue;
+    }
+    if (!current) {
+      current = { category: 'General', items: [] };
+    }
+    current.items.push(line.replace(/^[-*]\s*/, ''));
+  }
+  if (current && current.items.length > 0) groups.push(current);
+  return groups;
+}
+
+export function RequirementsPage({
+  project,
+  focusVersionId,
+  requirementsLocked = false,
+  onRequestChangesInChat,
+  onRefreshWorkspace,
+}: RequirementsPageProps) {
+  const [versions, setVersions] = useState<RequirementRecord[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [cancellingGen, setCancellingGen] = useState(false);
+  const [genStatus, setGenStatus] = useState('');
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [creatingRevision, setCreatingRevision] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [confirmApproveOpen, setConfirmApproveOpen] = useState(false);
+  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; message: string } | null>(null);
+  const mountedRef = useRef(true);
+  const activeProjectIdRef = useRef<string | null>(project?.id ?? null);
+  const loadSeqRef = useRef(0);
+  const genAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genAbortRef.current?.abort();
+      genAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeProjectIdRef.current = project?.id ?? null;
+  }, [project?.id]);
+
+  // Edit mode state (drafts only)
+  const [editing, setEditing] = useState(false);
+  const [editProjectName, setEditProjectName] = useState('');
+  const [editObjective, setEditObjective] = useState('');
+  const [editProblem, setEditProblem] = useState('');
+  const [editOutcome, setEditOutcome] = useState('');
+  const [editOutputDeliverable, setEditOutputDeliverable] = useState('');
+  const [editOutputStructure, setEditOutputStructure] = useState('');
+  const [editOutputFormat, setEditOutputFormat] = useState('');
+  const [editOutputConfirmed, setEditOutputConfirmed] = useState(false);
+  const [editFunctional, setEditFunctional] = useState('');
+  const [editNfr, setEditNfr] = useState('');
+  const [editConstraints, setEditConstraints] = useState('');
+  const [editAssumptions, setEditAssumptions] = useState('');
+  const [editQuestions, setEditQuestions] = useState('');
+  const [editDecisions, setEditDecisions] = useState('');
+
+  const loadVersions = useCallback(
+    async (projectId: string, preferredId?: string | null) => {
+      const seq = ++loadSeqRef.current;
+      setLoading(true);
+      try {
+        const rows = await listRequirementsVersions(projectId);
+        if (!mountedRef.current || activeProjectIdRef.current !== projectId || loadSeqRef.current !== seq) {
+          return;
+        }
+        setVersions(rows);
+        const match =
+          (preferredId ? rows.find((r) => r.id === preferredId) : undefined) ??
+          rows[0] ??
+          null;
+        setSelectedId(match?.id ?? null);
+      } finally {
+        if (mountedRef.current && activeProjectIdRef.current === projectId && loadSeqRef.current === seq) {
+          setLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (genAbortRef.current) {
+      genAbortRef.current.abort();
+      genAbortRef.current = null;
+    }
+    setGenerating(false);
+    setCancellingGen(false);
+    setGenStatus('');
+    setSavingDraft(false);
+    setCreatingRevision(false);
+    setEditing(false);
+    setFeedback(null);
+    if (!project) {
+      loadSeqRef.current += 1;
+      setLoading(false);
+      setVersions([]);
+      setSelectedId(null);
+      return;
+    }
+    void loadVersions(project.id, focusVersionId);
+  }, [project, focusVersionId, loadVersions]);
+
+  const selected = useMemo(
+    () => versions.find((v) => v.id === selectedId) ?? null,
+    [versions, selectedId]
+  );
+
+  const approvedVersion = useMemo(
+    () => versions.find((v) => v.status === 'approved') ?? null,
+    [versions]
+  );
+  const draftVersion = useMemo(
+    () => versions.find((v) => v.status === 'draft') ?? null,
+    [versions]
+  );
+
+  function startEditing(record: RequirementRecord) {
+    setEditProjectName(record.content.project_overview.project_name);
+    setEditObjective(record.content.project_overview.objective);
+    setEditProblem(record.content.project_overview.problem);
+    setEditOutcome(record.content.project_overview.intended_outcome);
+    setEditOutputDeliverable(record.content.final_output?.deliverable ?? '');
+    setEditOutputStructure(record.content.final_output?.structure ?? '');
+    setEditOutputFormat(record.content.final_output?.format ?? '');
+    setEditOutputConfirmed(Boolean(record.content.final_output?.confirmed));
+    setEditFunctional(record.content.functional_requirements.join('\n'));
+    setEditNfr(formatNfrForEdit(record.content.non_functional_requirements));
+    setEditConstraints(record.content.constraints.join('\n'));
+    setEditAssumptions(record.content.assumptions.join('\n'));
+    setEditQuestions(record.content.open_questions.join('\n'));
+    setEditDecisions(record.content.important_decisions.join('\n'));
+    setEditing(true);
+    setFeedback(null);
+  }
+
+  async function saveDraftEdits(e: React.FormEvent) {
+    e.preventDefault();
+    if (!project || !selected || selected.status !== 'draft') return;
+
+    const deliverableTrim = editOutputDeliverable.trim();
+    const structureTrim = editOutputStructure.trim();
+    const formatTrim = editOutputFormat.trim();
+    const hasFinalOutput = Boolean(deliverableTrim || structureTrim || formatTrim);
+
+    const candidate: RequirementsContent = {
+      project_overview: {
+        project_name: editProjectName.trim(),
+        objective: editObjective.trim(),
+        problem: editProblem.trim(),
+        intended_outcome: editOutcome.trim(),
+      },
+      ...(hasFinalOutput
+        ? {
+            final_output: {
+              deliverable: deliverableTrim,
+              structure: structureTrim,
+              format: formatTrim,
+              confirmed: editOutputConfirmed,
+            },
+          }
+        : {}),
+      functional_requirements: linesToArray(editFunctional),
+      non_functional_requirements: parseNfrFromEdit(editNfr),
+      constraints: linesToArray(editConstraints),
+      assumptions: linesToArray(editAssumptions),
+      open_questions: linesToArray(editQuestions),
+      important_decisions: linesToArray(editDecisions),
+    };
+
+    const validation = validateRequirementsContent(candidate);
+    if (!validation.ok) {
+      setFeedback({
+        tone: 'error',
+        message: humanizeErrorMessage(
+          validation.errors.join(' '),
+          'Please check the highlighted sections and try saving again.'
+        ),
+      });
+      return;
+    }
+
+    if (savingDraft) return;
+    const projectId = project.id;
+    const targetId = selected.id;
+    const targetVersion = selected.version;
+    setSavingDraft(true);
+    try {
+      await updateDraftRequirements(targetId, validation.content);
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return;
+      setEditing(false);
+      await loadVersions(projectId, targetId);
+      await onRefreshWorkspace();
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({ tone: 'ok', message: `Saved your changes to Draft v${targetVersion}.` });
+      }
+    } catch (err) {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'error',
+          message: humanizeErrorMessage(err, 'Could not save your draft. Please try again.'),
+        });
+      }
+    } finally {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setSavingDraft(false);
+      }
+    }
+  }
+
+  function handleCancelGenerate() {
+    if (!genAbortRef.current || cancellingGen) return;
+    setCancellingGen(true);
+    setGenStatus('Cancelling draft...');
+    genAbortRef.current.abort();
+  }
+
+  async function handleGenerateDraft() {
+    if (!project || generating) return;
+    const projectId = project.id;
+    const controller = new AbortController();
+    genAbortRef.current = controller;
+    try {
+      await executeGenerateDraftFlow(projectId, controller, {
+        generate: generateRequirementsDraft,
+        isCurrentProject: (pid) => mountedRef.current && activeProjectIdRef.current === pid,
+        onSuccess: async (pid, draftId) => {
+          setEditing(false);
+          await loadVersions(pid, draftId);
+          await onRefreshWorkspace();
+        },
+        onStateChange: (next) => {
+          setGenerating(next.generating);
+          setCancellingGen(next.cancelling);
+          setGenStatus(next.status);
+          if (next.feedback) setFeedback(next.feedback);
+          else if (next.generating) setFeedback(null);
+        },
+        formatError: (err, fallback) =>
+          humanizeErrorMessage(typeof err === 'string' || err instanceof Error ? err : null, fallback),
+      });
+    } finally {
+      if (genAbortRef.current === controller) {
+        genAbortRef.current = null;
+      }
+    }
+  }
+
+  async function handleApprove() {
+    if (!project || !selected || selected.status !== 'draft' || approving) return;
+    const projectId = project.id;
+    setApproving(true);
+    try {
+      const approved = await approveRequirementsVersion(selected.id, 'user');
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return;
+      setConfirmApproveOpen(false);
+      setEditing(false);
+      await loadVersions(projectId, approved.id);
+      await onRefreshWorkspace();
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'ok',
+          message: `Approved version v${approved.version}. Earlier approved versions stay saved in history.`,
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'error',
+          message: humanizeErrorMessage(err, 'Could not approve this version. Please try again.'),
+        });
+        setConfirmApproveOpen(false);
+      }
+    } finally {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setApproving(false);
+      }
+    }
+  }
+
+  async function handleCreateRevision() {
+    if (!project || !selected || creatingRevision) return;
+    const projectId = project.id;
+    const sourceId = selected.id;
+    const sourceVersion = selected.version;
+    setCreatingRevision(true);
+    try {
+      const rev = await createRevisionDraftFromVersion(sourceId);
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return;
+      await loadVersions(projectId, rev.id);
+      await onRefreshWorkspace();
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'ok',
+          message: `Started Draft v${rev.version} from v${sourceVersion}. The original stays safe in history.`,
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'error',
+          message: humanizeErrorMessage(err, 'Could not start a new draft. Please try again.'),
+        });
+      }
+    } finally {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setCreatingRevision(false);
+      }
+    }
+  }
+
+  if (!project) {
+    return (
+      <div className="glass-panel mx-auto max-w-3xl rounded-2xl p-8 text-center">
+        <h1 className="ui-text text-xl font-semibold">Requirements</h1>
+        <p className="ui-text-muted mt-2 text-sm">
+          Choose a project in the sidebar to review or approve its requirements.
+        </p>
+      </div>
+    );
+  }
+
+  const statusSummary = approvedVersion
+    ? draftVersion
+      ? `Approved v${approvedVersion.version} · Draft v${draftVersion.version} waiting for review`
+      : `Approved v${approvedVersion.version}`
+    : draftVersion
+      ? `Draft v${draftVersion.version} waiting for approval`
+      : 'No draft yet';
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-5">
+      {/* Header */}
+      <header className="glass-divider flex flex-col gap-4 border-b pb-5 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="ui-text text-2xl font-semibold tracking-tight">Requirements</h1>
+          <p className="ui-text-muted mt-1 text-sm">
+            <span>{project.name}</span>
+            <span className="mx-2 opacity-60">·</span>
+            <span>{statusSummary}</span>
+          </p>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!selected}
+            title={!selected ? 'No requirements version to download yet.' : undefined}
+            onClick={() => {
+              if (!selected) return;
+              const txt = formatRequirementsPlainText(project.name, selected);
+              if (!txt) return;
+              triggerTextDownload(
+                buildTextDownloadFilename(project.name, `requirements-v${selected.version}`),
+                txt
+              );
+            }}
+            className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium disabled:opacity-50"
+          >
+            <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Download .txt</span>
+          </button>
+          <LoadingButton
+            type="button"
+            onClick={() => void handleGenerateDraft()}
+            loading={generating}
+            loadingLabel="Generating..."
+            idleIcon={<Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />}
+            disabled={requirementsLocked}
+            title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+            className="btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
+          >
+            Generate draft
+          </LoadingButton>
+        </div>
+      </header>
+
+      {requirementsLocked && (
+        <div className="notice-warn rounded-xl px-4 py-3 text-sm">
+          Approved requirements are locked while a team review is running or paused. Stop or reset
+          the review on the Collaboration page before making changes.
+        </div>
+      )}
+
+      {feedback && (
+        <div
+          role={feedback.tone === 'error' ? 'alert' : 'status'}
+          className={`flex items-start justify-between gap-3 rounded-xl px-4 py-3 text-sm ${
+            feedback.tone === 'error' ? 'notice-error' : 'notice-ok'
+          }`}
+        >
+          <span>{feedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Dismiss message"
+            className="rounded-lg p-0.5 opacity-75 hover:opacity-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {generating && (
+        <LoadingBlock
+          label={genStatus || 'Generating draft...'}
+          size="md"
+          variant="panel"
+          showStillWorking
+          onCancel={handleCancelGenerate}
+          cancelling={cancellingGen}
+        />
+      )}
+
+      {loading ? (
+        <LoadingBlock label="Loading requirements..." size="md" variant="panel" />
+      ) : versions.length === 0 ? (
+        <div className="glass-panel rounded-2xl border-dashed p-10 text-center">
+          <p className="ui-text text-base font-medium">No requirements yet</p>
+          <p className="ui-text-muted mx-auto mt-1.5 max-w-md text-sm">
+            Chat through your idea with the Orchestrator, then select Generate draft to turn the
+            conversation into a clear, reviewable brief.
+          </p>
+          <button
+            type="button"
+            onClick={() =>
+              onRequestChangesInChat(
+                'Let us clarify the core objective, functional scope, constraints, and open questions before generating a requirements draft.'
+              )
+            }
+            className="btn-secondary mt-4 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium"
+          >
+            <MessageSquarePlus className="h-4 w-4" />
+            <span>Open Orchestrator Chat</span>
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
+          {/* Version History List */}
+          <aside className="glass-panel space-y-2 rounded-2xl p-3 lg:sticky lg:top-8 lg:self-start">
+            <h2 className="ui-text-muted px-2 py-1 text-xs font-semibold">
+              Versions ({versions.length})
+            </h2>
+            <ul className="space-y-1">
+              {versions.map((ver) => {
+                const active = ver.id === selectedId;
+                const st = statusLabel(ver.status);
+                return (
+                  <li key={ver.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(ver.id);
+                        setEditing(false);
+                        setFeedback(null);
+                      }}
+                      className={`w-full rounded-xl px-3 py-2 text-left transition-colors ${
+                        active
+                          ? 'bg-[var(--glass-active-bg)] ui-text font-medium'
+                          : 'ui-text-secondary hover:bg-[var(--glass-hover-bg)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-sm font-medium">
+                        <span className="tabular-nums">v{ver.version}</span>
+                        <span className={`text-xs ${st.tone}`}>{st.text}</span>
+                      </div>
+                      <p className="ui-text-muted mt-0.5 tabular-nums text-[11px]">
+                        {formatDate(ver.approved_at ?? ver.updated_at)}
+                      </p>
+                      {createdByLabel(ver.created_by) && (
+                        <p className="ui-text-muted mt-0.5 text-[11px]">
+                          {createdByLabel(ver.created_by)}
+                        </p>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </aside>
+
+          {/* Selected version detail */}
+          {selected && (
+            <section className="glass-panel space-y-5 rounded-2xl p-5 sm:p-6">
+              <div className="glass-divider flex flex-wrap items-start justify-between gap-3 border-b pb-4">
+                <div>
+                  <h2 className="ui-text text-lg font-semibold">Version {selected.version}</h2>
+                  <p className="ui-text-muted mt-0.5 text-xs">
+                    <span className={statusLabel(selected.status).tone}>
+                      {statusLabel(selected.status).text}
+                    </span>
+                    <span className="mx-1.5">·</span>
+                    <span className="tabular-nums">Updated {formatDate(selected.updated_at)}</span>
+                    {selected.approved_at && (
+                      <>
+                        <span className="mx-1.5">·</span>
+                        <span className="tabular-nums">
+                          Approved {formatDate(selected.approved_at)}
+                        </span>
+                      </>
+                    )}
+                    {createdByLabel(selected.created_by) && (
+                      <>
+                        <span className="mx-1.5">·</span>
+                        <span>{createdByLabel(selected.created_by)}</span>
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {selected.status === 'draft' && !editing && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={requirementsLocked}
+                        title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+                        onClick={() => startEditing(selected)}
+                        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span>Edit draft</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={requirementsLocked}
+                        title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+                        onClick={() => setConfirmApproveOpen(true)}
+                        className="btn-success inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>Approve version</span>
+                      </button>
+                    </>
+                  )}
+                  {selected.status !== 'draft' && (
+                    <LoadingButton
+                      type="button"
+                      loading={creatingRevision}
+                      loadingLabel="Starting draft..."
+                      idleIcon={<Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                      disabled={requirementsLocked}
+                      title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+                      onClick={() => void handleCreateRevision()}
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                    >
+                      Start new draft
+                    </LoadingButton>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestChangesInChat(
+                        `Regarding requirements v${selected.version} (${selected.status}), please propose revisions for the following items: `
+                      )
+                    }
+                    className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                  >
+                    <MessageSquarePlus className="h-3.5 w-3.5" />
+                    <span>Discuss changes</span>
+                  </button>
+                </div>
+              </div>
+
+              {editing ? (
+                <form onSubmit={saveDraftEdits} className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                      <span>Project name</span>
+                      <input
+                        type="text"
+                        required
+                        value={editProjectName}
+                        onChange={(e) => setEditProjectName(e.target.value)}
+                        className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                      />
+                    </label>
+                    <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                      <span>Main goal</span>
+                      <input
+                        type="text"
+                        required
+                        value={editObjective}
+                        onChange={(e) => setEditObjective(e.target.value)}
+                        className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                    <span>Problem to solve</span>
+                    <textarea
+                      rows={2}
+                      required
+                      value={editProblem}
+                      onChange={(e) => setEditProblem(e.target.value)}
+                      className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                    />
+                  </label>
+
+                  <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                    <span>What success looks like</span>
+                    <textarea
+                      rows={2}
+                      required
+                      value={editOutcome}
+                      onChange={(e) => setEditOutcome(e.target.value)}
+                      className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                    />
+                  </label>
+
+                  <div className="glass-inset space-y-3 rounded-xl p-4">
+                    <div>
+                      <h3 className="ui-text text-xs font-semibold uppercase tracking-wider">
+                        Final Output
+                      </h3>
+                      <p className="ui-text-muted mt-0.5 text-xs">
+                        Defines what the Final plan produces and how you want to download it.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                        <span>What is being produced</span>
+                        <input
+                          type="text"
+                          value={editOutputDeliverable}
+                          onChange={(e) => setEditOutputDeliverable(e.target.value)}
+                          placeholder="e.g. Video script, business report, software build"
+                          className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                        />
+                      </label>
+                      <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                        <span>Preferred format</span>
+                        <input
+                          type="text"
+                          value={editOutputFormat}
+                          onChange={(e) => setEditOutputFormat(e.target.value)}
+                          placeholder="e.g. Word (.docx), PDF (.pdf), plain text (.txt)"
+                          className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                        />
+                      </label>
+                    </div>
+                    <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                      <span>Structure, length &amp; style cues</span>
+                      <textarea
+                        rows={2}
+                        value={editOutputStructure}
+                        onChange={(e) => setEditOutputStructure(e.target.value)}
+                        placeholder="e.g. 12-minute script with hook, 4 acts, B-roll notes, and sources section"
+                        className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                      />
+                    </label>
+                    <label className="ui-text-secondary inline-flex cursor-pointer items-center gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={editOutputConfirmed}
+                        onChange={(e) => setEditOutputConfirmed(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-500/50"
+                      />
+                      <span>I confirm these Final Output expectations</span>
+                    </label>
+                  </div>
+
+                  <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                    <span>Key features (one per line)</span>
+                    <textarea
+                      rows={5}
+                      required
+                      value={editFunctional}
+                      onChange={(e) => setEditFunctional(e.target.value)}
+                      className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs"
+                    />
+                  </label>
+
+                  <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                    <span>Quality goals (group with [Category] headings)</span>
+                    <textarea
+                      rows={5}
+                      value={editNfr}
+                      onChange={(e) => setEditNfr(e.target.value)}
+                      className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                      <span>Limits &amp; boundaries (one per line)</span>
+                      <textarea
+                        rows={4}
+                        value={editConstraints}
+                        onChange={(e) => setEditConstraints(e.target.value)}
+                        className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1 text-xs font-medium text-[var(--warn-text)]">
+                      <span>Assumptions — not yet confirmed (one per line)</span>
+                      <textarea
+                        rows={4}
+                        value={editAssumptions}
+                        onChange={(e) => setEditAssumptions(e.target.value)}
+                        className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs"
+                      />
+                    </label>
+                    <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                      <span>Open questions (one per line)</span>
+                      <textarea
+                        rows={4}
+                        value={editQuestions}
+                        onChange={(e) => setEditQuestions(e.target.value)}
+                        className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs"
+                      />
+                    </label>
+                    <label className="ui-text-secondary block space-y-1 text-xs font-medium">
+                      <span>Confirmed decisions (one per line)</span>
+                      <textarea
+                        rows={4}
+                        value={editDecisions}
+                        onChange={(e) => setEditDecisions(e.target.value)}
+                        className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      disabled={savingDraft}
+                      onClick={() => setEditing(false)}
+                      className="btn-secondary rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <LoadingButton
+                      type="submit"
+                      loading={savingDraft}
+                      loadingLabel="Saving..."
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
+                    >
+                      Save draft
+                    </LoadingButton>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-6 text-sm">
+                  {/* 1. Project Overview */}
+                  <div className="space-y-2">
+                    <h3 className="ui-text-muted text-xs font-semibold uppercase tracking-wider">
+                      1. Overview
+                    </h3>
+                    <dl className="glass-inset grid grid-cols-1 gap-3 rounded-xl p-4 sm:grid-cols-2">
+                      <div>
+                        <dt className="ui-text-muted text-xs">Project name</dt>
+                        <dd className="ui-text mt-0.5 font-medium">
+                          {sanitizeModelOutput(selected.content.project_overview.project_name)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="ui-text-muted text-xs">Main goal</dt>
+                        <dd className="ui-text mt-0.5">
+                          {sanitizeModelOutput(selected.content.project_overview.objective)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="ui-text-muted text-xs">Problem to solve</dt>
+                        <dd className="ui-text mt-0.5">
+                          {sanitizeModelOutput(selected.content.project_overview.problem)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="ui-text-muted text-xs">What success looks like</dt>
+                        <dd className="ui-text mt-0.5">
+                          {sanitizeModelOutput(selected.content.project_overview.intended_outcome)}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {/* Final Output */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="ui-text-muted text-xs font-semibold uppercase tracking-wider">
+                        Final Output
+                      </h3>
+                      {selected.content.final_output &&
+                        (selected.content.final_output.deliverable.trim() ||
+                          selected.content.final_output.structure.trim() ||
+                          selected.content.final_output.format.trim()) && (
+                          <span
+                            className={`text-xs font-medium ${
+                              selected.content.final_output.confirmed
+                                ? 'text-[var(--ok-text)]'
+                                : 'text-[var(--warn-text)]'
+                            }`}
+                          >
+                            {selected.content.final_output.confirmed
+                              ? 'Confirmed'
+                              : 'Proposed — awaiting confirmation'}
+                          </span>
+                        )}
+                    </div>
+                    {!selected.content.final_output ||
+                    (!selected.content.final_output.deliverable.trim() &&
+                      !selected.content.final_output.structure.trim() &&
+                      !selected.content.final_output.format.trim()) ? (
+                      <div className="glass-inset rounded-xl p-4">
+                        <p className="ui-text-muted text-sm">Not set</p>
+                      </div>
+                    ) : (
+                      <dl className="glass-inset grid grid-cols-1 gap-3 rounded-xl p-4 sm:grid-cols-2">
+                        <div>
+                          <dt className="ui-text-muted text-xs">What is being produced</dt>
+                          <dd className="ui-text mt-0.5 font-medium">
+                            {sanitizeModelOutput(selected.content.final_output.deliverable) || 'Not set'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="ui-text-muted text-xs">Preferred format</dt>
+                          <dd className="ui-text mt-0.5">
+                            {sanitizeModelOutput(selected.content.final_output.format) || 'Not set'}
+                          </dd>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <dt className="ui-text-muted text-xs">Structure, length &amp; style cues</dt>
+                          <dd className="ui-text mt-0.5">
+                            {sanitizeModelOutput(selected.content.final_output.structure) || 'Not set'}
+                          </dd>
+                        </div>
+                      </dl>
+                    )}
+                  </div>
+
+                  {/* 2. Functional Requirements */}
+                  <div className="space-y-2">
+                    <h3 className="ui-text-muted text-xs font-semibold uppercase tracking-wider">
+                      2. Key Features
+                    </h3>
+                    <ul className="ui-text-secondary list-disc space-y-1.5 pl-5">
+                      {selected.content.functional_requirements.map((item, idx) => (
+                        <li key={idx}>{sanitizeModelOutput(item)}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  {/* 3. Non-Functional Requirements */}
+                  <div className="space-y-2">
+                    <h3 className="ui-text-muted text-xs font-semibold uppercase tracking-wider">
+                      3. Quality Goals
+                    </h3>
+                    {selected.content.non_functional_requirements.length === 0 ? (
+                      <p className="ui-text-muted">None listed.</p>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {selected.content.non_functional_requirements.map((group) => (
+                          <div key={group.category} className="glass-inset rounded-xl p-3">
+                            <p className="ui-text text-xs font-semibold">
+                              {sanitizeModelOutput(group.category)}
+                            </p>
+                            <ul className="ui-text-secondary mt-1.5 list-disc space-y-1 pl-4">
+                              {group.items.map((item, idx) => (
+                                <li key={idx}>{sanitizeModelOutput(item)}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4. Constraints */}
+                  <div className="space-y-2">
+                    <h3 className="ui-text-muted text-xs font-semibold uppercase tracking-wider">
+                      4. Limits &amp; Boundaries
+                    </h3>
+                    {selected.content.constraints.length === 0 ? (
+                      <p className="ui-text-muted">None listed.</p>
+                    ) : (
+                      <ul className="ui-text-secondary list-disc space-y-1.5 pl-5">
+                        {selected.content.constraints.map((item, idx) => (
+                          <li key={idx}>{sanitizeModelOutput(item)}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* 5. Assumptions — visibly separated */}
+                  <div className="notice-warn space-y-2 rounded-xl p-4">
+                    <div>
+                      <h3 className="text-xs font-semibold uppercase tracking-wider">
+                        5. Assumptions
+                      </h3>
+                      <p className="mt-0.5 text-xs opacity-85">
+                        Kept separate from confirmed requirements until you verify them.
+                      </p>
+                    </div>
+                    {selected.content.assumptions.length === 0 ? (
+                      <p className="opacity-80">None recorded.</p>
+                    ) : (
+                      <ul className="list-disc space-y-1.5 pl-5">
+                        {selected.content.assumptions.map((item, idx) => (
+                          <li key={idx}>{sanitizeModelOutput(item)}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* 6. Open Questions */}
+                  <div className="space-y-2">
+                    <h3 className="ui-text-muted text-xs font-semibold uppercase tracking-wider">
+                      6. Open Questions
+                    </h3>
+                    {selected.content.open_questions.length === 0 ? (
+                      <p className="ui-text-muted">No open questions.</p>
+                    ) : (
+                      <ul className="ui-text-secondary list-disc space-y-1.5 pl-5">
+                        {selected.content.open_questions.map((item, idx) => (
+                          <li key={idx}>{sanitizeModelOutput(item)}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* 7. Important Decisions */}
+                  <div className="space-y-2">
+                    <h3 className="ui-text-muted text-xs font-semibold uppercase tracking-wider">
+                      7. Confirmed Decisions
+                    </h3>
+                    {selected.content.important_decisions.length === 0 ? (
+                      <p className="ui-text-muted">No confirmed decisions yet.</p>
+                    ) : (
+                      <ul className="ui-text-secondary list-disc space-y-1.5 pl-5">
+                        {selected.content.important_decisions.map((item, idx) => (
+                          <li key={idx}>{sanitizeModelOutput(item)}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmApproveOpen}
+        title={selected ? `Approve requirements v${selected.version}?` : 'Approve requirements?'}
+        description={
+          approvedVersion
+            ? `Approving this draft makes v${selected?.version} the active brief for your team. Version v${approvedVersion.version} will stay saved in history.`
+            : 'Approving this draft marks it as ready for your team to review together.'
+        }
+        confirmLabel="Approve version"
+        busy={approving}
+        onConfirm={handleApprove}
+        onCancel={() => setConfirmApproveOpen(false)}
+      />
+    </div>
+  );
+}

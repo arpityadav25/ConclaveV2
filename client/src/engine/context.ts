@@ -1,0 +1,561 @@
+import type {
+  AgentRecord,
+  LedgerItemRecord,
+  ModelSwapStep,
+  RequirementRecord,
+  RoundAgentOutputRecord,
+  RoundRecord,
+  TagRecord,
+} from '@/db/types';
+import { buildSystemPrompt } from '@/agents/prompt';
+import { estimateTokens } from '@/orchestrator/context';
+import { formatRequirementsForContext } from '@/orchestrator/requirementsLogic';
+import type { ProviderMessage } from '@/providers/types';
+import { formatHandoffNotice } from './failover';
+import { formatLedgerForContext } from './ledger';
+import {
+  AGENT_COLLAB_PROTOCOL,
+  AGENT_CROSS_REVIEW_PROTOCOL,
+  ORCHESTRATOR_LEDGER_PROTOCOL,
+} from './prompts';
+import { wrapUntrustedData } from './untrusted';
+
+function formatStructuredOutputs(outputs: RoundAgentOutputRecord[], label: string): string {
+  if (outputs.length === 0) return `${label}: None.`;
+  const blocks: string[] = [label];
+  for (const turn of outputs) {
+    if (turn.status === 'invalid' || !turn.output) {
+      blocks.push(`- ${turn.agent_name}: [INVALID TURN — skipped for this round]`);
+      continue;
+    }
+    const compact = JSON.stringify(turn.output);
+    blocks.push(`- ${turn.agent_name} (id: ${turn.agent_id}): ${compact}`);
+  }
+  return blocks.join('\n');
+}
+
+function formatSingleAgentOutput(turn: RoundAgentOutputRecord, label: string): string {
+  if (turn.status === 'invalid' || !turn.output) {
+    return `${label}\n- ${turn.agent_name}: [INVALID TURN]`;
+  }
+  return `${label}\n- ${turn.agent_name} (id: ${turn.agent_id}): ${JSON.stringify(turn.output)}`;
+}
+
+export const DEFAULT_CONTEXT_WINDOW = 16_000;
+export const TEST_MODE_CONTEXT_WINDOW = 32_000;
+
+/**
+ * Shared context-window resolution used by both previewNextTurn and runCollaborationLoop.
+ */
+export function resolveContextWindow(
+  model: { context_window?: number } | null | undefined,
+  testMode: boolean
+): number {
+  if (testMode) return TEST_MODE_CONTEXT_WINDOW;
+  const raw = model?.context_window;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw;
+  }
+  return DEFAULT_CONTEXT_WINDOW;
+}
+
+/**
+ * Computes the maximum number of raw output characters to quote in a repair
+ * retry prompt based on the model's 80% context budget (4 chars ≈ 1 token).
+ */
+export function computeRepairRawCharLimit(
+  contextWindow: number,
+  systemPrompt: string,
+  fixedPromptOverhead: string
+): number {
+  const safeWindow =
+    Number.isFinite(contextWindow) && contextWindow > 0
+      ? contextWindow
+      : DEFAULT_CONTEXT_WINDOW;
+  const budgetTokens = Math.floor(safeWindow * 0.8);
+  const usedTokens = estimateTokens(systemPrompt) + estimateTokens(fixedPromptOverhead) + 64;
+  const remainingTokens = Math.max(0, budgetTokens - usedTokens);
+  return remainingTokens * 4;
+}
+
+export interface HandoffContextInput {
+  previousModelName?: string | null;
+  step?: ModelSwapStep;
+  /**
+   * Optional explicit list of this agent's own previous structured outputs,
+   * ordered oldest -> newest. When omitted, any matching entry for input.agent.id
+   * in previousRoundOutputs is treated as the agent's most recent output.
+   */
+  agentOwnOutputs?: RoundAgentOutputRecord[];
+  /** Optional custom notice override (defaults to formatHandoffNotice). */
+  notice?: string;
+}
+
+export interface CollabContextTrimInfo {
+  estimatedTokens: number;
+  budgetTokens: number;
+  contextWindow: number;
+  trimmedPreviousOutputs: boolean;
+  trimmedOtherOutputs: boolean;
+  trimmedResolvedLedger: boolean;
+  trimmedSummary: boolean;
+  trimmedAgentOlderOutputs: boolean;
+  trimmedSections: string[];
+}
+
+export type BuildCollabContextResult =
+  | { ok: true; messages: ProviderMessage[]; trim: CollabContextTrimInfo }
+  | { ok: false; error: string; estimatedTokens: number; budgetTokens: number };
+
+export interface BuildAgentTurnContextInput {
+  agent: AgentRecord;
+  tagsById: Map<string, TagRecord>;
+  agentRules: string;
+  approvedReq: RequirementRecord;
+  ledger: LedgerItemRecord[];
+  latestSummary: string;
+  previousRoundOutputs: RoundAgentOutputRecord[];
+  currentRoundOutputs: RoundAgentOutputRecord[];
+  roundNumber: number;
+  maxRounds: number;
+  contextWindow: number;
+  phase?: 'agent_turn' | 'cross_review';
+  handoff?: HandoffContextInput | null;
+}
+
+/**
+ * Shared-memory context builder for an agent's turn.
+ * Agents receive ONLY:
+ * 1. Approved requirements
+ * 2. Current ledger (open items in full, resolved/superseded 1-line)
+ * 3. Latest rolling summary
+ * 4. Previous round's structured outputs
+ * 5. Current round's earlier structured outputs
+ * (Plus handoff notice and agent's own most recent/older outputs when handoff is set.)
+ * NEVER includes raw transcript messages.
+ *
+ * Enforces an 80% context-window budget, trimming strictly in order:
+ *   1. other agents' previous-round outputs
+ *   2. resolved/superseded ledger entries
+ *   3. rolling summary detail (short -> none)
+ *   4. agent's own older outputs (keeps most recent structured output)
+ * Never trims role prompt, approved requirements, open objections/open issues,
+ * or the agent's own most recent structured output.
+ */
+export function buildAgentTurnContext(
+  input: BuildAgentTurnContextInput
+): BuildCollabContextResult {
+  const safeWindow =
+    Number.isFinite(input.contextWindow) && input.contextWindow > 0
+      ? input.contextWindow
+      : 16_000;
+  const budgetTokens = Math.floor(safeWindow * 0.8);
+
+  const isCrossReview = input.phase === 'cross_review';
+  const baseSystem = buildSystemPrompt(input.agent, input.tagsById, input.agentRules);
+  const systemPrompt = isCrossReview
+    ? `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_CROSS_REVIEW_PROTOCOL}`
+    : `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}`;
+
+  const handoff = input.handoff ?? null;
+  const primaryTagName = input.agent.primary_tag
+    ? input.tagsById.get(input.agent.primary_tag)?.name ?? input.agent.primary_tag
+    : null;
+
+  const handoffNotice = handoff
+    ? handoff.notice ??
+      formatHandoffNotice({
+        agentName: input.agent.name,
+        primaryTagName,
+        roundNumber: input.roundNumber,
+        step: handoff.step ?? 'agent_turn',
+        previousModelName: handoff.previousModelName ?? null,
+      })
+    : null;
+
+  // Separate other agents' previous outputs from this agent's own outputs on handoff
+  const ownOutputsAll: RoundAgentOutputRecord[] = handoff
+    ? handoff.agentOwnOutputs && handoff.agentOwnOutputs.length > 0
+      ? handoff.agentOwnOutputs
+      : input.previousRoundOutputs.filter((t) => t.agent_id === input.agent.id)
+    : [];
+
+  const mostRecentOwnOutput =
+    ownOutputsAll.length > 0 ? ownOutputsAll[ownOutputsAll.length - 1] : null;
+  const olderOwnOutputs =
+    ownOutputsAll.length > 1 ? ownOutputsAll.slice(0, ownOutputsAll.length - 1) : [];
+
+  const otherPrevOutputs = isCrossReview
+    ? []
+    : handoff
+      ? input.previousRoundOutputs.filter((t) => t.agent_id !== input.agent.id)
+      : input.previousRoundOutputs;
+
+  const reqBlock = wrapUntrustedData(
+    `1. Approved Requirements (v${input.approvedReq.version})`,
+    formatRequirementsForContext(input.approvedReq.content)
+  );
+
+  const currentOutputsBlock = isCrossReview
+    ? wrapUntrustedData(
+        '4. All Agent Outputs This Round',
+        formatStructuredOutputs(input.currentRoundOutputs, 'All Agent Outputs This Round')
+      )
+    : wrapUntrustedData(
+        `5. Earlier Agent Outputs in Round ${input.roundNumber}`,
+        formatStructuredOutputs(input.currentRoundOutputs, 'Earlier Agent Outputs')
+      );
+
+  const roundHeader = isCrossReview
+    ? `Round ${input.roundNumber} of ${input.maxRounds} — Cross-Review Phase. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol and Cross-Review Protocol strictly and return ONLY JSON.`
+    : `Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol strictly and return ONLY JSON.`;
+
+  let includeOtherPrevOutputs = true;
+  let includeResolvedLedger = true;
+  let summaryMode: 'full' | 'short' | 'none' = 'full';
+  let includeOlderOwnOutputs = true;
+
+  const assembleUser = (): string => {
+    const ledgerBlock = wrapUntrustedData(
+      '2. Current Shared Ledger',
+      formatLedgerForContext(input.ledger, { includeResolved: includeResolvedLedger })
+    );
+
+    let summaryText = input.latestSummary.trim() || 'No rolling summary yet (Round 1).';
+    if (summaryMode === 'short' && summaryText.length > 320) {
+      summaryText = `${summaryText.slice(0, 320)}... [summary shortened for context budget]`;
+    } else if (summaryMode === 'none') {
+      summaryText = '[Rolling summary omitted for context budget]';
+    }
+    const summaryBlock = wrapUntrustedData('3. Latest Rolling Summary', summaryText);
+
+    const sections: string[] = [];
+    if (handoffNotice) {
+      sections.push(handoffNotice);
+    }
+    if (isCrossReview) {
+      sections.push(roundHeader, reqBlock, ledgerBlock, summaryBlock, currentOutputsBlock);
+    } else {
+      const prevLabel = handoff
+        ? "4. Other Agents' Previous Round Structured Outputs"
+        : '4. Previous Round Structured Outputs';
+      const prevBlock = includeOtherPrevOutputs
+        ? wrapUntrustedData(prevLabel, formatStructuredOutputs(otherPrevOutputs, prevLabel))
+        : `# ${prevLabel}\n[Omitted for context budget]`;
+      sections.push(roundHeader, reqBlock, ledgerBlock, summaryBlock, prevBlock, currentOutputsBlock);
+    }
+
+    const ownRecentNum = isCrossReview ? 5 : 6;
+    const ownOlderNum = isCrossReview ? 6 : 7;
+    if (handoff && mostRecentOwnOutput) {
+      sections.push(
+        wrapUntrustedData(
+          `${ownRecentNum}. Your Most Recent Structured Output (preserved across handoff)`,
+          formatSingleAgentOutput(mostRecentOwnOutput, 'Most Recent Output')
+        )
+      );
+    }
+    if (handoff && olderOwnOutputs.length > 0) {
+      sections.push(
+        includeOlderOwnOutputs
+          ? wrapUntrustedData(
+              `${ownOlderNum}. Your Older Structured Outputs`,
+              formatStructuredOutputs(olderOwnOutputs, 'Older Outputs')
+            )
+          : `# ${ownOlderNum}. Your Older Structured Outputs\n[Omitted for context budget]`
+      );
+    }
+
+    return sections.join('\n\n');
+  };
+
+  let userContent = assembleUser();
+  let estimated =
+    estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+
+  // Step 1 trim: other agents' previous-round outputs (skipped in cross-review; never trims All Agent Outputs This Round)
+  if (!isCrossReview && estimated > budgetTokens && otherPrevOutputs.length > 0) {
+    includeOtherPrevOutputs = false;
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+
+  // Step 2 trim: resolved/superseded ledger entries
+  if (estimated > budgetTokens) {
+    includeResolvedLedger = false;
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+
+  // Step 3 trim: rolling summary detail
+  if (estimated > budgetTokens && input.latestSummary.trim().length > 320) {
+    summaryMode = 'short';
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+  if (estimated > budgetTokens && input.latestSummary.trim().length > 0) {
+    summaryMode = 'none';
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+
+  // Step 4 trim: agent's own older outputs (never trims most recent own output)
+  if (estimated > budgetTokens && handoff && olderOwnOutputs.length > 0) {
+    includeOlderOwnOutputs = false;
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+
+  if (estimated > budgetTokens) {
+    return {
+      ok: false,
+      error: `Context too small for this model (estimated ${estimated.toLocaleString()} tokens exceeds 80% budget of ${budgetTokens.toLocaleString()} tokens for ${safeWindow.toLocaleString()}-token window). Approved requirements, open objections, and your most recent output cannot be trimmed.`,
+      estimatedTokens: estimated,
+      budgetTokens,
+    };
+  }
+
+  const trimmedSections: string[] = [];
+  if (!includeOtherPrevOutputs) {
+    trimmedSections.push("other agents' previous outputs");
+  }
+  if (!includeResolvedLedger) {
+    trimmedSections.push('resolved/superseded ledger entries');
+  }
+  if (summaryMode === 'short') {
+    trimmedSections.push('rolling summary detail (shortened)');
+  } else if (summaryMode === 'none') {
+    trimmedSections.push('rolling summary detail (omitted)');
+  }
+  if (!includeOlderOwnOutputs) {
+    trimmedSections.push("agent's own older outputs");
+  }
+
+  return {
+    ok: true,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    trim: {
+      estimatedTokens: estimated,
+      budgetTokens,
+      contextWindow: safeWindow,
+      trimmedPreviousOutputs: !includeOtherPrevOutputs,
+      trimmedOtherOutputs: !includeOtherPrevOutputs,
+      trimmedResolvedLedger: !includeResolvedLedger,
+      trimmedSummary: summaryMode !== 'full',
+      trimmedAgentOlderOutputs: !includeOlderOwnOutputs,
+      trimmedSections,
+    },
+  };
+}
+
+/**
+ * Computes the minimum non-trimmable token count required to hand off an agent turn
+ * (role prompt + handoff notice + requirements + open objections/issues + earlier same-round outputs + most recent own output).
+ * Used by selectFailoverCandidate() to verify a replacement model fits at 80% context budget.
+ */
+export function computeMinimumHandoffTokens(
+  input: Omit<BuildAgentTurnContextInput, 'contextWindow'>
+): number {
+  const probe = buildAgentTurnContext({
+    ...input,
+    contextWindow: 10_000_000,
+    latestSummary: '',
+    previousRoundOutputs: input.handoff
+      ? input.previousRoundOutputs.filter((t) => t.agent_id === input.agent.id)
+      : [],
+    ledger: input.ledger.filter((i) => i.status === 'open' || i.status === 'active'),
+    handoff: input.handoff
+      ? {
+          ...input.handoff,
+          agentOwnOutputs:
+            input.handoff.agentOwnOutputs && input.handoff.agentOwnOutputs.length > 0
+              ? [input.handoff.agentOwnOutputs[input.handoff.agentOwnOutputs.length - 1]]
+              : undefined,
+        }
+      : { step: 'agent_turn' },
+  });
+  return probe.ok ? probe.trim.estimatedTokens : probe.estimatedTokens;
+}
+
+export interface BuildOrchestratorUpdateContextInput {
+  orchestrator: AgentRecord;
+  orchestratorPrompt: string;
+  approvedReq: RequirementRecord;
+  ledger: LedgerItemRecord[];
+  previousSummary: string;
+  round: RoundRecord;
+  contextWindow: number;
+  handoff?: HandoffContextInput | null;
+}
+
+/**
+ * Shared-memory context builder for the orchestrator's end-of-round ledger update.
+ */
+export function buildOrchestratorUpdateContext(
+  input: BuildOrchestratorUpdateContextInput
+): BuildCollabContextResult {
+  const safeWindow =
+    Number.isFinite(input.contextWindow) && input.contextWindow > 0
+      ? input.contextWindow
+      : 16_000;
+  const budgetTokens = Math.floor(safeWindow * 0.8);
+
+  const baseSystem = buildSystemPrompt(
+    input.orchestrator,
+    {},
+    '',
+    input.orchestratorPrompt
+  );
+  const systemPrompt = `${baseSystem}\n\n${ORCHESTRATOR_LEDGER_PROTOCOL}`;
+
+  const handoff = input.handoff ?? null;
+  const handoffNotice = handoff
+    ? handoff.notice ??
+      formatHandoffNotice({
+        agentName: input.orchestrator.name,
+        primaryTagName: 'Orchestrator',
+        roundNumber: input.round.number,
+        step: handoff.step ?? 'orchestrator_update',
+        previousModelName: handoff.previousModelName ?? null,
+      })
+    : null;
+
+  const reqBlock = wrapUntrustedData(
+    `Approved Requirements (v${input.approvedReq.version})`,
+    formatRequirementsForContext(input.approvedReq.content)
+  );
+
+  const crossReviewOutputs = input.round.cross_review_outputs ?? [];
+  const outputsBody =
+    crossReviewOutputs.length > 0
+      ? [
+          formatStructuredOutputs(
+            input.round.agent_outputs,
+            `Phase 1 — Initial Agent Turns (Round ${input.round.number})`
+          ),
+          '',
+          formatStructuredOutputs(
+            crossReviewOutputs,
+            `Phase 2 — Cross-Review Turns (Round ${input.round.number})`
+          ),
+        ].join('\n')
+      : formatStructuredOutputs(input.round.agent_outputs, 'Round Outputs');
+
+  const outputsBlock = wrapUntrustedData(
+    `Structured Agent Outputs from Round ${input.round.number}`,
+    outputsBody
+  );
+
+  let includeResolvedLedger = true;
+  let summaryMode: 'full' | 'short' | 'none' = 'full';
+
+  const assembleUser = (): string => {
+    const ledgerBlock = wrapUntrustedData(
+      'Current Shared Ledger',
+      formatLedgerForContext(input.ledger, { includeResolved: includeResolvedLedger })
+    );
+
+    let summaryText = input.previousSummary.trim() || 'None yet (this is Round 1).';
+    if (summaryMode === 'short' && summaryText.length > 320) {
+      summaryText = `${summaryText.slice(0, 320)}... [shortened for context budget]`;
+    } else if (summaryMode === 'none') {
+      summaryText = '[Previous summary omitted for context budget]';
+    }
+
+    const sections: string[] = [];
+    if (handoffNotice) {
+      sections.push(handoffNotice);
+    }
+    sections.push(
+      `End of Round ${input.round.number} of ${input.round.max_rounds}. Produce ledger_operations and an updated rolling_summary (max 300 words).`,
+      reqBlock,
+      ledgerBlock,
+      wrapUntrustedData('Previous Rolling Summary', summaryText),
+      outputsBlock
+    );
+
+    return sections.join('\n\n');
+  };
+
+  let userContent = assembleUser();
+  let estimated =
+    estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+
+  if (estimated > budgetTokens) {
+    includeResolvedLedger = false;
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+  if (estimated > budgetTokens && input.previousSummary.trim().length > 320) {
+    summaryMode = 'short';
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+  if (estimated > budgetTokens && input.previousSummary.trim().length > 0) {
+    summaryMode = 'none';
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+
+  if (estimated > budgetTokens) {
+    return {
+      ok: false,
+      error: `Context too small for this model (estimated ${estimated.toLocaleString()} tokens exceeds 80% budget of ${budgetTokens.toLocaleString()} tokens).`,
+      estimatedTokens: estimated,
+      budgetTokens,
+    };
+  }
+
+  const trimmedSections: string[] = [];
+  if (!includeResolvedLedger) {
+    trimmedSections.push('resolved/superseded ledger entries');
+  }
+  if (summaryMode === 'short') {
+    trimmedSections.push('rolling summary detail (shortened)');
+  } else if (summaryMode === 'none') {
+    trimmedSections.push('rolling summary detail (omitted)');
+  }
+
+  return {
+    ok: true,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    trim: {
+      estimatedTokens: estimated,
+      budgetTokens,
+      contextWindow: safeWindow,
+      trimmedPreviousOutputs: false,
+      trimmedOtherOutputs: false,
+      trimmedResolvedLedger: !includeResolvedLedger,
+      trimmedSummary: summaryMode !== 'full',
+      trimmedAgentOlderOutputs: false,
+      trimmedSections,
+    },
+  };
+}
+
+export function computeMinimumOrchestratorHandoffTokens(
+  input: Omit<BuildOrchestratorUpdateContextInput, 'contextWindow'>
+): number {
+  const probe = buildOrchestratorUpdateContext({
+    ...input,
+    contextWindow: 10_000_000,
+    previousSummary: '',
+    ledger: input.ledger.filter((i) => i.status === 'open' || i.status === 'active'),
+    handoff: input.handoff ?? { step: 'orchestrator_update' },
+  });
+  return probe.ok ? probe.trim.estimatedTokens : probe.estimatedTokens;
+}

@@ -1,0 +1,1293 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Copy,
+  Download,
+  Edit3,
+  RefreshCw,
+  Save,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type {
+  CollabRunRecord,
+  FinalOutputMode,
+  FinalOutputPartKey,
+  FinalOutputRecord,
+  LedgerItemRecord,
+  ModelSwapRecord,
+  RequirementRecord,
+  RoundRecord,
+} from '@/db/types';
+import {
+  FINAL_OUTPUT_MODE_LABELS,
+  FINAL_OUTPUT_PART_KEYS,
+  buildExportFilename,
+  buildStructuredExportJson,
+  buildUnresolvedLedgerList,
+  formatConsolidatedPromptMarkdown,
+  formatFullResultMarkdown,
+  generateFinalOutput,
+  getFinalOutputFailureSummary,
+  getFinalOutputMode,
+  getFinalOutputPartLabels,
+  getFinalOutputSectionSlug,
+  getFirstFailedFinalOutputPart,
+  getMissingFinalOutputParts,
+  getPendingBlockedReason,
+  hasWrittenFinalOutputContent,
+  inferFinalOutputMode,
+  regenerateFinalOutputPart,
+  retryMissingFinalOutputParts,
+  saveFinalOutputPartEdit,
+} from '@/engine';
+import { estimateTokens } from '@/orchestrator/context';
+import { humanizeErrorMessage } from '@/providers';
+import { buildTextDownloadFilename, markdownToPlainText } from '@/utils/plainText';
+import { formatFinalPlanSectionPlainText } from '@/utils/textExportFormatters';
+import { triggerBlobDownload, triggerFileDownload, triggerTextDownload } from '@/utils/download';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { LoadingButton } from '@/components/Loading';
+import { MarkdownContent } from '@/components/MarkdownContent';
+import { sanitizeModelOutput } from '@/engine/untrusted';
+
+interface FinalOutputTabProps {
+  projectId: string;
+  projectName: string;
+  runState: CollabRunRecord | null;
+  ledger: LedgerItemRecord[];
+  rounds: RoundRecord[];
+  modelSwaps: ModelSwapRecord[];
+  outputs: FinalOutputRecord[];
+  approvedReq?: RequirementRecord | null;
+  collabTestMode: boolean;
+  hasOrchestratorModel: boolean;
+  onRefresh: () => Promise<void>;
+}
+
+export function getFinalPlanFailureBannerText(
+  record: Pick<FinalOutputRecord, 'version' | 'status' | 'part_status' | 'source' | 'mode'>,
+  aborted = false
+): string {
+  if (aborted) {
+    return record.status === 'partial'
+      ? `Cancelled final plan v${record.version}. Finished sections were saved as partial.`
+      : `Cancelled final plan v${record.version} before any section was written.`;
+  }
+  const summary = getFinalOutputFailureSummary(record);
+  if (summary) {
+    const labels = getFinalOutputPartLabels(getFinalOutputMode(record));
+    const label = labels[summary.part];
+    const reason = humanizeErrorMessage(summary.message, 'Please try again.');
+    if (record.status === 'partial') {
+      return `Saved part of final plan v${record.version} — ${label}: ${reason}`;
+    }
+    return `Could not finish final plan v${record.version} — ${label}: ${reason}`;
+  }
+  if (record.status === 'partial') {
+    return `Saved part of final plan v${record.version}. You can retry missing sections below.`;
+  }
+  return `Could not finish final plan v${record.version}. Please try again.`;
+}
+
+function getDefaultActivePart(record: FinalOutputRecord | undefined | null): FinalOutputPartKey {
+  if (!record) return 'development_prompt';
+  const failed = getFirstFailedFinalOutputPart(record);
+  if (failed) return failed;
+  if (getFinalOutputMode(record) === 'document') return 'architecture';
+  return 'development_prompt';
+}
+
+export function FinalOutputTab({
+  projectId,
+  projectName,
+  runState,
+  ledger,
+  rounds,
+  modelSwaps,
+  outputs,
+  approvedReq = null,
+  collabTestMode,
+  hasOrchestratorModel,
+  onRefresh,
+}: FinalOutputTabProps) {
+  const inferredMode = useMemo(
+    () => inferFinalOutputMode(approvedReq?.content, projectName),
+    [approvedReq?.content, projectName]
+  );
+  const [selectedMode, setSelectedMode] = useState<FinalOutputMode>(inferredMode);
+  const [modeTouchedByUser, setModeTouchedByUser] = useState(false);
+
+  useEffect(() => {
+    setModeTouchedByUser(false);
+    setSelectedMode(inferredMode);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!modeTouchedByUser) {
+      setSelectedMode(inferredMode);
+    }
+  }, [inferredMode, modeTouchedByUser]);
+
+  const [selectedId, setSelectedId] = useState<string | null>(outputs[0]?.id ?? null);
+  const [activePart, setActivePart] = useState<FinalOutputPartKey>(() =>
+    getDefaultActivePart(outputs[0])
+  );
+  const [generating, setGenerating] = useState(false);
+  const [liveStatus, setLiveStatus] = useState('');
+  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+  const [exportWarning, setExportWarning] = useState<string | null>(null);
+  const [moreFormatsOpen, setMoreFormatsOpen] = useState(false);
+  const [editingPart, setEditingPart] = useState<FinalOutputPartKey | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [regenPart, setRegenPart] = useState<FinalOutputPartKey | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [pendingNav, setPendingNav] = useState<
+    | { kind: 'version'; id: string }
+    | { kind: 'part'; part: FinalOutputPartKey }
+    | null
+  >(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const partTabRefs = useRef<Partial<Record<FinalOutputPartKey, HTMLButtonElement | null>>>({});
+  const lastAutoSelectedKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!moreFormatsOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreFormatsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreFormatsOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreFormatsOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (outputs.length === 0) {
+      setSelectedId(null);
+      return;
+    }
+    if (!selectedId || !outputs.some((o) => o.id === selectedId)) {
+      setSelectedId(outputs[0].id);
+    }
+  }, [outputs, selectedId]);
+
+  useEffect(() => {
+    setEditingPart(null);
+    setEditDraft('');
+  }, [projectId, selectedId, activePart]);
+
+  const currentRecord = useMemo(
+    () => outputs.find((o) => o.id === selectedId) ?? outputs[0] ?? null,
+    [outputs, selectedId]
+  );
+  const currentMode: FinalOutputMode = getFinalOutputMode(currentRecord);
+  const partLabels = useMemo(() => getFinalOutputPartLabels(currentMode), [currentMode]);
+  const primaryDeliverableKey: FinalOutputPartKey =
+    currentMode === 'document' ? 'architecture' : 'development_prompt';
+
+  // Auto-open the first failed section whenever a settled failed/partial record is opened.
+  useEffect(() => {
+    if (!currentRecord || currentRecord.status === 'generating') return;
+    const failedPart = getFirstFailedFinalOutputPart(currentRecord);
+    if (!failedPart) return;
+    const autoKey = `${currentRecord.id}:${currentRecord.status}:${failedPart}`;
+    if (lastAutoSelectedKeyRef.current === autoKey) return;
+    lastAutoSelectedKeyRef.current = autoKey;
+    setActivePart(failedPart);
+  }, [currentRecord]);
+
+  const hasUnsavedEdit = Boolean(
+    editingPart && currentRecord && editDraft !== sanitizeModelOutput(currentRecord[editingPart])
+  );
+
+  function requestVersionChange(nextId: string) {
+    if (nextId === currentRecord?.id) return;
+    if (hasUnsavedEdit) {
+      setPendingNav({ kind: 'version', id: nextId });
+      return;
+    }
+    setSelectedId(nextId);
+  }
+
+  function requestPartChange(nextPart: FinalOutputPartKey, focusTab = false) {
+    if (nextPart === activePart) return;
+    if (hasUnsavedEdit) {
+      setPendingNav({ kind: 'part', part: nextPart });
+      return;
+    }
+    setActivePart(nextPart);
+    if (focusTab) {
+      partTabRefs.current[nextPart]?.focus();
+    }
+  }
+
+  function confirmPendingNav() {
+    if (!pendingNav) return;
+    const target = pendingNav;
+    setPendingNav(null);
+    setEditingPart(null);
+    setEditDraft('');
+    if (target.kind === 'version') {
+      setSelectedId(target.id);
+    } else {
+      setActivePart(target.part);
+    }
+  }
+
+  const isRunActive = runState?.status === 'running' || runState?.status === 'paused';
+  const canGenerateReason = useMemo(() => {
+    if (isRunActive) {
+      return `Finish or stop the current review first before creating the final plan.`;
+    }
+    if (runState?.status !== 'ended') {
+      return 'Complete a team review first to turn the discussion into a final plan.';
+    }
+    if (ledger.length === 0) {
+      return 'Run a review that produces notes or decisions before creating the final plan.';
+    }
+    if (!collabTestMode && !hasOrchestratorModel) {
+      return 'Pick a model for the Orchestrator on the Agents page (or turn on practice mode in Settings).';
+    }
+    return null;
+  }, [isRunActive, runState?.status, ledger.length, collabTestMode, hasOrchestratorModel]);
+
+  const primaryText = currentRecord ? sanitizeModelOutput(currentRecord[primaryDeliverableKey]) : '';
+  const primaryChars = primaryText.length;
+  const primaryTokens = estimateTokens(primaryText);
+
+  const unresolvedItems = useMemo(() => buildUnresolvedLedgerList(ledger), [ledger]);
+
+  async function handleCopy(key: string, text: string) {
+    const clean = sanitizeModelOutput(text);
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      setCopiedKey(key);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    } catch {
+      setFeedback({
+        tone: 'error',
+        text: 'Could not copy automatically. Please select the text and copy it.',
+      });
+    }
+  }
+
+  function handleCancelGeneration() {
+    if (!abortRef.current || cancelling) return;
+    setCancelling(true);
+    setLiveStatus('Cancelling final plan generation...');
+    abortRef.current.abort();
+  }
+
+  async function handleGenerateNew() {
+    if (generating || canGenerateReason) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setCancelling(false);
+    setGenerating(true);
+    setFeedback(null);
+    setLiveStatus('Writing your final plan...');
+    try {
+      const created = await generateFinalOutput(
+        projectId,
+        {
+          signal: controller.signal,
+          onStatus: (msg) => setLiveStatus(msg),
+          onUpdate: async (rec) => {
+            setSelectedId(rec.id);
+            await onRefresh();
+          },
+        },
+        {},
+        { mode: selectedMode }
+      );
+      setSelectedId(created.id);
+      await onRefresh();
+      if (created.status === 'complete') {
+        const fbCount = created.source.deterministic_fallback_ids?.length ?? 0;
+        setFeedback({
+          tone: 'ok',
+          text:
+            fbCount > 0
+              ? `Created final plan v${created.version} (included ${fbCount} open item(s) straight from your notes).`
+              : `Created final plan v${created.version}.`,
+        });
+      } else {
+        const failedPart = getFirstFailedFinalOutputPart(created);
+        if (failedPart) {
+          lastAutoSelectedKeyRef.current = `${created.id}:${created.status}:${failedPart}`;
+          setActivePart(failedPart);
+        }
+        setFeedback({
+          tone: 'error',
+          text: getFinalPlanFailureBannerText(created, controller.signal.aborted),
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: humanizeErrorMessage(err, 'Could not create the final plan. Please try again.'),
+      });
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setCancelling(false);
+      setGenerating(false);
+      setLiveStatus('');
+    }
+  }
+
+  async function handleRetryMissing() {
+    if (!currentRecord || generating || canGenerateReason) return;
+    const toRetry = getMissingFinalOutputParts(currentRecord);
+    if (toRetry.length === 0) return;
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setCancelling(false);
+    setGenerating(true);
+    setFeedback(null);
+    setLiveStatus(`Retrying ${toRetry.length} missing section(s)...`);
+    try {
+      const created = await retryMissingFinalOutputParts(projectId, currentRecord.id, {
+        signal: controller.signal,
+        onStatus: (msg) => setLiveStatus(msg),
+        onUpdate: async (rec) => {
+          setSelectedId(rec.id);
+          await onRefresh();
+        },
+      });
+      setSelectedId(created.id);
+      await onRefresh();
+      if (created.status === 'complete') {
+        setFeedback({
+          tone: 'ok',
+          text: `Finished final plan v${created.version}. Version v${currentRecord.version} stays saved.`,
+        });
+      } else {
+        const failedPart = getFirstFailedFinalOutputPart(created);
+        if (failedPart) {
+          lastAutoSelectedKeyRef.current = `${created.id}:${created.status}:${failedPart}`;
+          setActivePart(failedPart);
+        }
+        setFeedback({
+          tone: 'error',
+          text: getFinalPlanFailureBannerText(created, controller.signal.aborted),
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: humanizeErrorMessage(err, 'Could not retry missing sections. Please try again.'),
+      });
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setCancelling(false);
+      setGenerating(false);
+      setLiveStatus('');
+    }
+  }
+
+  async function handleRegeneratePartConfirm(part: FinalOutputPartKey) {
+    if (!currentRecord || generating) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setCancelling(false);
+    setRegenPart(null);
+    setGenerating(true);
+    setFeedback(null);
+    setLiveStatus(`Rewriting ${partLabels[part]}...`);
+    try {
+      const created = await regenerateFinalOutputPart(projectId, currentRecord.id, part, {
+        signal: controller.signal,
+        onStatus: (msg) => setLiveStatus(msg),
+        onUpdate: async (rec) => {
+          setSelectedId(rec.id);
+          await onRefresh();
+        },
+      });
+      setSelectedId(created.id);
+      setActivePart(part);
+      await onRefresh();
+      if (created.part_status[part] === 'complete') {
+        setFeedback({
+          tone: 'ok',
+          text: `Updated ${partLabels[part]} as v${created.version}. Version v${currentRecord.version} stays saved.`,
+        });
+      } else if (created.part_status[part] === 'partial') {
+        setFeedback({
+          tone: 'error',
+          text: controller.signal.aborted
+            ? `Cancelled rewriting ${partLabels[part]} (saved as partial in v${created.version}).`
+            : `${partLabels[part]} was saved as partial in v${created.version} (hit token limit). You can rewrite it again below.`,
+        });
+      } else {
+        setFeedback({
+          tone: 'error',
+          text: humanizeErrorMessage(
+            created.source.part_errors?.[part],
+            `Could not rewrite ${partLabels[part]}. Please try again.`
+          ),
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: humanizeErrorMessage(err, 'Could not rewrite this section. Please try again.'),
+      });
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setCancelling(false);
+      setGenerating(false);
+      setLiveStatus('');
+    }
+  }
+
+  async function handleSaveEdit() {
+    if (!currentRecord || !editingPart || savingEdit) return;
+    setSavingEdit(true);
+    setFeedback(null);
+    try {
+      await saveFinalOutputPartEdit(currentRecord.id, editingPart, editDraft);
+      setEditingPart(null);
+      await onRefresh();
+      setFeedback({
+        tone: 'ok',
+        text: `Saved your edits to ${partLabels[editingPart]} (v${currentRecord.version}).`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: humanizeErrorMessage(err, 'Could not save your edits. Please try again.'),
+      });
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  function handleExportFullMd() {
+    if (!currentRecord) return;
+    setMoreFormatsOpen(false);
+    const filename = buildExportFilename(projectName, currentRecord.version, 'full_md', currentMode);
+    triggerFileDownload(
+      filename,
+      formatFullResultMarkdown(projectName, currentRecord),
+      'text/markdown;charset=utf-8'
+    );
+  }
+
+  function handleExportFullTxt() {
+    if (!currentRecord || !hasWrittenFinalOutputContent(currentRecord)) return;
+    const filename = buildTextDownloadFilename(projectName, 'final-plan');
+    const txt = markdownToPlainText(formatFullResultMarkdown(projectName, currentRecord));
+    triggerTextDownload(filename, txt);
+  }
+
+  function handleExportPromptMd() {
+    if (!currentRecord || !primaryText.trim()) return;
+    setMoreFormatsOpen(false);
+    const filename = buildExportFilename(projectName, currentRecord.version, 'prompt_md', currentMode);
+    triggerFileDownload(
+      filename,
+      formatConsolidatedPromptMarkdown(currentRecord),
+      'text/markdown;charset=utf-8'
+    );
+  }
+
+  function handleExportPromptTxt() {
+    if (!currentRecord || !primaryText.trim()) return;
+    const filename = buildTextDownloadFilename(
+      projectName,
+      currentMode === 'document' ? 'final-deliverable' : 'final-prompt'
+    );
+    const txt = markdownToPlainText(formatConsolidatedPromptMarkdown(currentRecord));
+    triggerTextDownload(filename, txt);
+  }
+
+  function handleExportSectionTxt() {
+    if (!currentRecord || !activePartText.trim()) return;
+    const filename = buildTextDownloadFilename(
+      projectName,
+      getFinalOutputSectionSlug(activePart, currentMode)
+    );
+    const txt = formatFinalPlanSectionPlainText(projectName, currentRecord, activePart);
+    if (!txt) return;
+    triggerTextDownload(filename, txt);
+  }
+
+  async function handleBinaryExport(
+    scope: 'full' | 'section',
+    format: 'docx' | 'pdf'
+  ) {
+    if (!currentRecord || exportingKey) return;
+    const key = `${scope}-${format}`;
+    setExportingKey(key);
+    setExportWarning(null);
+    try {
+      const mod = await import('@/utils/documentExport');
+      const payload =
+        scope === 'full'
+          ? mod.buildFullVersionExportDocument(projectName, currentRecord)
+          : mod.buildSectionExportDocument(projectName, currentRecord, activePart);
+      if (!payload) return;
+      const result =
+        format === 'docx'
+          ? await mod.generateDocxExport(payload)
+          : await mod.generatePdfExport(payload);
+      triggerBlobDownload(result.filename, result.blob);
+      if (result.warning) {
+        setExportWarning(result.warning);
+      }
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: humanizeErrorMessage(
+          err,
+          `Could not create the ${format === 'docx' ? 'Word' : 'PDF'} file. Try downloading Plain text (.txt) instead.`
+        ),
+      });
+    } finally {
+      setExportingKey(null);
+    }
+  }
+
+  function handleExportJson() {
+    if (!currentRecord) return;
+    setMoreFormatsOpen(false);
+    const filename = buildExportFilename(projectName, currentRecord.version, 'structured_json', currentMode);
+    const json = buildStructuredExportJson(
+      projectName,
+      currentRecord,
+      unresolvedItems,
+      rounds,
+      modelSwaps
+    );
+    triggerFileDownload(filename, json, 'application/json;charset=utf-8');
+  }
+
+  const activePartText = currentRecord ? sanitizeModelOutput(currentRecord[activePart]) : '';
+  const activePartStatus = currentRecord?.part_status[activePart] ?? 'pending';
+  const activePartError = currentRecord?.source.part_errors?.[activePart] ?? null;
+  const activePartWarnings = currentRecord?.source.warnings?.[activePart] ?? [];
+  const hasAnyPlanContent = currentRecord ? hasWrittenFinalOutputContent(currentRecord) : false;
+  const missingParts = currentRecord ? getMissingFinalOutputParts(currentRecord) : [];
+  const firstFailedPart = currentRecord ? getFirstFailedFinalOutputPart(currentRecord) : null;
+  const pendingBlockedReason = currentRecord
+    ? getPendingBlockedReason(currentRecord, activePart)
+    : null;
+  const showPersistentFailureBanner =
+    !generating &&
+    !feedback &&
+    currentRecord &&
+    (currentRecord.status === 'failed' || currentRecord.status === 'partial') &&
+    Boolean(firstFailedPart);
+
+  return (
+    <div className="space-y-4">
+      {/* Generation toolbar */}
+      <section className="glass-panel space-y-3 rounded-2xl p-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <h2 className="ui-text text-sm font-semibold">
+              {selectedMode === 'document' || currentMode === 'document'
+                ? 'Final deliverable'
+                : 'Final plan & build prompt'}
+            </h2>
+            <p className="ui-text-muted mt-0.5 text-xs">
+              {canGenerateReason
+                ? canGenerateReason
+                : selectedMode === 'document'
+                  ? 'Produces the requested deliverable, lists assumptions and open issues, and includes notes for the creator.'
+                  : 'Creates the final plan, lists any open trade-offs, and writes one ready-to-paste prompt.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {outputs.length > 0 && (
+              <label className="ui-text-muted inline-flex items-center gap-1.5 text-xs font-medium">
+                <span>Version</span>
+                <select
+                  aria-label="Final output version"
+                  value={currentRecord?.id ?? ''}
+                  onChange={(e) => requestVersionChange(e.target.value)}
+                  className="glass-input rounded-xl px-2.5 py-1.5 text-xs"
+                >
+                  {outputs.map((o) => {
+                    const m = getFinalOutputMode(o);
+                    return (
+                      <option key={o.id} value={o.id}>
+                        {m === 'document'
+                          ? `v${o.version} · document · ${o.status}`
+                          : `v${o.version} · ${o.status}`}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            )}
+
+            <label
+              className="ui-text-muted inline-flex items-center gap-1.5 text-xs font-medium"
+              title={
+                selectedMode === inferredMode
+                  ? 'Suggested from your project requirements — you can change it before creating a new version.'
+                  : 'Custom mode override for the next version.'
+              }
+            >
+              <span>Mode</span>
+              <select
+                aria-label="Final plan mode"
+                disabled={generating}
+                value={selectedMode}
+                onChange={(e) => {
+                  setModeTouchedByUser(true);
+                  setSelectedMode(e.target.value as FinalOutputMode);
+                }}
+                className="glass-input rounded-xl px-2.5 py-1.5 text-xs disabled:opacity-50"
+              >
+                <option value="software_build">Software build</option>
+                <option value="document">Written deliverable</option>
+              </select>
+            </label>
+
+            {generating && (
+              <button
+                type="button"
+                disabled={cancelling}
+                aria-busy={cancelling || undefined}
+                onClick={handleCancelGeneration}
+                className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>{cancelling ? 'Cancelling...' : 'Cancel'}</span>
+              </button>
+            )}
+
+            {currentRecord && missingParts.length > 0 && !generating && (
+              <button
+                type="button"
+                disabled={Boolean(canGenerateReason)}
+                title={
+                  canGenerateReason ??
+                  `Regenerate only: ${missingParts.map((k) => partLabels[k]).join(', ')}`
+                }
+                onClick={() => void handleRetryMissing()}
+                className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Retry missing sections</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={generating || Boolean(canGenerateReason)}
+              aria-busy={generating || undefined}
+              title={canGenerateReason ?? 'Create a new final plan version'}
+              onClick={() => void handleGenerateNew()}
+              className="btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>
+                {generating
+                  ? 'Writing...'
+                  : outputs.length > 0
+                    ? 'Create new version'
+                    : 'Create final plan'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {liveStatus && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="notice-info rounded-xl px-3 py-2 text-xs font-medium"
+          >
+            {liveStatus}
+          </div>
+        )}
+
+        {feedback && (
+          <div
+            role={feedback.tone === 'error' ? 'alert' : 'status'}
+            className={`flex items-start justify-between gap-2 rounded-xl px-3 py-2 text-xs ${
+              feedback.tone === 'error' ? 'notice-error' : 'notice-ok'
+            }`}
+          >
+            <span className="min-w-0 break-words">{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              aria-label="Dismiss message"
+              className="shrink-0 opacity-75 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {showPersistentFailureBanner && currentRecord && (
+          <div
+            role="alert"
+            className="notice-error flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+          >
+            <span className="min-w-0 break-words">
+              {getFinalPlanFailureBannerText(currentRecord, false)}
+            </span>
+          </div>
+        )}
+
+        {exportWarning && (
+          <div
+            role="alert"
+            className="notice-warn flex items-start justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+          >
+            <span className="flex min-w-0 items-start gap-1.5 break-words">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{exportWarning}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setExportWarning(null)}
+              aria-label="Dismiss warning"
+              className="shrink-0 opacity-75 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </section>
+
+      {!currentRecord ? (
+        <div className="glass-panel ui-text-muted rounded-2xl border-dashed p-10 text-center text-sm">
+          No final plan yet. Finish a team review and select &ldquo;Create final plan&rdquo;.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Status line + prominent copy prompt + exports */}
+          <section className="glass-panel space-y-3 rounded-2xl p-4">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="ui-text-muted space-y-1 text-xs">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="ui-text font-semibold">v{currentRecord.version}</span>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={`capitalize font-medium ${
+                      currentRecord.status === 'complete'
+                        ? 'text-[var(--ok-text)]'
+                        : currentRecord.status === 'failed'
+                          ? 'text-[var(--danger-text)]'
+                          : 'text-[var(--warn-text)]'
+                    }`}
+                  >
+                    {currentRecord.status}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{FINAL_OUTPUT_MODE_LABELS[currentMode]}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {(currentRecord.source.end_reason ?? 'finished').replace(/_/g, ' ')}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">{currentRecord.source.rounds} round(s)</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">
+                    {currentRecord.source.unresolved_ids.length} open item(s)
+                  </span>
+                  {currentRecord.edited_at && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>Edited {new Date(currentRecord.edited_at).toLocaleString()}</span>
+                    </>
+                  )}
+                </div>
+                <p>
+                  Written with:{' '}
+                  {Object.keys(currentRecord.source.models_used).length > 0
+                    ? Object.entries(currentRecord.source.models_used)
+                        .map(
+                          ([k, v]) =>
+                            `${partLabels[k as FinalOutputPartKey] ?? k}: ${v}`
+                        )
+                        .join(' · ')
+                    : 'Not recorded'}
+                </p>
+                {currentRecord.source.deterministic_fallback_ids &&
+                  currentRecord.source.deterministic_fallback_ids.length > 0 && (
+                    <p className="flex items-center gap-1 text-[var(--warn-text)]">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        Included directly from notes:{' '}
+                        {currentRecord.source.deterministic_fallback_ids.join(', ')}
+                      </span>
+                    </p>
+                  )}
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <span className="ui-text-muted font-mono text-[11px] tabular-nums">
+                  {primaryChars.toLocaleString()} chars · ~{primaryTokens.toLocaleString()} tokens
+                </span>
+                <button
+                  type="button"
+                  disabled={!primaryText.trim()}
+                  onClick={() => void handleCopy('prominent_prompt', primaryText)}
+                  className="btn-success inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-medium disabled:opacity-50"
+                >
+                  {copiedKey === 'prominent_prompt' ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      <span>
+                        {currentMode === 'document' ? 'Copied deliverable' : 'Copied prompt'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>
+                        {currentMode === 'document' ? 'Copy final deliverable' : 'Copy final prompt'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Client-side export downloads */}
+            <div className="glass-divider flex flex-wrap items-center gap-2 border-t pt-3">
+              <span className="ui-text-muted mr-1 text-xs font-medium">Download:</span>
+              <button
+                type="button"
+                disabled={!hasAnyPlanContent || exportingKey !== null}
+                title={
+                  hasAnyPlanContent
+                    ? 'Download the full version as a Word document'
+                    : 'No written content to download yet.'
+                }
+                onClick={() => void handleBinaryExport('full', 'docx')}
+                className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{exportingKey === 'full-docx' ? 'Preparing...' : 'Word (.docx)'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!hasAnyPlanContent || exportingKey !== null}
+                title={
+                  hasAnyPlanContent
+                    ? 'Download the full version as a PDF'
+                    : 'No written content to download yet.'
+                }
+                onClick={() => void handleBinaryExport('full', 'pdf')}
+                className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{exportingKey === 'full-pdf' ? 'Preparing...' : 'PDF (.pdf)'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!hasAnyPlanContent}
+                title={
+                  hasAnyPlanContent
+                    ? 'Download the full plan as plain text'
+                    : 'No written content to download yet.'
+                }
+                onClick={handleExportFullTxt}
+                className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Full plan (.txt)</span>
+              </button>
+              <button
+                type="button"
+                disabled={!primaryText.trim()}
+                title={
+                  primaryText.trim()
+                    ? currentMode === 'document'
+                      ? 'Download the final deliverable as plain text'
+                      : 'Download the prompt as plain text'
+                    : currentMode === 'document'
+                      ? 'No deliverable written yet.'
+                      : 'No prompt written yet.'
+                }
+                onClick={handleExportPromptTxt}
+                className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>
+                  {currentMode === 'document' ? 'Deliverable (.txt)' : 'Prompt only (.txt)'}
+                </span>
+              </button>
+
+              <div ref={moreMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-expanded={moreFormatsOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setMoreFormatsOpen((prev) => !prev)}
+                  className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <span>More formats</span>
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                {moreFormatsOpen && (
+                  <div
+                    role="menu"
+                    className="glass-panel absolute left-0 z-20 mt-1.5 min-w-[190px] space-y-0.5 rounded-xl p-1.5 shadow-lg"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!hasAnyPlanContent}
+                      onClick={handleExportFullMd}
+                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5 shrink-0" />
+                      <span>Full plan (.md)</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!primaryText.trim()}
+                      onClick={handleExportPromptMd}
+                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {currentMode === 'document' ? 'Deliverable (.md)' : 'Prompt only (.md)'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleExportJson}
+                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs"
+                    >
+                      <Download className="h-3.5 w-3.5 shrink-0" />
+                      <span>Data (.json)</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Part sub-tabs */}
+          <section className="glass-panel rounded-2xl">
+            <div className="glass-divider flex flex-wrap items-center justify-between gap-2 border-b px-4 pt-2">
+              <div
+                role="tablist"
+                aria-label="Final plan sections"
+                className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto"
+              >
+                {FINAL_OUTPUT_PART_KEYS.map((key, idx) => {
+                  const active = activePart === key;
+                  const pStatus = currentRecord.part_status[key];
+                  return (
+                    <button
+                      key={key}
+                      ref={(el) => {
+                        partTabRefs.current[key] = el;
+                      }}
+                      id={`fo-tab-${key}`}
+                      role="tab"
+                      type="button"
+                      aria-selected={active}
+                      aria-controls={`fo-panel-${key}`}
+                      tabIndex={active ? 0 : -1}
+                      onClick={() => requestPartChange(key)}
+                      onKeyDown={(e) => {
+                        let nextIdx: number | null = null;
+                        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % FINAL_OUTPUT_PART_KEYS.length;
+                        else if (e.key === 'ArrowLeft')
+                          nextIdx = (idx - 1 + FINAL_OUTPUT_PART_KEYS.length) % FINAL_OUTPUT_PART_KEYS.length;
+                        else if (e.key === 'Home') nextIdx = 0;
+                        else if (e.key === 'End') nextIdx = FINAL_OUTPUT_PART_KEYS.length - 1;
+                        if (nextIdx !== null) {
+                          e.preventDefault();
+                          requestPartChange(FINAL_OUTPUT_PART_KEYS[nextIdx], true);
+                        }
+                      }}
+                      className={`shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                        active
+                          ? 'border-[var(--accent)] ui-text-accent'
+                          : 'border-transparent ui-text-muted hover:ui-text'
+                      }`}
+                    >
+                      {partLabels[key]}
+                      {pStatus === 'failed'
+                        ? ' (needs retry)'
+                        : pStatus === 'partial'
+                          ? ' (partial)'
+                          : pStatus === 'pending'
+                            ? ' (pending)'
+                            : ''}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 pb-2">
+                {editingPart === activePart ? (
+                  <>
+                    <LoadingButton
+                      type="button"
+                      loading={savingEdit}
+                      loadingLabel="Saving..."
+                      idleIcon={<Save className="h-3.5 w-3.5" aria-hidden="true" />}
+                      onClick={() => void handleSaveEdit()}
+                      className="btn-primary inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                    >
+                      Save
+                    </LoadingButton>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPart(null)}
+                      className="btn-secondary inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingPart(activePart);
+                        setEditDraft(activePartText);
+                      }}
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!activePartText.trim()}
+                      onClick={() => void handleCopy(activePart, activePartText)}
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                    >
+                      {copiedKey === activePart ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!activePartText.trim() || exportingKey !== null}
+                      title={
+                        activePartText.trim()
+                          ? `Download ${partLabels[activePart]} as a Word document`
+                          : 'No content in this section yet.'
+                      }
+                      onClick={() => void handleBinaryExport('section', 'docx')}
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{exportingKey === 'section-docx' ? '...' : '.docx'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!activePartText.trim() || exportingKey !== null}
+                      title={
+                        activePartText.trim()
+                          ? `Download ${partLabels[activePart]} as a PDF`
+                          : 'No content in this section yet.'
+                      }
+                      onClick={() => void handleBinaryExport('section', 'pdf')}
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{exportingKey === 'section-pdf' ? '...' : '.pdf'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!activePartText.trim()}
+                      title={
+                        activePartText.trim()
+                          ? `Download ${partLabels[activePart]} as plain text`
+                          : 'No content in this section yet.'
+                      }
+                      onClick={handleExportSectionTxt}
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>.txt</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={generating || Boolean(canGenerateReason)}
+                      title={canGenerateReason ?? 'Rewrite this section into a new version'}
+                      onClick={() => setRegenPart(activePart)}
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>
+                        {activePartStatus === 'failed' || activePartStatus === 'partial'
+                          ? 'Retry'
+                          : 'Rewrite'}
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div
+              id={`fo-panel-${activePart}`}
+              role="tabpanel"
+              aria-labelledby={`fo-tab-${activePart}`}
+              className="p-4"
+            >
+              {(activePartStatus === 'failed' || activePartStatus === 'partial') && activePartError && (
+                <div
+                  role="alert"
+                  className={`${activePartStatus === 'partial' ? 'notice-warn' : 'notice-error'} mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs`}
+                >
+                  <span className="min-w-0 break-words">
+                    <strong>
+                      {activePartStatus === 'partial'
+                        ? 'Section incomplete:'
+                        : 'Could not finish this section:'}
+                    </strong>{' '}
+                    {humanizeErrorMessage(activePartError, 'Please try again in a moment.')}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={generating || Boolean(canGenerateReason)}
+                    onClick={() => void handleRegeneratePartConfirm(activePart)}
+                    className="btn-secondary shrink-0 rounded-lg px-2 py-1 font-medium disabled:opacity-50"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {activePartWarnings.length > 0 && (
+                <div role="status" className="notice-warn mb-3 space-y-1 rounded-xl px-3 py-2 text-xs">
+                  {activePartWarnings.map((warning, idx) => (
+                    <p key={idx} className="flex items-start gap-1.5">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>{warning}</span>
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              {editingPart === activePart ? (
+                <textarea
+                  aria-label={`Edit ${partLabels[activePart]}`}
+                  rows={18}
+                  value={editDraft}
+                  onChange={(e) => setEditDraft(e.target.value)}
+                  className="glass-input w-full rounded-xl p-3 font-mono text-xs leading-relaxed"
+                />
+              ) : activePartText.trim() ? (
+                <div className="glass-inset ui-text-secondary max-h-[60vh] overflow-y-auto rounded-xl p-4 text-sm leading-relaxed">
+                  <MarkdownContent text={activePartText} />
+                </div>
+              ) : pendingBlockedReason ? (
+                <div className="space-y-3 py-8 text-center text-xs">
+                  <p className="ui-text-secondary font-medium">{pendingBlockedReason}</p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {firstFailedPart && firstFailedPart !== activePart && (
+                      <button
+                        type="button"
+                        onClick={() => requestPartChange(firstFailedPart, true)}
+                        className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium"
+                      >
+                        View {partLabels[firstFailedPart]}
+                      </button>
+                    )}
+                    {missingParts.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={generating || Boolean(canGenerateReason)}
+                        onClick={() => void handleRetryMissing()}
+                        className="btn-primary rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                      >
+                        Retry missing sections
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="ui-text-muted py-8 text-center text-xs">
+                  Nothing written for this section yet.
+                </p>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={regenPart !== null}
+        title={regenPart ? `Rewrite ${partLabels[regenPart]}?` : ''}
+        description={
+          regenPart && currentRecord
+            ? `This creates a new version (keeping v${currentRecord.version} safe) and rewrites only "${partLabels[regenPart]}".`
+            : ''
+        }
+        confirmLabel="Rewrite section"
+        onConfirm={() => {
+          if (regenPart) void handleRegeneratePartConfirm(regenPart);
+        }}
+        onCancel={() => setRegenPart(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingNav !== null}
+        title="Discard unsaved edits?"
+        description="You have unsaved changes in this section. Switching now will discard those edits."
+        confirmLabel="Discard edits"
+        tone="danger"
+        onConfirm={confirmPendingNav}
+        onCancel={() => setPendingNav(null)}
+      />
+    </div>
+  );
+}

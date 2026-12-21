@@ -1,0 +1,27 @@
+{
+  "id": "preset-software-architecture-team",
+  "name": "Software architecture team",
+  "description": "Balanced architecture review team covering system design, backend/data, frontend, and critical scrutiny.",
+  "agents": [
+    {
+      "name": "Architect",
+      "primary_tag": "system-architect",
+      "secondary_tags": []
+    },
+    {
+      "name": "Backend",
+      "primary_tag": "backend-specialist",
+      "secondary_tags": ["database-specialist"]
+    },
+    {
+      "name": "Frontend",
+      "primary_tag": "frontend-specialist",
+      "secondary_tags": []
+    },
+    {
+      "name": "Skeptic",
+      "primary_tag": "critic",
+      "secondary_tags": ["assumption-hunter"]
+    }
+  ]
+}

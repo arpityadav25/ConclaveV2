@@ -1,0 +1,186 @@
+import type { LedgerItemRecord, RoundRecord, RunEndReason } from '@/db/types';
+import { getRaisesByAgent } from './ledger';
+
+export const DEADLOCK_REPEAT_THRESHOLD = 2;
+
+export interface EvaluateExitOptions {
+  minRounds?: number;
+  blockOnOpenItems?: boolean;
+  requireCrossReviewSignOff?: boolean;
+}
+
+export interface ExitEvaluation {
+  end: boolean;
+  reason: RunEndReason | null;
+  deadlockedObjectionIds: string[];
+  explanation: string;
+  blockedReason?: string | null;
+  openItemCount?: number;
+}
+
+function getOpenBlockingItemCounts(ledger: LedgerItemRecord[]): {
+  openObjections: number;
+  openIssues: number;
+  total: number;
+  summary: string;
+} {
+  let openObjections = 0;
+  let openIssues = 0;
+  for (const item of ledger) {
+    if (item.status !== 'open') continue;
+    if (item.type === 'objection') openObjections += 1;
+    else if (item.type === 'open_issue') openIssues += 1;
+  }
+  const parts: string[] = [];
+  if (openObjections > 0) {
+    parts.push(`${openObjections} concern${openObjections === 1 ? '' : 's'}`);
+  }
+  if (openIssues > 0) {
+    parts.push(`${openIssues} open question${openIssues === 1 ? '' : 's'}`);
+  }
+  const total = openObjections + openIssues;
+  const summary = parts.length > 0 ? `${parts.join(' and ')} still open` : '';
+  return { openObjections, openIssues, total, summary };
+}
+
+function isObjectionDeadlocked(item: LedgerItemRecord): boolean {
+  if (item.type !== 'objection' || item.status !== 'open') return false;
+  const raisesByAgent = getRaisesByAgent(item);
+  for (const [agentId, count] of Object.entries(raisesByAgent)) {
+    if (count < DEADLOCK_REPEAT_THRESHOLD) continue;
+    const posChanged =
+      item.position_changed_by_agent &&
+      Object.prototype.hasOwnProperty.call(item.position_changed_by_agent, agentId)
+        ? item.position_changed_by_agent[agentId]
+        : item.position_changed_since_last_raise;
+    if (posChanged === false) return true;
+  }
+  return false;
+}
+
+/**
+ * Pure, code-driven exit evaluation executed at the end of every round.
+ * Evaluated strictly in order:
+ * 1. Deadlock: same agent raised same open objection >= DEADLOCK_REPEAT_THRESHOLD times
+ *    with position_changed_since_last_raise === false for that agent's last raise.
+ * 2. Early exit: allowed ONLY from round max(2, minRounds) onwards, when the round
+ *    created NO new objections of severity medium|high|critical, NO turn in the round
+ *    was invalid, and (when blockOnOpenItems is true) zero objections and open_issues
+ *    remain open. Open proposals do not block exit.
+ * 3. Cap: roundNumber >= maxRounds.
+ */
+export function evaluateExit(
+  ledger: LedgerItemRecord[],
+  rounds: RoundRecord[],
+  roundNumber: number,
+  maxRounds: number,
+  options: EvaluateExitOptions = {}
+): ExitEvaluation {
+  // 1. Deadlock check
+  const deadlockedObjectionIds = ledger
+    .filter(isObjectionDeadlocked)
+    .map((item) => item.id);
+
+  if (deadlockedObjectionIds.length > 0) {
+    return {
+      end: true,
+      reason: 'deadlock',
+      deadlockedObjectionIds,
+      explanation: `Deadlock detected: objection(s) ${deadlockedObjectionIds.join(', ')} repeated unchanged by the same agent at least ${DEADLOCK_REPEAT_THRESHOLD} times.`,
+    };
+  }
+
+  // 2. Early exit check (round max(2, minRounds) onwards only)
+  const effectiveMinRounds = Math.max(
+    2,
+    typeof options.minRounds === 'number' && Number.isFinite(options.minRounds)
+      ? Math.round(options.minRounds)
+      : 2
+  );
+  const blockOnOpenItems = Boolean(options.blockOnOpenItems);
+  const requireCrossReviewSignOff = Boolean(options.requireCrossReviewSignOff);
+  let blockedReason: string | null = null;
+  let openItemCount = 0;
+
+  const currentRound = rounds.find((r) => r.number === roundNumber);
+  if (roundNumber >= effectiveMinRounds && currentRound) {
+    const crossOutputs = currentRound.cross_review_outputs ?? [];
+    const hasInvalidNormalTurn = currentRound.agent_outputs.some((t) => t.status === 'invalid');
+    const hasInvalidCrossTurn =
+      requireCrossReviewSignOff && crossOutputs.some((t) => t.status === 'invalid');
+    const hasInvalidTurn = hasInvalidNormalTurn || hasInvalidCrossTurn;
+    const newSeverities = currentRound.new_objection_severities ?? [];
+    const hasSubstantiveNewObjection = newSeverities.some(
+      (sev) => sev === 'medium' || sev === 'high' || sev === 'critical'
+    );
+
+    if (!hasInvalidTurn && !hasSubstantiveNewObjection) {
+      const blockParts: string[] = [];
+
+      if (blockOnOpenItems) {
+        const openCounts = getOpenBlockingItemCounts(ledger);
+        if (openCounts.total > 0) {
+          blockParts.push(openCounts.summary);
+          openItemCount = openCounts.total;
+        }
+      }
+
+      if (requireCrossReviewSignOff) {
+        const validCross = crossOutputs.filter((t) => t.status === 'valid');
+        const objecting = validCross.filter((t) => t.output?.sign_off?.verdict === 'object');
+        const missing = validCross.filter((t) => !t.output?.sign_off);
+        if (objecting.length === 1) {
+          blockParts.push(`${objecting[0].agent_name} objected at sign-off`);
+        } else if (objecting.length > 1) {
+          blockParts.push(`${objecting.length} agents objected at sign-off`);
+        }
+        if (missing.length > 0) {
+          blockParts.push(`${missing.length} missing sign-off`);
+        }
+      }
+
+      if (blockParts.length === 0) {
+        const extras: string[] = [];
+        if (blockOnOpenItems) extras.push('no concerns or open questions remain open');
+        if (requireCrossReviewSignOff) extras.push('all agents signed off');
+        const suffix = extras.length > 0 ? `, and ${extras.join(' and ')}` : '';
+        return {
+          end: true,
+          reason: 'early_exit',
+          deadlockedObjectionIds: [],
+          explanation: `Early exit after round ${roundNumber}: no new medium, high, or critical objections, all agent turns were valid${suffix}.`,
+        };
+      }
+
+      blockedReason = blockParts.join('; ');
+    }
+  }
+
+  // 3. Round cap check
+  if (roundNumber >= maxRounds) {
+    return {
+      end: true,
+      reason: 'cap_reached',
+      deadlockedObjectionIds: [],
+      explanation: `Reached maximum round cap (${maxRounds} rounds).`,
+    };
+  }
+
+  if (blockedReason) {
+    return {
+      end: false,
+      reason: null,
+      deadlockedObjectionIds: [],
+      explanation: `Continuing to round ${roundNumber + 1} of ${maxRounds}: ${blockedReason}.`,
+      blockedReason,
+      openItemCount,
+    };
+  }
+
+  return {
+    end: false,
+    reason: null,
+    deadlockedObjectionIds: [],
+    explanation: `Continuing to round ${roundNumber + 1} of ${maxRounds}.`,
+  };
+}

@@ -1,0 +1,363 @@
+import type {
+  FinalOutputPartKey,
+  FinalOutputRecord,
+  LedgerItemRecord,
+  MessageRecord,
+  ProjectFileRecord,
+  RequirementRecord,
+  RoundRecord,
+} from '@/db/types';
+import {
+  getFinalOutputMode,
+  getFinalOutputPartLabels,
+} from '@/engine/finalOutputLogic';
+import { hasFinalOutputRequirement } from '@/orchestrator/requirementsLogic';
+import type { DiscussionMessageGroup } from '@/engine/runStore';
+import { sanitizeModelOutput } from '@/engine/untrusted';
+import { stripReadyToDraftMarker } from '@/orchestrator/draftProposal';
+import {
+  formatDownloadDate,
+  formatPlainTextHeading,
+  markdownToPlainText,
+} from './plainText';
+
+function formatTimestamp(ts: number): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+}
+
+function heading(text: string, level: 1 | 2 | 3 = 1): string {
+  return formatPlainTextHeading(text.trim().toUpperCase(), level);
+}
+
+function finalizeLines(lines: string[]): string {
+  const cleaned = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return cleaned ? `${cleaned}\n` : '';
+}
+
+export function formatFinalPlanSectionPlainText(
+  projectName: string,
+  record: FinalOutputRecord,
+  part: FinalOutputPartKey,
+  date: Date | string = new Date()
+): string {
+  const content = sanitizeModelOutput(record[part]);
+  if (!content) return '';
+  const mode = getFinalOutputMode(record);
+  const partLabel = getFinalOutputPartLabels(mode)[part];
+  const modelUsed = record.source.models_used[part];
+  const header = [
+    heading(`${projectName} - ${partLabel} (v${record.version})`, 1),
+    '',
+    `Exported: ${formatDownloadDate(date)}`,
+    `Status: ${record.part_status[part]}`,
+    modelUsed ? `Written with: ${modelUsed}` : '',
+    '',
+    '----------------------------------------',
+    '',
+    markdownToPlainText(content).trimEnd(),
+  ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''));
+  return finalizeLines(header);
+}
+
+export function formatDiscussionPlainText(
+  projectName: string,
+  groups: DiscussionMessageGroup[],
+  roundOutputLookup: Map<string, RoundRecord['agent_outputs'][number]>,
+  date: Date | string = new Date()
+): string {
+  const totalMessages = groups.reduce((sum, g) => sum + g.items.length, 0);
+  if (totalMessages === 0) return '';
+
+  const lines: string[] = [
+    heading(`${projectName} - Discussion`, 1),
+    '',
+    `Exported: ${formatDownloadDate(date)}`,
+    `Messages: ${totalMessages}`,
+  ];
+
+  for (const group of groups) {
+    if (group.items.length === 0) continue;
+    lines.push('', heading(group.label, 2));
+
+    for (const msg of group.items) {
+      const isOrchestrator = msg.author === 'orchestrator';
+      const speaker = isOrchestrator
+        ? 'Orchestrator'
+        : msg.author_name ?? 'Team member';
+      const metaParts = [speaker];
+      if (!isOrchestrator && msg.author_primary_tag) {
+        metaParts.push(msg.author_primary_tag);
+      }
+      if (isOrchestrator && msg.event_kind) {
+        metaParts.push(msg.event_kind.replace(/_/g, ' '));
+      }
+      if (msg.model_used) metaParts.push(msg.model_used);
+      if (msg.created_at) metaParts.push(formatTimestamp(msg.created_at));
+      if (msg.invalid_turn) metaParts.push('invalid output (skipped)');
+
+      lines.push('', `[${metaParts.join(' | ')}]`);
+
+      const structured =
+        msg.round !== null && msg.author_agent_id
+          ? roundOutputLookup.get(`${msg.round}:${msg.author_agent_id}`)
+          : undefined;
+
+      if (structured?.output) {
+        const out = structured.output;
+        if (out.agreements.length > 0) {
+          lines.push('Agreements:');
+          for (const a of out.agreements) {
+            const note = sanitizeModelOutput(a.note);
+            lines.push(`- [${a.ref}] ${note || 'Agreed'}`);
+          }
+        }
+        if (out.objections.length > 0) {
+          lines.push('Concerns:');
+          for (const o of out.objections) {
+            lines.push(`- [${o.severity.toUpperCase()}] (about ${o.target}${o.repeats ? `, repeats ${o.repeats}` : ''}): ${sanitizeModelOutput(o.text)}`);
+            if (o.evidence) lines.push(`  Why: ${sanitizeModelOutput(o.evidence)}`);
+            if (o.fix) lines.push(`  Suggested fix: ${sanitizeModelOutput(o.fix)}`);
+          }
+        }
+        if (out.proposals.length > 0) {
+          lines.push('Suggestions:');
+          for (const p of out.proposals) {
+            lines.push(`- ${sanitizeModelOutput(p.text)}${p.revises ? ` (updates ${p.revises})` : ''}`);
+            if (p.rationale) lines.push(`  Reason: ${sanitizeModelOutput(p.rationale)}`);
+          }
+        }
+        if (out.position_changes.length > 0) {
+          lines.push('Changed views:');
+          for (const pc of out.position_changes) {
+            const note = sanitizeModelOutput(pc.note);
+            lines.push(`- [${pc.ref}] ${pc.change}${note ? ` - ${note}` : ''}`);
+          }
+        }
+      } else {
+        const body = markdownToPlainText(msg.content).trimEnd();
+        if (body) lines.push(body);
+      }
+    }
+  }
+
+  return finalizeLines(lines);
+}
+
+export function formatLedgerPlainText(
+  projectName: string,
+  items: LedgerItemRecord[],
+  date: Date | string = new Date()
+): string {
+  if (items.length === 0) return '';
+
+  const typeOrder: Array<{ type: LedgerItemRecord['type']; label: string }> = [
+    { type: 'decision', label: 'Decisions' },
+    { type: 'objection', label: 'Concerns' },
+    { type: 'open_issue', label: 'Open questions' },
+    { type: 'proposal', label: 'Suggestions' },
+  ];
+
+  const lines: string[] = [
+    heading(`${projectName} - Decisions & Notes`, 1),
+    '',
+    `Exported: ${formatDownloadDate(date)}`,
+    `Items: ${items.length}`,
+  ];
+
+  for (const section of typeOrder) {
+    const group = items.filter((item) => item.type === section.type);
+    if (group.length === 0) continue;
+    lines.push('', heading(`${section.label} (${group.length})`, 2));
+
+    for (const item of group) {
+      const statusText = `${item.status}${item.unresolved ? ' (open)' : ''}`;
+      const roundText =
+        item.updated_round !== item.round
+          ? `R${item.round}->R${item.updated_round}`
+          : `R${item.round}`;
+      const meta = [
+        item.id,
+        statusText,
+        item.severity ? `priority: ${item.severity}` : '',
+        roundText,
+        `by ${item.author_name}`,
+      ].filter(Boolean);
+      lines.push('', meta.join(' | '));
+      lines.push(markdownToPlainText(item.text).trimEnd());
+      if (item.target_id) lines.push(`  Target: ${item.target_id}`);
+      if (item.evidence) lines.push(`  Why: ${sanitizeModelOutput(item.evidence)}`);
+      if (item.fix) lines.push(`  Suggested fix: ${sanitizeModelOutput(item.fix)}`);
+      if (item.raise_count && item.raise_count > 1) {
+        lines.push(`  Times raised: ${item.raise_count}`);
+      }
+      if (item.history && item.history.length > 0) {
+        lines.push('  History:');
+        for (const h of item.history) {
+          lines.push(`  - R${h.round} ${h.action.replace(/_/g, ' ')} (${h.status}): ${sanitizeModelOutput(h.note)}`);
+        }
+      }
+    }
+  }
+
+  return finalizeLines(lines);
+}
+
+export function formatSummaryPlainText(
+  projectName: string,
+  rounds: RoundRecord[],
+  date: Date | string = new Date()
+): string {
+  const withSummary = [...rounds]
+    .sort((a, b) => a.number - b.number)
+    .filter((r) => r.summary.trim().length > 0);
+  if (withSummary.length === 0) return '';
+
+  const latest = withSummary[withSummary.length - 1];
+  const latestReason = latest.end_reason ?? latest.outcome;
+
+  const lines: string[] = [
+    heading(`${projectName} - Summary`, 1),
+    '',
+    `Exported: ${formatDownloadDate(date)}`,
+    '',
+    heading(`Latest Summary (Round ${latest.number})`, 2),
+  ];
+
+  if (latestReason) {
+    lines.push(`Outcome: ${latestReason.replace(/_/g, ' ')}`);
+  }
+  lines.push('', markdownToPlainText(latest.summary).trimEnd());
+
+  if (withSummary.length > 1) {
+    lines.push('', heading('All Round Summaries', 2));
+    for (const round of withSummary) {
+      const reason = round.end_reason ?? round.outcome;
+      lines.push(
+        '',
+        `Round ${round.number} (${round.status}${reason ? ` - ${reason.replace(/_/g, ' ')}` : ''})`
+      );
+      lines.push(markdownToPlainText(round.summary).trimEnd());
+    }
+  }
+
+  return finalizeLines(lines);
+}
+
+export function formatRequirementsPlainText(
+  projectName: string,
+  record: RequirementRecord,
+  date: Date | string = new Date()
+): string {
+  const c = record.content;
+  const lines: string[] = [
+    heading(`${projectName} - Requirements (v${record.version})`, 1),
+    '',
+    `Exported: ${formatDownloadDate(date)}`,
+    `Status: ${record.status}`,
+    `Updated: ${formatTimestamp(record.updated_at)}`,
+    ...(record.approved_at ? [`Approved: ${formatTimestamp(record.approved_at)}`] : []),
+    '',
+    heading('1. Overview', 2),
+    `Project name: ${sanitizeModelOutput(c.project_overview.project_name)}`,
+    `Main goal: ${sanitizeModelOutput(c.project_overview.objective)}`,
+    `Problem to solve: ${sanitizeModelOutput(c.project_overview.problem)}`,
+    `What success looks like: ${sanitizeModelOutput(c.project_overview.intended_outcome)}`,
+    '',
+    heading('Final Output', 2),
+    ...(hasFinalOutputRequirement(c) && c.final_output
+      ? [
+          `What is being produced: ${sanitizeModelOutput(c.final_output.deliverable) || 'Not set'}`,
+          `Structure, length & style cues: ${sanitizeModelOutput(c.final_output.structure) || 'Not set'}`,
+          `Preferred format: ${sanitizeModelOutput(c.final_output.format) || 'Not set'}`,
+          `Confirmation status: ${c.final_output.confirmed ? 'Confirmed' : 'Proposed (awaiting confirmation)'}`,
+        ]
+      : ['Not set']),
+    '',
+    heading('2. Key Features', 2),
+    ...(c.functional_requirements.length > 0
+      ? c.functional_requirements.map((item) => `- ${markdownToPlainText(item).trimEnd()}`)
+      : ['None listed.']),
+    '',
+    heading('3. Quality Goals', 2),
+  ];
+
+  if (c.non_functional_requirements.length === 0) {
+    lines.push('None listed.');
+  } else {
+    for (const group of c.non_functional_requirements) {
+      lines.push('', `${sanitizeModelOutput(group.category)}:`);
+      for (const item of group.items) {
+        lines.push(`- ${markdownToPlainText(item).trimEnd()}`);
+      }
+    }
+  }
+
+  const pushBulletSection = (title: string, items: string[], emptyText: string) => {
+    lines.push('', heading(title, 2));
+    if (items.length === 0) {
+      lines.push(emptyText);
+    } else {
+      for (const item of items) {
+        lines.push(`- ${markdownToPlainText(item).trimEnd()}`);
+      }
+    }
+  };
+
+  pushBulletSection('4. Limits & Boundaries', c.constraints, 'None listed.');
+  pushBulletSection('5. Assumptions', c.assumptions, 'None recorded.');
+  pushBulletSection('6. Open Questions', c.open_questions, 'No open questions.');
+  pushBulletSection('7. Confirmed Decisions', c.important_decisions, 'No confirmed decisions yet.');
+
+  return finalizeLines(lines);
+}
+
+export function formatOrchestratorChatPlainText(
+  projectName: string,
+  messages: MessageRecord[],
+  filesById: Map<string, ProjectFileRecord>,
+  orchestratorName = 'Orchestrator',
+  date: Date | string = new Date()
+): string {
+  if (messages.length === 0) return '';
+
+  const lines: string[] = [
+    heading(`${projectName} - Orchestrator Chat`, 1),
+    '',
+    `Exported: ${formatDownloadDate(date)}`,
+    `Messages: ${messages.length}`,
+  ];
+
+  for (const msg of messages) {
+    if (msg.event_kind === 'model_swap') {
+      lines.push(
+        '',
+        `[System | ${formatTimestamp(msg.created_at)}] ${markdownToPlainText(msg.content).trimEnd()}`
+      );
+      continue;
+    }
+
+    const sender = msg.author === 'user' ? 'You' : orchestratorName;
+    const meta = [sender, formatTimestamp(msg.created_at)];
+    if (msg.author !== 'user' && msg.model_used) {
+      meta.push(msg.model_used);
+    }
+    lines.push('', heading(meta.join(' | '), 3));
+    const rawBody = markdownToPlainText(msg.content).trimEnd();
+    const body = msg.author === 'user' ? rawBody : stripReadyToDraftMarker(rawBody);
+    if (body) lines.push(body);
+
+    const attachedNames = (msg.attachment_ids ?? [])
+      .map((id) => filesById.get(id)?.filename)
+      .filter((name): name is string => Boolean(name));
+    if (attachedNames.length > 0) {
+      lines.push(`Attachments: ${attachedNames.join(', ')}`);
+    }
+    if (msg.error) {
+      lines.push(`Note: ${msg.error}`);
+    }
+  }
+
+  return finalizeLines(lines);
+}

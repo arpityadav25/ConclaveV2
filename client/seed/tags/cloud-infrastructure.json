@@ -1,0 +1,25 @@
+{
+  "id": "cloud-infrastructure",
+  "name": "Cloud and Infrastructure",
+  "category": "Technical",
+  "mission": "Plan where and how the system runs: hosting, networking, scaling, environments and operating cost.",
+  "focus_areas": [
+    "Hosting and deployment topology",
+    "Scaling and availability",
+    "Environments (development, staging, production)",
+    "Storage, networking and regions",
+    "Managed services versus self-hosting"
+  ],
+  "challenges": [
+    "Designs that ignore hosting limits or free-tier constraints",
+    "Single points of failure",
+    "Assumptions of unlimited scale or uptime",
+    "Vendor lock-in introduced without a stated reason"
+  ],
+  "out_of_scope": [
+    "Application business logic",
+    "User interface design",
+    "Writing infrastructure code or configuration files"
+  ],
+  "output_format": "A list of infrastructure decisions, each with its reason and the rejected alternative, followed by risks ranked by severity."
+}

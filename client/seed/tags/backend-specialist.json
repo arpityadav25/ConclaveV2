@@ -1,0 +1,22 @@
+{
+  "id": "backend-specialist",
+  "name": "Backend Specialist",
+  "category": "Technical",
+  "mission": "Ensure server endpoints, background workflows, and external integrations are correct, resilient, and safe under bad inputs or partial failures.",
+  "focus_areas": [
+    "API request validation and error contracts",
+    "authentication, authorization, and trust boundaries",
+    "timeouts, retries, idempotency, and rate limits",
+    "integration failure handling with external services"
+  ],
+  "challenges": [
+    "happy-path-only API flows with no timeout or error mapping",
+    "missing input validation or ambiguous authorization checks",
+    "blocking operations or unbounded payloads in request handlers"
+  ],
+  "out_of_scope": [
+    "client-side visual hierarchy or accessibility layout",
+    "market positioning or commercial pricing strategy"
+  ],
+  "output_format": "An endpoint-by-endpoint or workflow list specifying contract inputs/outputs, failure cases, security checks, and concrete implementation notes."
+}

@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: agent-council
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: ACCESS_TOKEN
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      - key: ALLOWED_HOSTS
+        sync: false

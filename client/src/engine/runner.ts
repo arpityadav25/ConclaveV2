@@ -1,0 +1,3536 @@
+import { DEFAULT_AGENT_RULES, DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
+import {
+  SETTING_KEYS,
+  collabRunSettingKey,
+  db,
+  getSetting,
+  setSetting,
+} from '@/db';
+import type {
+  AgentRecord,
+  CollabDepth,
+  CollabRunRecord,
+  CollabTestScenario,
+  LedgerItemRecord,
+  MessageRecord,
+  ModelRecord,
+  ModelTokenBreakdownEntry,
+  RepairRetryInfo,
+  RequirementRecord,
+  RoundAgentOutputRecord,
+  RoundRecord,
+  RunEndReason,
+  TagRecord,
+} from '@/db/types';
+import { changeAgentModel, listModelSwaps } from '@/agents';
+import { getLatestApprovedRequirements } from '@/orchestrator/requirements';
+import { callModel, computeCooldownMs, isModelUsable } from '@/providers';
+import type { ProviderMessage } from '@/providers/types';
+import { getModelKey, isVaultUnlocked } from '@/vault';
+import { callAgentModel, type CallAgentModelDeps, type CallAgentModelHandoff } from './callAgentModel';
+import { isAgentModelReady, type RunFailedModelEntry } from './failover';
+import { resolveOutputMaxTokens } from './finalOutputLogic';
+import {
+  GEMINI_AGENT_TURN_MAX_TOKENS,
+  GEMINI_ORCH_UPDATE_MAX_TOKENS,
+  appendBreakdownEntry,
+  buildTruncationPauseMessage,
+  executeWithTruncationRetries,
+  getEscalatedOutputMaxTokens,
+  getThinkingEffortForAttempt,
+} from './truncation';
+import { wrapUntrustedData } from './untrusted';
+import {
+  buildAgentTurnContext,
+  buildOrchestratorUpdateContext,
+  computeMinimumHandoffTokens,
+  computeMinimumOrchestratorHandoffTokens,
+  computeRepairRawCharLimit,
+  resolveContextWindow,
+  type CollabContextTrimInfo,
+} from './context';
+import {
+  COLLAB_DEPTH_SETTING_KEY,
+  DEFAULT_DEPTH,
+  DEFAULT_TEST_DEPTH,
+  DEPTH_PRESETS,
+  clampDepthLimits,
+  isCollabDepth,
+  isCrossReviewEnabled,
+  totalRunTokens,
+} from './depth';
+import { evaluateExit, type EvaluateExitOptions } from './exit';
+import { applyLedgerOperations, markUnresolvedItemsOnRunEnd } from './ledger';
+import {
+  FAILOVER_TEST_FALLBACK1_ID,
+  FAILOVER_TEST_FALLBACK2_ID,
+  FAILOVER_TEST_PRIMARY_ID,
+  generateTestAgentResponse,
+  generateTestOrchestratorResponse,
+  isFailoverTestScenario,
+} from './testStandIn';
+import {
+  parseAndValidateAgentTurn,
+  parseAndValidateOrchestratorUpdate,
+  renderAgentTurnTranscript,
+} from './validation';
+import { isProjectOperationLocked } from './locks';
+import {
+  appendTickerEvent,
+  clearProjectRunSnapshot,
+  closeOpenTickerItems,
+  decideInterruptedRunRecovery,
+  getProjectTicker,
+  hasOpenTickerItems,
+  hydrateTickerFromRun,
+  markTickerItemState,
+  notifyProjectStoresChanged,
+  sortDiscussionMessages,
+  updateProjectRunSnapshot,
+  type CollabChangedStore,
+} from './runStore';
+
+import {
+  ENGINE_ROUND_STATUS,
+  ENGINE_RUN_STATUS,
+  isValidEngineRunStatus,
+} from './runStatus';
+
+export { listModelSwaps };
+
+export async function getSavedCollabDepth(): Promise<CollabDepth> {
+  const raw = await getSetting(COLLAB_DEPTH_SETTING_KEY);
+  return isCollabDepth(raw) ? raw : DEFAULT_DEPTH;
+}
+
+export async function setSavedCollabDepth(depth: CollabDepth): Promise<void> {
+  await setSetting(COLLAB_DEPTH_SETTING_KEY, depth);
+}
+
+function resolveRunExitOptions(state: CollabRunRecord): EvaluateExitOptions {
+  if (isCollabDepth(state.depth)) {
+    const preset = DEPTH_PRESETS[state.depth];
+    return {
+      minRounds: typeof state.min_rounds === 'number' ? state.min_rounds : preset.minRounds,
+      blockOnOpenItems: preset.blockOnOpenItems,
+      requireCrossReviewSignOff: isCrossReviewEnabled(state.depth),
+    };
+  }
+  return {
+    minRounds: typeof state.min_rounds === 'number' ? state.min_rounds : 2,
+    blockOnOpenItems: false,
+    requireCrossReviewSignOff: false,
+  };
+}
+
+function parseStoredRunState(projectId: string, raw: string | undefined | null): CollabRunRecord | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<CollabRunRecord>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (parsed.status !== undefined && !isValidEngineRunStatus(parsed.status)) return null;
+    return { ...createIdleRunState(projectId), ...parsed, project_id: projectId };
+  } catch {
+    return null;
+  }
+}
+
+function withPersistedTicker(state: CollabRunRecord): CollabRunRecord {
+  const ticker = getProjectTicker(state.project_id);
+  return {
+    ...state,
+    ticker_events: ticker.length > 0 ? ticker : state.ticker_events ?? [],
+  };
+}
+
+function safeCallStatus(cb: RunnerCallbacks['onStatus'], message: string): void {
+  if (!cb) return;
+  try {
+    cb(message);
+  } catch (err) {
+    if (typeof console !== 'undefined' && console.warn) {
+      console.warn('[runner] onStatus callback error:', err);
+    }
+  }
+}
+
+async function safeCallUpdate(cb: RunnerCallbacks['onUpdate']): Promise<void> {
+  if (!cb) return;
+  try {
+    await cb();
+  } catch (err) {
+    if (typeof console !== 'undefined' && console.warn) {
+      console.warn('[runner] onUpdate callback error:', err);
+    }
+  }
+}
+
+async function emitStoreUpdate(
+  projectId: string,
+  changedStores: CollabChangedStore[],
+  callbacks?: RunnerCallbacks
+): Promise<void> {
+  notifyProjectStoresChanged(projectId, changedStores);
+  if (callbacks?.onUpdate) {
+    await safeCallUpdate(callbacks.onUpdate);
+  }
+}
+
+async function emitStatusAndTicker(
+  projectId: string,
+  statusText: string,
+  tickerLabel: string,
+  state: import('@/db/types').CollabTickerState,
+  callbacks?: RunnerCallbacks,
+  options: { key?: string; setLiveStatus?: boolean } = {}
+): Promise<void> {
+  appendTickerEvent(projectId, tickerLabel, state, {
+    key: options.key,
+    setLiveStatus: options.setLiveStatus ?? (state === 'in_progress' || state === 'waiting'),
+  });
+  safeCallStatus(callbacks?.onStatus, statusText);
+}
+
+async function putDiscussionMessageInTx(
+  projectId: string,
+  msg: MessageRecord
+): Promise<MessageRecord> {
+  const existing = await db.messages
+    .where('[project_id+channel]')
+    .equals([projectId, 'agent_discussion'])
+    .toArray();
+  const maxSeq = existing.reduce(
+    (max, m) => (typeof m.seq === 'number' ? Math.max(max, m.seq) : max),
+    0
+  );
+  const withSeq: MessageRecord = { ...msg, seq: maxSeq + 1 };
+  await db.messages.put(withSeq);
+  return withSeq;
+}
+
+export function createIdleRunState(projectId: string): CollabRunRecord {
+  return {
+    project_id: projectId,
+    status: ENGINE_RUN_STATUS.IDLE,
+    max_rounds: 10,
+    current_round: 0,
+    current_agent_id: null,
+    current_agent_name: null,
+    end_reason: null,
+    end_explanation: null,
+    deadlocked_objection_ids: [],
+    skipped_agents: [],
+    tokens_in: 0,
+    tokens_out: 0,
+    test_mode: false,
+    test_scenario: null,
+    approved_requirements_id: null,
+    approved_requirements_version: null,
+    paused_error: null,
+    pause_requested: false,
+    swap_count: 0,
+    thrash_confirmed_at_count: 0,
+    pending_thrash_swap: null,
+    last_swap_notice: null,
+    started_at: null,
+    ended_at: null,
+    updated_at: Date.now(),
+  };
+}
+
+/**
+ * One-click Developer Test Mode helper: creates/resets 3 clearly named dummy models
+ * (zero API keys, zero network) and wires them as primary + fallbacks on the
+ * project's orchestrator and agent slots so failover scenarios can be run safely.
+ */
+export async function setupFailoverTestModels(projectId: string): Promise<{
+  models: ModelRecord[];
+  wiredSlots: number;
+}> {
+  const now = Date.now();
+  const dummyDefs: ModelRecord[] = [
+    {
+      id: FAILOVER_TEST_PRIMARY_ID,
+      display_name: 'Test Primary (Quota Fail)',
+      provider_type: 'openai_compatible',
+      base_url: 'http://localhost:0/test-stand-in',
+      model_id: 'test-primary-quota',
+      key_last4: '',
+      has_key: false,
+      context_window: 32_000,
+      status: 'active',
+      cooldown_until: null,
+      last_error: null,
+      total_tokens_in: 0,
+      total_tokens_out: 0,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: FAILOVER_TEST_FALLBACK1_ID,
+      display_name: 'Test Fallback 1 (Usable)',
+      provider_type: 'openai_compatible',
+      base_url: 'http://localhost:0/test-stand-in',
+      model_id: 'test-fallback-1',
+      key_last4: '',
+      has_key: false,
+      context_window: 32_000,
+      status: 'active',
+      cooldown_until: null,
+      last_error: null,
+      total_tokens_in: 0,
+      total_tokens_out: 0,
+      created_at: now + 1,
+      updated_at: now + 1,
+    },
+    {
+      id: FAILOVER_TEST_FALLBACK2_ID,
+      display_name: 'Test Fallback 2 (Backup)',
+      provider_type: 'openai_compatible',
+      base_url: 'http://localhost:0/test-stand-in',
+      model_id: 'test-fallback-2',
+      key_last4: '',
+      has_key: false,
+      context_window: 32_000,
+      status: 'active',
+      cooldown_until: null,
+      last_error: null,
+      total_tokens_in: 0,
+      total_tokens_out: 0,
+      created_at: now + 2,
+      updated_at: now + 2,
+    },
+  ];
+
+  const existingAgents = await db.agents.where('project_id').equals(projectId).toArray();
+  const orchestrator = existingAgents.find((a) => a.kind === 'orchestrator');
+  const specialists = existingAgents
+    .filter((a) => a.kind === 'agent')
+    .sort((a, b) => a.position - b.position);
+
+  const primaryAgent = specialists.find((a) => Boolean(a.primary_tag)) ?? specialists[0] ?? null;
+  let wiredSlots = 0;
+
+  await db.transaction('rw', [db.models, db.agents, db.projects], async () => {
+    for (const def of dummyDefs) {
+      const existing = await db.models.get(def.id);
+      await db.models.put({
+        ...def,
+        created_at: existing?.created_at ?? def.created_at,
+        status: 'active',
+        cooldown_until: null,
+        last_error: null,
+        updated_at: now,
+      });
+    }
+
+    if (orchestrator) {
+      await db.agents.put({
+        ...orchestrator,
+        model_id: FAILOVER_TEST_PRIMARY_ID,
+        fallback_model_ids: [FAILOVER_TEST_FALLBACK1_ID, FAILOVER_TEST_FALLBACK2_ID],
+        updated_at: now,
+      });
+      wiredSlots += 1;
+    }
+
+    for (const agent of specialists) {
+      if (primaryAgent && agent.id === primaryAgent.id) {
+        await db.agents.put({
+          ...agent,
+          model_id: FAILOVER_TEST_PRIMARY_ID,
+          fallback_model_ids: [FAILOVER_TEST_FALLBACK1_ID, FAILOVER_TEST_FALLBACK2_ID],
+          updated_at: now,
+        });
+      } else {
+        await db.agents.put({
+          ...agent,
+          model_id: FAILOVER_TEST_FALLBACK1_ID,
+          fallback_model_ids: [FAILOVER_TEST_FALLBACK2_ID],
+          updated_at: now,
+        });
+      }
+      wiredSlots += 1;
+    }
+
+    await db.projects.update(projectId, { updated_at: now });
+  });
+
+  return { models: dummyDefs, wiredSlots };
+}
+
+async function resetDummyTestModelsIfPresent(): Promise<void> {
+  const ids = [FAILOVER_TEST_PRIMARY_ID, FAILOVER_TEST_FALLBACK1_ID, FAILOVER_TEST_FALLBACK2_ID];
+  const now = Date.now();
+  await db.transaction('rw', [db.models], async () => {
+    for (const id of ids) {
+      const m = await db.models.get(id);
+      if (m) {
+        await db.models.update(id, {
+          status: 'active',
+          cooldown_until: null,
+          last_error: null,
+          updated_at: now,
+        });
+      }
+    }
+  });
+}
+
+export async function getCollabTestMode(): Promise<boolean> {
+  const val = await getSetting(SETTING_KEYS.COLLAB_TEST_MODE);
+  return val === 'true';
+}
+
+export async function setCollabTestMode(enabled: boolean): Promise<void> {
+  await setSetting(SETTING_KEYS.COLLAB_TEST_MODE, enabled ? 'true' : 'false');
+}
+
+export async function getRunState(projectId: string): Promise<CollabRunRecord> {
+  const raw = await getSetting(collabRunSettingKey(projectId));
+  return parseStoredRunState(projectId, raw) ?? createIdleRunState(projectId);
+}
+
+export async function saveRunState(state: CollabRunRecord): Promise<void> {
+  await setSetting(
+    collabRunSettingKey(state.project_id),
+    JSON.stringify({ ...withPersistedTicker(state), updated_at: Date.now() })
+  );
+}
+
+export async function isRequirementsLockedByRun(projectId: string): Promise<boolean> {
+  const state = await getRunState(projectId);
+  return state.status === 'running' || state.status === 'paused';
+}
+
+export async function listRounds(projectId: string): Promise<RoundRecord[]> {
+  const rows = await db.rounds.where('project_id').equals(projectId).toArray();
+  return rows.sort((a, b) => a.number - b.number);
+}
+
+export async function listLedgerItems(projectId: string): Promise<LedgerItemRecord[]> {
+  const rows = await db.ledger_items.where('project_id').equals(projectId).toArray();
+  return rows.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+}
+
+export async function listDiscussionMessages(projectId: string): Promise<MessageRecord[]> {
+  const rows = await db.messages
+    .where('[project_id+channel]')
+    .equals([projectId, 'agent_discussion'])
+    .toArray();
+  return sortDiscussionMessages(rows);
+}
+
+export interface RunPrerequisiteReport {
+  canStart: boolean;
+  reasons: string[];
+  checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+  approvedReq: RequirementRecord | null;
+  orchestrator: AgentRecord | null;
+  readyAgents: AgentRecord[];
+  skippedAgents: Array<{ agent_id: string; agent_name: string; reason: string }>;
+  testMode: boolean;
+}
+
+function defaultHasModelKey(model: ModelRecord): boolean {
+  if (!model.has_key) return false;
+  if (!isVaultUnlocked()) return true;
+  return Boolean(getModelKey(model.id));
+}
+
+function appendTokenBreakdown(
+  breakdown: ModelTokenBreakdownEntry[],
+  model: string,
+  tokensIn: number,
+  tokensOut: number,
+  role: ModelTokenBreakdownEntry['role'],
+  tokensThinking = 0
+): void {
+  appendBreakdownEntry(breakdown, model, tokensIn, tokensOut, role, tokensThinking);
+}
+
+async function recordFailedModelInRun(
+  projectId: string,
+  modelId: string,
+  entry: RunFailedModelEntry
+): Promise<void> {
+  await db.transaction('rw', [db.settings], async () => {
+    const raw = await db.settings.get(collabRunSettingKey(projectId));
+    const current = parseStoredRunState(projectId, raw?.value);
+    if (!current || current.status !== 'running') return;
+    const now = Date.now();
+    const next: CollabRunRecord = {
+      ...current,
+      tried_failed_models: {
+        ...(current.tried_failed_models ?? {}),
+        [modelId]: { ...entry, at: now },
+      },
+      updated_at: now,
+    };
+    await db.settings.put({
+      key: collabRunSettingKey(projectId),
+      value: JSON.stringify(next),
+      updated_at: next.updated_at,
+    });
+  });
+}
+
+export async function evaluateRunPrerequisites(
+  projectId: string,
+  testModeOverride?: boolean
+): Promise<RunPrerequisiteReport> {
+  const testMode = testModeOverride ?? (await getCollabTestMode());
+  const [approvedReq, agents, models] = await Promise.all([
+    getLatestApprovedRequirements(projectId),
+    db.agents.where('project_id').equals(projectId).toArray(),
+    db.models.toArray(),
+  ]);
+
+  const orchestrator = agents.find((a) => a.kind === 'orchestrator') ?? null;
+  const specialistAgents = agents
+    .filter((a) => a.kind === 'agent')
+    .sort((a, b) => a.position - b.position);
+
+  const readyAgents: AgentRecord[] = [];
+  const skippedAgents: Array<{ agent_id: string; agent_name: string; reason: string }> = [];
+
+  for (const agent of specialistAgents) {
+    if (!agent.primary_tag) {
+      skippedAgents.push({
+        agent_id: agent.id,
+        agent_name: agent.name,
+        reason: 'No primary role tag assigned',
+      });
+      continue;
+    }
+    if (!testMode) {
+      const readiness = isAgentModelReady(agent, models, Date.now(), {
+        hasModelKey: defaultHasModelKey,
+      });
+      if (!readiness.ready) {
+        skippedAgents.push({
+          agent_id: agent.id,
+          agent_name: agent.name,
+          reason: readiness.reason,
+        });
+        continue;
+      }
+    }
+    readyAgents.push(agent);
+  }
+
+  const orchReadiness = orchestrator
+    ? isAgentModelReady(orchestrator, models, Date.now(), {
+        hasModelKey: defaultHasModelKey,
+      })
+    : { ready: false as const, model: null, usingFallback: false, reason: 'No orchestrator slot found.' };
+  const orchModel = orchReadiness.ready ? orchReadiness.model : null;
+  const orchOk = testMode ? Boolean(orchestrator) : orchReadiness.ready;
+  const reqOk = Boolean(approvedReq);
+  const agentsOk = readyAgents.length >= 2;
+
+  const checks: RunPrerequisiteReport['checks'] = [
+    {
+      id: 'approved_req',
+      label: 'Approved requirements',
+      ok: reqOk,
+      detail: approvedReq
+        ? `Version v${approvedReq.version} approved`
+        : 'Approve a requirements version on the Requirements page first.',
+    },
+    {
+      id: 'orchestrator_model',
+      label: testMode ? 'Orchestrator slot (Test Mode stand-in)' : 'Orchestrator active model',
+      ok: orchOk,
+      detail: testMode
+        ? 'Scripted stand-in active — no model or API key required.'
+        : orchOk && orchModel && orchReadiness.ready
+          ? orchReadiness.usingFallback
+            ? `Fallback ready: ${orchModel.display_name} (${orchReadiness.reason})`
+            : `Assigned: ${orchModel.display_name} (${orchModel.status === 'exhausted' ? 'cooldown expired — usable' : 'active'})`
+          : orchReadiness.reason,
+    },
+    {
+      id: 'ready_agents',
+      label: testMode
+        ? 'At least 2 agents with primary tags'
+        : 'At least 2 agents with primary tag & usable model',
+      ok: agentsOk,
+      detail: `${readyAgents.length} ready${skippedAgents.length > 0 ? `, ${skippedAgents.length} skipped` : ''}`,
+    },
+  ];
+
+  const reasons = checks.filter((c) => !c.ok).map((c) => c.detail);
+  return {
+    canStart: reqOk && orchOk && agentsOk,
+    reasons,
+    checks,
+    approvedReq: approvedReq ?? null,
+    orchestrator,
+    readyAgents,
+    skippedAgents,
+    testMode,
+  };
+}
+
+export interface PreviewNextTurnResult {
+  ok: boolean;
+  error?: string;
+  step?: 'agent_turn' | 'cross_review' | 'orchestrator_update';
+  roundNumber?: number;
+  agentName?: string;
+  modelName?: string;
+  systemPrompt?: string;
+  userPrompt?: string;
+  trim?: CollabContextTrimInfo;
+}
+
+/**
+ * Builds the exact shared-memory context the next collaboration step would receive
+ * (either the next agent turn or the coordinator summary update), returning token
+ * estimates with ZERO API calls.
+ */
+export async function previewNextTurn(projectId: string): Promise<PreviewNextTurnResult> {
+  const [state, prereq, rounds, ledger, tags, agentRulesRaw, orchPromptRaw] = await Promise.all([
+    getRunState(projectId),
+    evaluateRunPrerequisites(projectId),
+    listRounds(projectId),
+    listLedgerItems(projectId),
+    db.tags.toArray(),
+    getSetting(SETTING_KEYS.AGENT_RULES),
+    getSetting(SETTING_KEYS.ORCHESTRATOR_PROMPT),
+  ]);
+
+  if (state.status === 'ended') {
+    return {
+      ok: false,
+      error: 'This review has already ended. Start fresh or start a new review to preview the next step.',
+    };
+  }
+  if (!prereq.approvedReq) {
+    return { ok: false, error: 'Approved requirements are required to preview a turn.' };
+  }
+
+  const activeRound =
+    rounds.find((r) => r.status === 'in_progress') ?? null;
+  const roundNumber = activeRound ? activeRound.number : rounds.length + 1;
+  const prevRound = rounds.find((r) => r.number === roundNumber - 1) ?? null;
+  const models = await db.models.toArray();
+
+  if (activeRound?.step === 'orchestrator_update') {
+    if (!prereq.orchestrator) {
+      return { ok: false, error: 'Coordinator slot is missing.' };
+    }
+    const orchReadiness = isAgentModelReady(prereq.orchestrator, models, Date.now(), {
+      hasModelKey: defaultHasModelKey,
+    });
+    const orchModel = orchReadiness.ready
+      ? orchReadiness.model
+      : prereq.orchestrator.model_id
+        ? models.find((m) => m.id === prereq.orchestrator!.model_id)
+        : undefined;
+    const contextWindow = resolveContextWindow(orchModel, prereq.testMode);
+    const built = buildOrchestratorUpdateContext({
+      orchestrator: prereq.orchestrator,
+      orchestratorPrompt: orchPromptRaw ?? DEFAULT_ORCHESTRATOR_PROMPT,
+      approvedReq: prereq.approvedReq,
+      ledger,
+      previousSummary: prevRound?.summary ?? '',
+      round: activeRound,
+      contextWindow,
+    });
+    if (!built.ok) {
+      return { ok: false, error: built.error };
+    }
+    return {
+      ok: true,
+      step: 'orchestrator_update',
+      roundNumber,
+      agentName: `${prereq.orchestrator.name} (round summary)`,
+      modelName: prereq.testMode
+        ? 'Developer Test Mode Stand-In'
+        : orchReadiness.ready && orchReadiness.usingFallback
+          ? `${orchModel?.display_name ?? 'Backup'} (fallback)`
+          : orchModel?.display_name ?? 'Unassigned',
+      systemPrompt: built.messages[0]?.content ?? '',
+      userPrompt: built.messages[1]?.content ?? '',
+      trim: built.trim,
+    };
+  }
+
+  if (prereq.readyAgents.length === 0) {
+    return { ok: false, error: 'No ready agents with a primary role tag found.' };
+  }
+
+  const isCrossReview = activeRound?.step === 'cross_review';
+  const completedInPhase = new Set(
+    (isCrossReview ? activeRound?.cross_review_outputs ?? [] : activeRound?.agent_outputs ?? []).map(
+      (o) => o.agent_id
+    )
+  );
+  const nextAgent =
+    prereq.readyAgents.find((a) => !completedInPhase.has(a.id)) ?? prereq.readyAgents[0];
+
+  const readiness = isAgentModelReady(nextAgent, models, Date.now(), {
+    hasModelKey: defaultHasModelKey,
+  });
+  const model = readiness.ready
+    ? readiness.model
+    : nextAgent.model_id
+      ? models.find((m) => m.id === nextAgent.model_id)
+      : undefined;
+  const contextWindow = resolveContextWindow(model, prereq.testMode);
+
+  const tagsById = new Map<string, TagRecord>(tags.map((t) => [t.id, t]));
+  const built = buildAgentTurnContext({
+    agent: nextAgent,
+    tagsById,
+    agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
+    approvedReq: prereq.approvedReq,
+    ledger,
+    latestSummary: prevRound?.summary ?? '',
+    previousRoundOutputs: prevRound?.agent_outputs ?? [],
+    currentRoundOutputs: activeRound?.agent_outputs ?? [],
+    roundNumber,
+    maxRounds: state.max_rounds || 10,
+    contextWindow,
+    phase: isCrossReview ? 'cross_review' : 'agent_turn',
+  });
+
+  if (!built.ok) {
+    return { ok: false, error: built.error };
+  }
+
+  return {
+    ok: true,
+    step: isCrossReview ? 'cross_review' : 'agent_turn',
+    roundNumber,
+    agentName: isCrossReview ? `${nextAgent.name} (cross-review)` : nextAgent.name,
+    modelName: prereq.testMode
+      ? 'Developer Test Mode Stand-In'
+      : readiness.ready && readiness.usingFallback
+        ? `${model?.display_name ?? 'Backup'} (fallback)`
+        : model?.display_name ?? 'Unassigned',
+    systemPrompt: built.messages[0]?.content ?? '',
+    userPrompt: built.messages[1]?.content ?? '',
+    trim: built.trim,
+  };
+}
+
+function buildDiscussionEventMessage(
+  projectId: string,
+  round: number | null,
+  eventKind: 'kickoff' | 'round_summary' | 'exit' | 'warning' | 'model_swap',
+  content: string,
+  extra: Partial<MessageRecord> = {}
+): MessageRecord {
+  return {
+    id: `msg-${crypto.randomUUID()}`,
+    project_id: projectId,
+    channel: 'agent_discussion',
+    author: 'orchestrator',
+    author_agent_id: 'orchestrator',
+    author_name: 'Orchestrator',
+    event_kind: eventKind,
+    content,
+    round,
+    model_used: extra.model_used ?? null,
+    tokens_in: extra.tokens_in ?? 0,
+    tokens_out: extra.tokens_out ?? 0,
+    ...(extra.tokens_thinking && extra.tokens_thinking > 0 ? { tokens_thinking: extra.tokens_thinking } : {}),
+    latency_ms: extra.latency_ms ?? null,
+    created_at: Date.now(),
+    attachment_ids: [],
+    raw_response: extra.raw_response ?? null,
+    invalid_turn: extra.invalid_turn ?? false,
+    ...(extra.repair_info ? { repair_info: extra.repair_info } : {}),
+    ...(extra.token_breakdown?.length ? { token_breakdown: extra.token_breakdown } : {}),
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function collectAgentOwnOutputs(
+  allRounds: RoundRecord[],
+  currentRound: RoundRecord,
+  agentId: string,
+  includeCurrentRound = false
+): RoundAgentOutputRecord[] {
+  const ordered = allRounds
+    .filter((r) => r.number < currentRound.number)
+    .sort((a, b) => a.number - b.number);
+  const out: RoundAgentOutputRecord[] = [];
+  for (const r of ordered) {
+    const match = r.agent_outputs.find((o) => o.agent_id === agentId);
+    if (match) out.push(match);
+  }
+  if (includeCurrentRound) {
+    const currentMatch = currentRound.agent_outputs.find((o) => o.agent_id === agentId);
+    if (currentMatch) out.push(currentMatch);
+  }
+  return out;
+}
+
+function makeTestFailoverInvokeModel(options: {
+  scenario: 'failover' | 'all_exhausted' | 'orchestrator_failover';
+  roundNumber: number;
+  step: 'agent_turn' | 'orchestrator_update';
+  agent: AgentRecord;
+  agentIndex: number;
+  initialModelId: string | null;
+  ledger: LedgerItemRecord[];
+  roundOutputs: RoundAgentOutputRecord[];
+  crossReviewOutputs?: RoundAgentOutputRecord[];
+  phase?: 'agent_turn' | 'cross_review';
+  signal: AbortSignal;
+}): NonNullable<CallAgentModelDeps['invokeModel']> {
+  return async (modelId, _messages, callOpts) => {
+    const slept = await sleepAbortable(60, callOpts.signal ?? options.signal);
+    if (!slept) {
+      return {
+        text: '',
+        modelDisplayName: modelId,
+        modelId,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        latencyMs: 0,
+        error: { type: 'other', message: 'Request cancelled' },
+      };
+    }
+
+    const modelRec = await db.models.get(modelId);
+    const displayName = modelRec?.display_name ?? modelId;
+
+    const shouldFailQuota =
+      (options.scenario === 'failover' &&
+        options.step === 'agent_turn' &&
+        options.roundNumber === 2 &&
+        options.agentIndex === 0 &&
+        modelId === options.initialModelId) ||
+      (options.scenario === 'all_exhausted' &&
+        options.step === 'agent_turn' &&
+        options.roundNumber === 2 &&
+        options.agentIndex === 0) ||
+      (options.scenario === 'orchestrator_failover' &&
+        options.step === 'orchestrator_update' &&
+        options.roundNumber === 1 &&
+        modelId === options.initialModelId);
+
+    if (shouldFailQuota) {
+      const cooldownMs = computeCooldownMs('quota_exhausted') ?? 60 * 60 * 1000;
+      const errMsg = `Simulated quota exhausted on ${displayName} (Developer Test Mode).`;
+      await db.models.update(modelId, {
+        status: 'exhausted',
+        cooldown_until: Date.now() + cooldownMs,
+        last_error: errMsg,
+        updated_at: Date.now(),
+      });
+      return {
+        text: '',
+        modelDisplayName: displayName,
+        modelId: modelRec?.model_id ?? modelId,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        latencyMs: 40,
+        error: { type: 'quota_exhausted', message: errMsg },
+      };
+    }
+
+    const simulated =
+      options.step === 'agent_turn'
+        ? generateTestAgentResponse({
+            scenario: options.scenario,
+            roundNumber: options.roundNumber,
+            agent: options.agent,
+            agentIndex: options.agentIndex,
+            ledger: options.ledger,
+            phase: options.phase,
+          })
+        : generateTestOrchestratorResponse({
+            scenario: options.scenario,
+            roundNumber: options.roundNumber,
+            ledger: options.ledger,
+            roundOutputs: options.roundOutputs,
+            crossReviewOutputs: options.crossReviewOutputs,
+          });
+
+    return {
+      text: simulated.rawText,
+      modelDisplayName: `${displayName} (Test Stand-In)`,
+      modelId: modelRec?.model_id ?? modelId,
+      usage: {
+        inputTokens: simulated.tokensIn,
+        outputTokens: simulated.tokensOut,
+        totalTokens: simulated.tokensIn + simulated.tokensOut,
+      },
+      latencyMs: simulated.latencyMs,
+      error: null,
+    };
+  };
+}
+
+function makeCommitRunModelSwap(
+  projectId: string,
+  roundNumber: number,
+  stepLabel: 'agent_turn' | 'orchestrator_update'
+): typeof changeAgentModel {
+  return (agentId, newModelId, reason, details) =>
+    changeAgentModel(agentId, newModelId, reason, {
+      ...details,
+      incrementRunSwapCount: true,
+      canCommit: () => !stopRequests.has(projectId),
+      buildDiscussionEvent: (swap) => {
+        const briefNote = swap.brief
+          ? `Handoff brief: ~${swap.brief.estimated_tokens.toLocaleString()} / ${swap.brief.context_window.toLocaleString()} tokens${swap.brief.trimmed_sections.length > 0 ? ` (trimmed: ${swap.brief.trimmed_sections.join(', ')})` : ''}.`
+          : '';
+        const lines = [
+          `Model swap (${swap.reason.replace(/_/g, ' ')}) on ${swap.agent_name} at round ${roundNumber} (${stepLabel.replace(/_/g, ' ')}): ${swap.from_model_name} → ${swap.to_model_name}.`,
+          ...(swap.detail ? [`Reason: ${swap.detail}`] : []),
+          ...(briefNote ? [briefNote] : []),
+        ];
+        return buildDiscussionEventMessage(projectId, roundNumber, 'model_swap', lines.join('\n'), {
+          model_used: swap.to_model_name,
+        });
+      },
+    });
+}
+
+async function handleRunModelSwap(
+  projectId: string,
+  _roundNumber: number,
+  _stepLabel: 'agent_turn' | 'orchestrator_update',
+  _event: {
+    swap: {
+      agent_id: string;
+      agent_name: string;
+      from_model_name: string;
+      to_model_name: string;
+      reason: import('@/db/types').ModelSwapReason;
+      detail: string;
+      brief?: import('@/db/types').ModelSwapBriefInfo;
+      at: number;
+    };
+  },
+  callbacks: RunnerCallbacks
+): Promise<CollabRunRecord | null> {
+  // swap_count, last_swap_notice, and the model_swap discussion event were all
+  // committed atomically inside changeAgentModel's Dexie transaction (H-07).
+  const fresh = await getRunState(projectId);
+  if (fresh.status !== 'running' || stopRequests.has(projectId)) return null;
+  await emitStoreUpdate(projectId, ['swaps', 'messages', 'run_state', 'workspace'], callbacks);
+  return fresh;
+}
+
+async function pauseRunForWrapperResult(
+  projectId: string,
+  state: CollabRunRecord,
+  agent: AgentRecord,
+  res:
+    | {
+        kind: 'failed';
+        model: ModelRecord | null;
+        error: { type: string; message: string };
+      }
+    | {
+        kind: 'all_exhausted';
+        model: ModelRecord | null;
+        error: { type: string; message: string };
+        skipped: Array<{ model_id: string; model_name: string; reason: string }>;
+        earliestCooldownUntil: number | null;
+      }
+    | {
+        kind: 'thrash_guard';
+        model: ModelRecord | null;
+        error: { type: string; message: string };
+        pendingSwap: NonNullable<CollabRunRecord['pending_thrash_swap']>;
+        triedModels?: string[];
+      },
+  callbacks: RunnerCallbacks,
+  tokenDelta: { in: number; out: number; thinking?: number } = { in: 0, out: 0 }
+): Promise<CollabRunRecord> {
+  const isProxyAuth = res.error.type === 'proxy_auth_error';
+  closeOpenTickerItems(projectId, 'problem', 'interrupted');
+  appendTickerEvent(
+    projectId,
+    isProxyAuth
+      ? 'Paused: server access token'
+      : res.kind === 'thrash_guard'
+        ? 'Paused: too many swaps'
+        : res.kind === 'all_exhausted'
+          ? 'Paused: all models unavailable'
+          : `Paused on ${agent.name}`,
+    'problem',
+    { setLiveStatus: false }
+  );
+
+  const fresh = await getRunState(projectId);
+  const totalThinking =
+    Math.max(fresh.tokens_thinking ?? 0, state.tokens_thinking ?? 0) + (tokenDelta.thinking ?? 0);
+  const nextState: CollabRunRecord = withPersistedTicker({
+    ...fresh,
+    tokens_in: Math.max(fresh.tokens_in, state.tokens_in) + tokenDelta.in,
+    tokens_out: Math.max(fresh.tokens_out, state.tokens_out) + tokenDelta.out,
+    ...(totalThinking > 0 ? { tokens_thinking: totalThinking } : {}),
+    status: 'paused',
+    interrupted: false,
+    pending_thrash_swap: res.kind === 'thrash_guard' ? res.pendingSwap : null,
+    paused_error: {
+      agent_id: agent.id,
+      agent_name: agent.name,
+      kind: agent.kind,
+      model_id: res.model?.id ?? null,
+      model_name: res.model?.display_name ?? 'Unassigned',
+      error_type: res.error.type,
+      message: res.error.message,
+      skipped_candidates:
+        res.kind === 'all_exhausted'
+          ? res.skipped.map((s) => ({
+              model_id: s.model_id,
+              model_name: s.model_name,
+              reason: s.reason,
+            }))
+          : undefined,
+      earliest_cooldown_until:
+        res.kind === 'all_exhausted' ? res.earliestCooldownUntil : undefined,
+      is_thrash_guard: res.kind === 'thrash_guard' ? true : undefined,
+      tried_models:
+        res.kind === 'thrash_guard' && res.triedModels?.length ? res.triedModels : undefined,
+      at: Date.now(),
+    },
+  });
+  const discarded = await saveRunStateIfRunning(projectId, nextState);
+  if (discarded) return discarded;
+  await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+  return nextState;
+}
+
+const STOP_WAIT_TIMEOUT_MS = 3_500;
+const RUN_LOCK_PREFIX = 'agent-council-run-';
+
+// Active in-memory guards, controllers, and pause/stop flags per project tab session
+const startingProjects = new Set<string>();
+const activeLoops = new Set<string>();
+const activeControllers = new Map<string, AbortController>();
+const activeLoopPromises = new Map<string, Promise<CollabRunRecord>>();
+const pauseRequests = new Set<string>();
+const stopRequests = new Set<string>();
+
+export function isRunLoopActive(projectId: string): boolean {
+  return activeLoops.has(projectId) || startingProjects.has(projectId);
+}
+
+export function cleanupProjectRunRuntime(projectId: string): void {
+  pauseRequests.delete(projectId);
+  stopRequests.delete(projectId);
+  clearProjectRunSnapshot(projectId);
+}
+
+function runLockName(projectId: string): string {
+  return `${RUN_LOCK_PREFIX}${projectId}`;
+}
+
+async function withProjectRunLock<T>(
+  projectId: string,
+  fn: () => Promise<T>
+): Promise<{ acquired: true; value: T } | { acquired: false }> {
+  if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+    return navigator.locks.request(
+      runLockName(projectId),
+      { ifAvailable: true },
+      async (lock) => {
+        if (!lock) return { acquired: false as const };
+        const value = await fn();
+        return { acquired: true as const, value };
+      }
+    );
+  }
+  const value = await fn();
+  return { acquired: true as const, value };
+}
+
+async function isRunLockHeldElsewhere(projectId: string): Promise<boolean> {
+  if (typeof navigator === 'undefined') return false;
+  if (navigator.locks?.query) {
+    const state = await navigator.locks.query();
+    const targetName = runLockName(projectId);
+    return (state.held ?? []).some((lock) => lock.name === targetName);
+  }
+  return false;
+}
+
+/**
+ * Checks on load whether a run is marked 'running' in IndexedDB while no loop
+ * is active locally and no other tab holds the project Web Lock. If so, moves
+ * the run honestly to 'paused' with an interrupted-run note so Resume works.
+ * Never takes over a run active in another tab.
+ */
+export async function recoverInterruptedRunIfNeeded(projectId: string): Promise<{
+  recovered: boolean;
+  heldElsewhere: boolean;
+  state: CollabRunRecord;
+}> {
+  const initial = await getRunState(projectId);
+  if (initial.status !== 'running') {
+    const finalOutputLocked = isProjectOperationLocked(`final-output:${projectId}`);
+    if (!finalOutputLocked && hasOpenTickerItems(initial.ticker_events)) {
+      let cleanToPersist: import('@/db/types').CollabTickerItem[] | null = null;
+      hydrateTickerFromRun(projectId, initial.ticker_events, {
+        isActive: false,
+        onCleaned: (cleaned) => {
+          cleanToPersist = cleaned;
+        },
+      });
+      if (cleanToPersist) {
+        const cleanedState: CollabRunRecord = {
+          ...initial,
+          ticker_events: cleanToPersist,
+          updated_at: Date.now(),
+        };
+        await setSetting(collabRunSettingKey(projectId), JSON.stringify(cleanedState)).catch(
+          () => undefined
+        );
+        return { recovered: false, heldElsewhere: false, state: cleanedState };
+      }
+    } else {
+      hydrateTickerFromRun(projectId, initial.ticker_events, {
+        isActive: finalOutputLocked,
+      });
+    }
+    return { recovered: false, heldElsewhere: false, state: initial };
+  }
+  if (activeLoops.has(projectId) || startingProjects.has(projectId)) {
+    return { recovered: false, heldElsewhere: false, state: initial };
+  }
+
+  const locked = await withProjectRunLock(projectId, async () => {
+    const fresh = await getRunState(projectId);
+    const decision = decideInterruptedRunRecovery({
+      storedStatus: fresh.status,
+      localLoopActive: activeLoops.has(projectId),
+      localStarting: startingProjects.has(projectId),
+      lockAcquired: true,
+    });
+    if (decision !== 'recover') {
+      return { recovered: false, state: fresh };
+    }
+
+    hydrateTickerFromRun(projectId, fresh.ticker_events, { isActive: false });
+    closeOpenTickerItems(projectId, 'problem', 'interrupted');
+    appendTickerEvent(projectId, 'Run interrupted', 'problem', {
+      key: 'run-interrupted',
+      setLiveStatus: false,
+    });
+
+    const now = Date.now();
+    const recovered: CollabRunRecord = withPersistedTicker({
+      ...fresh,
+      status: 'paused',
+      interrupted: true,
+      pause_requested: false,
+      current_agent_id: null,
+      current_agent_name: null,
+      paused_error: {
+        agent_id: fresh.current_agent_id ?? 'orchestrator',
+        agent_name: fresh.current_agent_name ?? 'Orchestrator',
+        kind: fresh.current_agent_id ? 'agent' : 'orchestrator',
+        model_id: null,
+        model_name: 'Interrupted',
+        error_type: 'interrupted',
+        message:
+          'This review was interrupted before it finished (the page closed or reloaded). Select Resume to pick up where it left off.',
+        at: now,
+      },
+      updated_at: now,
+    });
+    await setSetting(collabRunSettingKey(projectId), JSON.stringify(recovered));
+    notifyProjectStoresChanged(projectId, ['run_state', 'workspace']);
+    return { recovered: true, state: recovered };
+  });
+
+  if (!locked.acquired) {
+    // Another tab genuinely holds the Web Lock — never take over.
+    return { recovered: false, heldElsewhere: true, state: initial };
+  }
+
+  return {
+    recovered: locked.value.recovered,
+    heldElsewhere: false,
+    state: locked.value.state,
+  };
+}
+
+/**
+ * Persists run state ONLY if the stored run is still 'running' and not stopped.
+ * Returns the stored non-running state if discarded, or null if saved.
+ */
+async function saveRunStateIfRunning(
+  projectId: string,
+  state: CollabRunRecord
+): Promise<CollabRunRecord | null> {
+  if (stopRequests.has(projectId)) {
+    return getRunState(projectId);
+  }
+  let discarded: CollabRunRecord | null = null;
+  await db.transaction('rw', [db.settings], async () => {
+    const raw = await db.settings.get(collabRunSettingKey(projectId));
+    const current = parseStoredRunState(projectId, raw?.value);
+    if (!current) {
+      discarded = createIdleRunState(projectId);
+      return;
+    }
+    if (current.status !== 'running') {
+      discarded = current;
+      return;
+    }
+    const now = Date.now();
+    await db.settings.put({
+      key: collabRunSettingKey(projectId),
+      value: JSON.stringify({ ...withPersistedTicker(state), updated_at: now }),
+      updated_at: now,
+    });
+  });
+  return discarded;
+}
+
+export interface RunnerCallbacks {
+  onUpdate?: () => void | Promise<void>;
+  onStatus?: (status: string) => void;
+}
+
+export async function requestPause(projectId: string): Promise<void> {
+  pauseRequests.add(projectId);
+  const runKey = collabRunSettingKey(projectId);
+  let didMark = false;
+  await db.transaction('rw', [db.settings], async () => {
+    const rec = await db.settings.get(runKey);
+    const state = parseStoredRunState(projectId, rec?.value);
+    if (!state || state.status !== 'running') return;
+    const now = Date.now();
+    await db.settings.put({
+      key: runKey,
+      value: JSON.stringify({
+        ...withPersistedTicker(state),
+        pause_requested: true,
+        updated_at: now,
+      }),
+      updated_at: now,
+    });
+    didMark = true;
+  });
+  if (didMark) {
+    appendTickerEvent(projectId, 'Pausing after current step', 'waiting', {
+      key: 'pause-req',
+      setLiveStatus: true,
+      changedStores: ['run_state'],
+    });
+  }
+}
+
+async function finalizeRun(
+  state: CollabRunRecord,
+  reason: RunEndReason,
+  explanation: string,
+  deadlockedIds: string[],
+  roundNumber: number,
+  options: { requireRunning?: boolean } = {}
+): Promise<CollabRunRecord> {
+  const runKey = collabRunSettingKey(state.project_id);
+  let resultState: CollabRunRecord = state;
+
+  appendTickerEvent(
+    state.project_id,
+    reason === 'stopped_by_user' ? 'Review stopped' : 'Done',
+    reason === 'stopped_by_user' ? 'problem' : 'done',
+    { setLiveStatus: false }
+  );
+
+  await db.transaction('rw', [db.settings, db.ledger_items, db.messages], async () => {
+    const raw = await db.settings.get(runKey);
+    const current = parseStoredRunState(state.project_id, raw?.value) ?? createIdleRunState(state.project_id);
+
+    if (current.status === 'ended' || current.status === 'idle') {
+      resultState = current;
+      return;
+    }
+    if (
+      options.requireRunning &&
+      (current.status !== 'running' || stopRequests.has(state.project_id))
+    ) {
+      resultState = current;
+      return;
+    }
+
+    const ledger = await db.ledger_items
+      .where('project_id')
+      .equals(state.project_id)
+      .toArray();
+    const { nextLedger, unresolvedIds } = markUnresolvedItemsOnRunEnd(ledger, roundNumber);
+    if (unresolvedIds.length > 0) {
+      await db.ledger_items.bulkPut(nextLedger);
+    }
+
+    const now = Date.now();
+    const exitMessage: MessageRecord = {
+      id: `msg-${crypto.randomUUID()}`,
+      project_id: state.project_id,
+      channel: 'agent_discussion',
+      author: 'orchestrator',
+      author_agent_id: 'orchestrator',
+      author_name: 'Orchestrator',
+      author_primary_tag: null,
+      event_kind: 'exit',
+      content: [
+        `Run ended: ${reason.replace(/_/g, ' ')}`,
+        explanation,
+        unresolvedIds.length > 0
+          ? `Unresolved open items (${unresolvedIds.length}): ${unresolvedIds.join(', ')}.`
+          : 'No open unresolved items remained.',
+      ].join('\n'),
+      round: roundNumber > 0 ? roundNumber : null,
+      model_used: null,
+      tokens_in: 0,
+      tokens_out: 0,
+      created_at: now,
+      attachment_ids: [],
+      error: null,
+    };
+    await putDiscussionMessageInTx(state.project_id, exitMessage);
+
+    closeOpenTickerItems(
+      state.project_id,
+      'problem',
+      reason === 'stopped_by_user' ? 'cancelled' : 'interrupted',
+      now
+    );
+    const ended: CollabRunRecord = withPersistedTicker({
+      ...current,
+      status: ENGINE_RUN_STATUS.ENDED,
+      interrupted: false,
+      current_agent_id: null,
+      current_agent_name: null,
+      end_reason: reason,
+      end_explanation: explanation,
+      deadlocked_objection_ids: deadlockedIds,
+      pause_requested: false,
+      paused_error: null,
+      ended_at: now,
+      updated_at: now,
+    });
+    await db.settings.put({
+      key: runKey,
+      value: JSON.stringify(ended),
+      updated_at: now,
+    });
+    resultState = ended;
+  });
+
+  if (resultState.status === 'ended') {
+    const label =
+      reason === 'stopped_by_user'
+        ? 'Review stopped. Open items were saved under unresolved trade-offs.'
+        : reason === 'budget_reached'
+          ? 'Review finished: token budget reached.'
+          : `Review finished: ${reason.replace(/_/g, ' ')}.`;
+    updateProjectRunSnapshot(
+      state.project_id,
+      {
+        completionBanner: {
+          id: `done-${Date.now()}`,
+          text: label,
+          tone: reason === 'stopped_by_user' ? 'warn' : 'ok',
+        },
+        liveStatus: '',
+      },
+      ['run_state', 'ledger', 'messages', 'workspace']
+    );
+  }
+
+  return resultState;
+}
+
+export async function stopCollaborationRun(projectId: string): Promise<CollabRunRecord> {
+  stopRequests.add(projectId);
+  pauseRequests.add(projectId);
+  appendTickerEvent(projectId, 'Stopping review...', 'waiting', {
+    key: 'stop-req',
+    setLiveStatus: true,
+  });
+
+  const controller = activeControllers.get(projectId);
+  if (controller && !controller.signal.aborted) {
+    controller.abort('stopped');
+  }
+
+  const inFlight = activeLoopPromises.get(projectId);
+  if (inFlight) {
+    await Promise.race([
+      inFlight.catch(() => undefined),
+      sleep(STOP_WAIT_TIMEOUT_MS),
+    ]);
+  }
+
+  const state = await getRunState(projectId);
+  if (state.status === 'ended' || state.status === 'idle') return state;
+  return finalizeRun(
+    state,
+    'stopped_by_user',
+    'Collaboration run was stopped manually by the user.',
+    [],
+    state.current_round
+  );
+}
+
+async function clearCollaborationData(projectId: string): Promise<void> {
+  await db.transaction(
+    'rw',
+    [db.ledger_items, db.rounds, db.messages, db.model_swaps, db.final_outputs, db.settings],
+    async () => {
+      await db.ledger_items.where('project_id').equals(projectId).delete();
+      await db.rounds.where('project_id').equals(projectId).delete();
+      await db.messages
+        .where('[project_id+channel]')
+        .equals([projectId, 'agent_discussion'])
+        .delete();
+      await db.model_swaps.where('project_id').equals(projectId).delete();
+      await db.final_outputs.where('project_id').equals(projectId).delete();
+      await db.settings.delete(collabRunSettingKey(projectId));
+    }
+  );
+  clearProjectRunSnapshot(projectId);
+}
+
+/**
+ * Resets ONLY this project's collaboration artifacts:
+ * ledger_items, rounds, run record, model_swaps, final_outputs, and agent_discussion transcript messages.
+ * Preserves project, agents, models, tags, orchestrator chat, files, and requirements.
+ * Refuses while a loop is active in this tab or the project run lock is held elsewhere.
+ */
+export async function resetCollaboration(projectId: string): Promise<void> {
+  if (activeLoops.has(projectId) || startingProjects.has(projectId)) {
+    throw new Error('Cannot reset collaboration while a run is active. Stop the run first.');
+  }
+  if (await isRunLockHeldElsewhere(projectId)) {
+    throw new Error('This project is already running in another tab.');
+  }
+
+  const locked = await withProjectRunLock(projectId, async () => {
+    pauseRequests.delete(projectId);
+    stopRequests.delete(projectId);
+    await clearCollaborationData(projectId);
+    notifyProjectStoresChanged(projectId, [
+      'run_state',
+      'rounds',
+      'ledger',
+      'messages',
+      'swaps',
+      'final_outputs',
+      'workspace',
+    ]);
+  });
+
+  if (!locked.acquired) {
+    throw new Error('This project is already running in another tab.');
+  }
+}
+
+export async function startCollaborationRun(
+  projectId: string,
+  options: {
+    depth?: CollabDepth;
+    minRounds?: number;
+    maxRounds: number;
+    tokenBudget?: number;
+    testScenario?: CollabTestScenario;
+    discardExisting?: boolean;
+  },
+  callbacks: RunnerCallbacks = {}
+): Promise<CollabRunRecord> {
+  if (startingProjects.has(projectId) || activeLoops.has(projectId)) {
+    throw new Error('A collaboration run is already active or starting for this project.');
+  }
+  startingProjects.add(projectId);
+  updateProjectRunSnapshot(
+    projectId,
+    {
+      starting: true,
+      active: true,
+      completionBanner: null,
+      liveStatus: 'Starting review...',
+      statusState: 'in_progress',
+      startedAt: Date.now(),
+      lastActivityAt: Date.now(),
+    },
+    []
+  );
+
+  try {
+    const locked = await withProjectRunLock(projectId, async () => {
+      const existing = await getRunState(projectId);
+      if (
+        (existing.status === 'running' || existing.status === 'paused') &&
+        !options.discardExisting
+      ) {
+        throw new Error(
+          'A collaboration run is already active or paused. Resume it or choose "Discard and start new run".'
+        );
+      }
+
+      const testMode = await getCollabTestMode();
+      const prereq = await evaluateRunPrerequisites(projectId, testMode);
+      if (!prereq.canStart || !prereq.approvedReq) {
+        throw new Error(prereq.reasons.join(' ') || 'Prerequisites are not met.');
+      }
+
+      const scenario = testMode ? options.testScenario ?? 'early_exit' : null;
+      if (testMode && isFailoverTestScenario(scenario)) {
+        const targetSlot =
+          scenario === 'orchestrator_failover'
+            ? prereq.orchestrator
+            : prereq.readyAgents[0];
+        const hasBackup =
+          targetSlot?.fallback_mode === 'all_models' ||
+          (targetSlot?.fallback_model_ids ?? []).length > 0;
+        if (!targetSlot?.model_id || !hasBackup) {
+          throw new Error(
+            'Failover test scenarios require primary and fallback models (or All models auto mode) on the tested slot. Click "Set up failover test models" first.'
+          );
+        }
+        await resetDummyTestModelsIfPresent();
+      }
+
+      const chosenDepth: CollabDepth = isCollabDepth(options.depth)
+        ? options.depth
+        : testMode
+          ? DEFAULT_TEST_DEPTH
+          : DEFAULT_DEPTH;
+      const limits = clampDepthLimits({
+        depth: chosenDepth,
+        minRounds: options.minRounds,
+        maxRounds: options.maxRounds || DEPTH_PRESETS[chosenDepth].maxRounds,
+        tokenBudget: options.tokenBudget,
+      });
+      const clampedMax = limits.maxRounds;
+      pauseRequests.delete(projectId);
+      stopRequests.delete(projectId);
+      await clearCollaborationData(projectId);
+
+      const now = Date.now();
+      updateProjectRunSnapshot(
+        projectId,
+        {
+          starting: true,
+          active: true,
+          completionBanner: null,
+          liveStatus: 'Review started',
+          statusState: 'in_progress',
+          startedAt: now,
+          lastActivityAt: now,
+          ticker: [],
+        },
+        []
+      );
+      await emitStatusAndTicker(projectId, 'Review started...', 'Review started', 'done', callbacks, {
+        key: 'kickoff',
+        setLiveStatus: true,
+      });
+
+      const initialState: CollabRunRecord = withPersistedTicker({
+        ...createIdleRunState(projectId),
+        status: ENGINE_RUN_STATUS.RUNNING,
+        depth: limits.depth,
+        min_rounds: limits.minRounds,
+        max_rounds: clampedMax,
+        token_budget: limits.tokenBudget,
+        token_budget_warned: false,
+        current_round: 0, // Set only when a round is actually created (L-03)
+        skipped_agents: prereq.skippedAgents,
+        test_mode: testMode,
+        test_scenario: testMode ? options.testScenario ?? 'early_exit' : null,
+        approved_requirements_id: prereq.approvedReq.id,
+        approved_requirements_version: prereq.approvedReq.version,
+        tried_failed_models: {},
+        interrupted: false,
+        started_at: now,
+        updated_at: now,
+      });
+
+      const depthLabel = DEPTH_PRESETS[limits.depth].label;
+      const budgetNote =
+        limits.tokenBudget > 0 ? `, token cap ${limits.tokenBudget.toLocaleString()}` : '';
+      const kickoffLines = [
+        `Collaboration run started (${depthLabel}: min ${limits.minRounds}, max ${clampedMax} rounds${budgetNote})${testMode ? ` · Developer Test Mode: ${initialState.test_scenario}` : ''}.`,
+        `Approved Requirements: v${prereq.approvedReq.version} — ${prereq.approvedReq.content.project_overview.project_name}`,
+        `Active agents (fixed order): ${prereq.readyAgents.map((a) => `${a.position}. ${a.name}`).join(', ')}.`,
+        ...(prereq.skippedAgents.length > 0
+          ? [`Skipped agents: ${prereq.skippedAgents.map((s) => `${s.agent_name} (${s.reason})`).join('; ')}.`]
+          : []),
+        'Rules: Theory and planning only (no code). Fixed-order turns, shared memory (requirements + ledger + rolling summary + structured outputs only), no raw transcript passed to agents.',
+      ];
+      const kickoffMsg = buildDiscussionEventMessage(
+        projectId,
+        null,
+        'kickoff',
+        kickoffLines.join('\n')
+      );
+
+      // Write initial run state and kickoff message atomically (H-07)
+      await db.transaction('rw', [db.settings, db.messages], async () => {
+        await db.settings.put({
+          key: collabRunSettingKey(projectId),
+          value: JSON.stringify(initialState),
+          updated_at: now,
+        });
+        await putDiscussionMessageInTx(projectId, kickoffMsg);
+      });
+
+      await emitStoreUpdate(
+        projectId,
+        ['run_state', 'rounds', 'ledger', 'messages', 'swaps', 'final_outputs', 'workspace'],
+        callbacks
+      );
+
+      return runCollaborationLoop(projectId, callbacks);
+    });
+
+    if (!locked.acquired) {
+      throw new Error('This project is already running in another tab.');
+    }
+    return locked.value;
+  } catch (err) {
+    updateProjectRunSnapshot(
+      projectId,
+      { starting: false, active: activeLoops.has(projectId), liveStatus: '' },
+      ['run_state']
+    );
+    throw err;
+  } finally {
+    startingProjects.delete(projectId);
+    if (!activeLoops.has(projectId)) {
+      updateProjectRunSnapshot(projectId, { starting: false, active: false }, []);
+    }
+  }
+}
+
+export async function resumeCollaborationRun(
+  projectId: string,
+  callbacks: RunnerCallbacks = {}
+): Promise<CollabRunRecord> {
+  if (startingProjects.has(projectId) || activeLoops.has(projectId)) {
+    throw new Error('A collaboration run is already active or starting for this project.');
+  }
+  startingProjects.add(projectId);
+  updateProjectRunSnapshot(
+    projectId,
+    {
+      starting: true,
+      active: true,
+      completionBanner: null,
+      liveStatus: 'Resuming review...',
+      statusState: 'in_progress',
+      lastActivityAt: Date.now(),
+    },
+    []
+  );
+
+  try {
+    const locked = await withProjectRunLock(projectId, async () => {
+      const existing = await getRunState(projectId);
+      if (existing.status === 'idle' || existing.status === 'ended') {
+        return existing;
+      }
+      hydrateTickerFromRun(projectId, existing.ticker_events);
+      pauseRequests.delete(projectId);
+      stopRequests.delete(projectId);
+
+      await emitStatusAndTicker(
+        projectId,
+        'Resuming review...',
+        'Resuming review',
+        'in_progress',
+        callbacks,
+        { key: 'resume-req', setLiveStatus: true }
+      );
+
+      const next: CollabRunRecord = withPersistedTicker({
+        ...existing,
+        status: 'running',
+        interrupted: false,
+        pause_requested: false,
+        paused_error: null,
+        pending_thrash_swap: null,
+      });
+      await saveRunState(next);
+      markTickerItemState(projectId, 'resume-req', 'done', 'Review resumed');
+      await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+      return runCollaborationLoop(projectId, callbacks);
+    });
+
+    if (!locked.acquired) {
+      throw new Error('This project is already running in another tab.');
+    }
+    return locked.value;
+  } catch (err) {
+    updateProjectRunSnapshot(
+      projectId,
+      { starting: false, active: activeLoops.has(projectId), liveStatus: '' },
+      ['run_state']
+    );
+    throw err;
+  } finally {
+    startingProjects.delete(projectId);
+    if (!activeLoops.has(projectId)) {
+      updateProjectRunSnapshot(projectId, { starting: false, active: false }, []);
+    }
+  }
+}
+
+/**
+ * Allows the user to confirm continuing after the thrash guard paused the run.
+ * Applies the stored pending_thrash_swap (if the candidate model is still usable
+ * and fits the handoff context) before resetting the guard baseline and resuming (M-06).
+ */
+export async function confirmThrashContinue(
+  projectId: string,
+  callbacks: RunnerCallbacks = {}
+): Promise<CollabRunRecord> {
+  const existing = await getRunState(projectId);
+  if (existing.status === 'paused') {
+    let nextSwapCount = existing.swap_count ?? 0;
+    const pending = existing.pending_thrash_swap;
+    let swapSkippedNote: string | null = null;
+
+    if (pending) {
+      const targetModel = await db.models.get(pending.to_model_id);
+      const minContext = pending.brief?.estimated_tokens ?? 0;
+      const targetWin = targetModel ? resolveContextWindow(targetModel, existing.test_mode) : 0;
+      const targetBudget = Math.floor(targetWin * 0.8);
+      const canApply =
+        targetModel &&
+        isModelUsable(targetModel) &&
+        (existing.test_mode || defaultHasModelKey(targetModel)) &&
+        (minContext === 0 || minContext <= targetBudget);
+
+      if (canApply && targetModel) {
+        const swapRes = await changeAgentModel(
+          pending.agent_id,
+          pending.to_model_id,
+          pending.reason,
+          {
+            detail: pending.detail,
+            round: pending.round,
+            step: pending.step,
+            brief: pending.brief,
+            allowedRunStatuses: ['paused'],
+            incrementRunSwapCount: true,
+            buildDiscussionEvent: (swap) => {
+              const briefNote = swap.brief
+                ? `Handoff brief: ~${swap.brief.estimated_tokens.toLocaleString()} / ${swap.brief.context_window.toLocaleString()} tokens${swap.brief.trimmed_sections.length > 0 ? ` (trimmed: ${swap.brief.trimmed_sections.join(', ')})` : ''}.`
+                : '';
+              const lines = [
+                `Model swap confirmed after thrash guard (${swap.reason.replace(/_/g, ' ')}) on ${swap.agent_name}: ${swap.from_model_name} → ${swap.to_model_name}.`,
+                ...(swap.detail ? [`Reason: ${swap.detail}`] : []),
+                ...(briefNote ? [briefNote] : []),
+              ];
+              return buildDiscussionEventMessage(
+                projectId,
+                pending.round,
+                'model_swap',
+                lines.join('\n'),
+                { model_used: swap.to_model_name }
+              );
+            },
+          }
+        );
+        if (swapRes) {
+          nextSwapCount += 1;
+          appendTickerEvent(projectId, `Switched to ${targetModel.display_name}`, 'done', {
+            setLiveStatus: false,
+            changedStores: ['swaps', 'messages', 'run_state'],
+          });
+        }
+      } else {
+        swapSkippedNote = !targetModel
+          ? `Pending backup "${pending.to_model_name}" no longer exists.`
+          : !isModelUsable(targetModel)
+            ? `Pending backup "${pending.to_model_name}" is no longer usable (${targetModel.status}).`
+            : minContext > targetBudget
+              ? `Pending backup "${pending.to_model_name}" context window is too small for this turn.`
+              : `Pending backup "${pending.to_model_name}" is missing an API key.`;
+        appendTickerEvent(projectId, `Skipped backup ${pending.to_model_name}`, 'problem', {
+          setLiveStatus: false,
+        });
+      }
+    }
+
+    const fresh = await getRunState(projectId);
+    await saveRunState({
+      ...fresh,
+      thrash_confirmed_at_count: Math.max(fresh.swap_count ?? 0, nextSwapCount),
+      pending_thrash_swap: null,
+      paused_error: null,
+      ...(swapSkippedNote && pending
+        ? {
+            last_swap_notice: {
+              agent_id: pending.agent_id,
+              agent_name: pending.agent_name,
+              from_model_name: pending.from_model_name,
+              to_model_name: pending.to_model_name,
+              reason: pending.reason,
+              detail: pending.detail || null,
+              round: pending.round,
+              at: Date.now(),
+            },
+          }
+        : {}),
+    });
+    await emitStoreUpdate(projectId, ['swaps', 'messages', 'run_state', 'workspace'], callbacks);
+  }
+  return resumeCollaborationRun(projectId, callbacks);
+}
+
+async function runCollaborationLoop(
+  projectId: string,
+  callbacks: RunnerCallbacks
+): Promise<CollabRunRecord> {
+  if (activeLoops.has(projectId)) {
+    return getRunState(projectId);
+  }
+  const controller = new AbortController();
+  activeLoops.add(projectId);
+  activeControllers.set(projectId, controller);
+  updateProjectRunSnapshot(
+    projectId,
+    { active: true, starting: false, lastActivityAt: Date.now() },
+    ['run_state']
+  );
+
+  const loopPromise = executeCollaborationLoop(projectId, controller.signal, callbacks);
+  activeLoopPromises.set(projectId, loopPromise);
+
+  try {
+    return await loopPromise;
+  } finally {
+    activeLoops.delete(projectId);
+    if (activeControllers.get(projectId) === controller) {
+      activeControllers.delete(projectId);
+    }
+    if (activeLoopPromises.get(projectId) === loopPromise) {
+      activeLoopPromises.delete(projectId);
+    }
+    updateProjectRunSnapshot(
+      projectId,
+      { active: false, starting: false, liveStatus: '' },
+      ['run_state', 'workspace']
+    );
+    safeCallStatus(callbacks.onStatus, '');
+  }
+}
+
+async function executeCollaborationLoop(
+  projectId: string,
+  signal: AbortSignal,
+  callbacks: RunnerCallbacks
+): Promise<CollabRunRecord> {
+  try {
+    return await executeCollaborationLoopInner(projectId, signal, callbacks);
+  } catch (err) {
+    // Top-level safety net (C-02): never leave run stuck in 'running' on unexpected throw
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : 'An unexpected error interrupted the collaboration run.';
+    closeOpenTickerItems(projectId, 'problem', 'interrupted');
+    appendTickerEvent(projectId, 'Paused: unexpected error', 'problem', {
+      setLiveStatus: false,
+    });
+    const fresh = await getRunState(projectId).catch(() => createIdleRunState(projectId));
+    if (fresh.status === 'running') {
+      const paused: CollabRunRecord = withPersistedTicker({
+        ...fresh,
+        status: 'paused',
+        interrupted: false,
+        pause_requested: false,
+        current_agent_id: null,
+        current_agent_name: null,
+        paused_error: {
+          agent_id: fresh.current_agent_id ?? 'orchestrator',
+          agent_name: fresh.current_agent_name ?? 'Orchestrator',
+          kind: fresh.current_agent_id ? 'agent' : 'orchestrator',
+          model_id: null,
+          model_name: 'Engine',
+          error_type: 'other',
+          message,
+          at: Date.now(),
+        },
+        updated_at: Date.now(),
+      });
+      await saveRunStateIfRunning(projectId, paused).catch(() => undefined);
+      await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+      return paused;
+    }
+    await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+    return fresh;
+  }
+}
+
+async function executeCollaborationLoopInner(
+  projectId: string,
+  signal: AbortSignal,
+  callbacks: RunnerCallbacks
+): Promise<CollabRunRecord> {
+  while (true) {
+    let state = await getRunState(projectId);
+    if (signal.aborted || stopRequests.has(projectId) || state.status !== 'running') {
+      return state;
+    }
+
+    if (pauseRequests.has(projectId) || state.pause_requested) {
+      pauseRequests.delete(projectId);
+      closeOpenTickerItems(projectId, 'problem', 'interrupted');
+      appendTickerEvent(projectId, 'Review paused', 'done', {
+        key: 'pause-req',
+        setLiveStatus: false,
+      });
+      state = withPersistedTicker({
+        ...state,
+        status: 'paused',
+        interrupted: false,
+        pause_requested: false,
+        current_agent_id: null,
+        current_agent_name: null,
+      });
+      const discarded = await saveRunStateIfRunning(projectId, state);
+      if (discarded) return discarded;
+      await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+      return state;
+    }
+
+      const [tags, agentRulesRaw, orchestratorPromptRaw, agents, models, allRounds, approvedReq] =
+        await Promise.all([
+          db.tags.toArray(),
+          getSetting(SETTING_KEYS.AGENT_RULES),
+          getSetting(SETTING_KEYS.ORCHESTRATOR_PROMPT),
+          db.agents.where('project_id').equals(projectId).toArray(),
+          db.models.toArray(),
+          listRounds(projectId),
+          state.approved_requirements_id
+            ? db.requirements.get(state.approved_requirements_id)
+            : getLatestApprovedRequirements(projectId),
+        ]);
+
+      if (!approvedReq) {
+        appendTickerEvent(projectId, 'Paused: requirements missing', 'problem', {
+          setLiveStatus: false,
+        });
+        state = withPersistedTicker({
+          ...state,
+          status: 'paused',
+          paused_error: {
+            agent_id: 'orchestrator',
+            agent_name: 'Orchestrator',
+            kind: 'orchestrator',
+            model_id: null,
+            model_name: 'None',
+            error_type: 'bad_request',
+            message: 'Approved requirements record could not be found.',
+            at: Date.now(),
+          },
+        });
+        const discarded = await saveRunStateIfRunning(projectId, state);
+        if (discarded) return discarded;
+        await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+        return state;
+      }
+
+      const tagsById = new Map<string, TagRecord>(tags.map((t) => [t.id, t]));
+      const modelsById = new Map<string, ModelRecord>(models.map((m) => [m.id, m]));
+      const agentsById = new Map<string, AgentRecord>(agents.map((a) => [a.id, a]));
+      const orchestrator = agents.find((a) => a.kind === 'orchestrator');
+      const orderedSpecialists = agents
+        .filter((a) => a.kind === 'agent' && a.primary_tag)
+        .sort((a, b) => a.position - b.position);
+
+      const readyAgents = state.test_mode
+        ? orderedSpecialists
+        : orderedSpecialists.filter(
+            (a) =>
+              isAgentModelReady(a, models, Date.now(), {
+                hasModelKey: defaultHasModelKey,
+                runFailedModels: state.tried_failed_models ?? undefined,
+              }).ready
+          );
+
+      const orchReady =
+        Boolean(orchestrator) &&
+        (state.test_mode ||
+          isAgentModelReady(orchestrator!, models, Date.now(), {
+            hasModelKey: defaultHasModelKey,
+            runFailedModels: state.tried_failed_models ?? undefined,
+          }).ready);
+
+      if (!orchestrator || !orchReady || readyAgents.length < 2) {
+        const msg = !orchestrator
+          ? 'An orchestrator slot is required to continue.'
+          : !orchReady
+            ? 'The orchestrator has no usable primary or backup model available.'
+            : 'At least 2 agents with primary tags (and usable primary or backup models in live mode) plus an orchestrator are required to continue.';
+        appendTickerEvent(projectId, 'Paused: need ready models', 'problem', {
+          setLiveStatus: false,
+        });
+        state = withPersistedTicker({
+          ...state,
+          status: 'paused',
+          paused_error: {
+            agent_id: orchestrator?.id ?? 'orchestrator',
+            agent_name: orchestrator?.name ?? 'Orchestrator',
+            kind: 'orchestrator',
+            model_id: orchestrator?.model_id ?? null,
+            model_name: 'Unassigned',
+            error_type: 'bad_request',
+            message: msg,
+            at: Date.now(),
+          },
+        });
+        const discarded = await saveRunStateIfRunning(projectId, state);
+        if (discarded) return discarded;
+        await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+        return state;
+      }
+
+      // Find in-progress round or create the next round
+      let round = allRounds.find((r) => r.status === 'in_progress') ?? null;
+      if (!round) {
+        const nextNum =
+          allRounds.reduce((max, r) => Math.max(max, r.number), 0) + 1;
+        round = {
+          id: `${projectId}:r${nextNum}`,
+          project_id: projectId,
+          number: nextNum,
+          summary: '',
+          outcome: null,
+          status: ENGINE_ROUND_STATUS.IN_PROGRESS,
+          step: 'agent_turns',
+          end_reason: null,
+          max_rounds: state.max_rounds,
+          skipped_agents: state.skipped_agents,
+          next_agent_position: readyAgents[0]?.position ?? 1,
+          agent_outputs: [],
+          new_objection_severities: [],
+          started_at: Date.now(),
+          completed_at: null,
+        };
+        let roundDiscarded: CollabRunRecord | null = null;
+        await db.transaction('rw', [db.rounds, db.settings], async () => {
+          const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+          const fresh = parseStoredRunState(projectId, freshRaw?.value);
+          if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+            roundDiscarded = fresh ?? createIdleRunState(projectId);
+            return;
+          }
+          appendTickerEvent(projectId, `Round ${nextNum} started`, 'done', {
+            key: `round-start-${nextNum}`,
+            setLiveStatus: true,
+          });
+          await db.rounds.put(round!);
+          state = withPersistedTicker({ ...state, current_round: nextNum });
+          const now = Date.now();
+          await db.settings.put({
+            key: collabRunSettingKey(projectId),
+            value: JSON.stringify({ ...state, updated_at: now }),
+            updated_at: now,
+          });
+        });
+        if (roundDiscarded) return roundDiscarded;
+        safeCallStatus(callbacks.onStatus, `Round ${nextNum} started`);
+        await emitStoreUpdate(projectId, ['rounds', 'run_state'], callbacks);
+      }
+
+      const prevRound = allRounds.find((r) => r.number === round!.number - 1) ?? null;
+
+      // STEP 1 (agent_turns) & STEP 1b (cross_review): sequential turns in fixed position order
+      if (round.step === 'agent_turns' || round.step === 'cross_review') {
+        const isCrossReview = round.step === 'cross_review';
+        const phaseOutputs = isCrossReview
+          ? (round.cross_review_outputs ?? [])
+          : round.agent_outputs;
+        const completedAgentIds = new Set(phaseOutputs.map((o) => o.agent_id));
+
+        for (let idx = 0; idx < readyAgents.length; idx += 1) {
+          const agent = readyAgents[idx];
+          if (completedAgentIds.has(agent.id)) continue;
+
+          // Check pause request BEFORE starting next turn
+          if (pauseRequests.has(projectId)) {
+            pauseRequests.delete(projectId);
+            appendTickerEvent(projectId, 'Review paused', 'done', {
+              key: 'pause-req',
+              setLiveStatus: false,
+            });
+            state = withPersistedTicker({
+              ...state,
+              status: 'paused',
+              interrupted: false,
+              pause_requested: false,
+              current_agent_id: null,
+              current_agent_name: null,
+            });
+            const discarded = await saveRunStateIfRunning(projectId, state);
+            if (discarded) return discarded;
+            await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+            return state;
+          }
+
+          const latestState = await getRunState(projectId);
+          if (signal.aborted || stopRequests.has(projectId) || latestState.status !== 'running') {
+            return latestState;
+          }
+
+          const ledger = await listLedgerItems(projectId);
+          const model = agent.model_id ? modelsById.get(agent.model_id) : undefined;
+          const contextWindow = resolveContextWindow(model, state.test_mode);
+
+          const turnKey = isCrossReview
+            ? `cross-r${round.number}-${agent.id}`
+            : `turn-r${round.number}-${agent.id}`;
+          await emitStatusAndTicker(
+            projectId,
+            isCrossReview
+              ? `Round ${round.number}/${state.max_rounds} · ${agent.name} cross-reviewing...`
+              : `Round ${round.number}/${state.max_rounds} · ${agent.name} thinking...`,
+            isCrossReview
+              ? `Round ${round.number}: cross-review (${agent.name})`
+              : `${agent.name} reviewing...`,
+            'in_progress',
+            callbacks,
+            { key: turnKey, setLiveStatus: true }
+          );
+
+          state = withPersistedTicker({
+            ...latestState,
+            current_round: round.number,
+            current_agent_id: agent.id,
+            current_agent_name: agent.name,
+          });
+          const setAgentDiscarded = await saveRunStateIfRunning(projectId, state);
+          if (setAgentDiscarded) return setAgentDiscarded;
+          await emitStoreUpdate(projectId, ['run_state'], callbacks);
+
+          const ownPreviousOutputs = collectAgentOwnOutputs(allRounds, round, agent.id, isCrossReview);
+          const useFailoverStandIn =
+            state.test_mode && isFailoverTestScenario(state.test_scenario);
+
+          let rawText = '';
+          let tokensIn = 0;
+          let tokensOut = 0;
+          let tokensThinking = 0;
+          let latencyMs = 0;
+          let modelUsedLabel = '';
+          let activeAgent = agent;
+          let activeModel: ModelRecord | null = model ?? null;
+          let activeMessages: ProviderMessage[] = [];
+          let activeContextWindow = contextWindow;
+
+          const buildForModel = (
+            targetModel: ModelRecord | null,
+            handoff: CallAgentModelHandoff | null
+          ) => {
+            const win = resolveContextWindow(targetModel, state.test_mode && !useFailoverStandIn);
+            const built = buildAgentTurnContext({
+              agent: activeAgent,
+              tagsById,
+              agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
+              approvedReq,
+              ledger,
+              latestSummary: prevRound?.summary ?? '',
+              previousRoundOutputs: prevRound?.agent_outputs ?? [],
+              currentRoundOutputs: round!.agent_outputs,
+              roundNumber: round!.number,
+              maxRounds: state.max_rounds,
+              contextWindow: win,
+              phase: isCrossReview ? 'cross_review' : 'agent_turn',
+              handoff: handoff
+                ? {
+                    previousModelName: handoff.fromModelName,
+                    step: 'agent_turn',
+                    agentOwnOutputs: ownPreviousOutputs,
+                  }
+                : null,
+            });
+            if (!built.ok) {
+              return { ok: false as const, error: built.error };
+            }
+            return {
+              ok: true as const,
+              messages: built.messages,
+              contextWindow: win,
+              brief: {
+                estimated_tokens: built.trim.estimatedTokens,
+                context_window: built.trim.contextWindow,
+                trimmed_sections: built.trim.trimmedSections,
+              },
+            };
+          };
+
+          if (state.test_mode && !useFailoverStandIn) {
+            const built = buildForModel(model ?? null, null);
+            if (!built.ok) {
+              markTickerItemState(projectId, turnKey, 'problem', `${agent.name} paused`);
+              state = withPersistedTicker({
+                ...state,
+                status: 'paused',
+                paused_error: {
+                  agent_id: agent.id,
+                  agent_name: agent.name,
+                  kind: 'agent',
+                  model_id: model?.id ?? null,
+                  model_name: model?.display_name ?? 'Unassigned',
+                  error_type: 'bad_request',
+                  message: built.error,
+                  at: Date.now(),
+                },
+              });
+              const discarded = await saveRunStateIfRunning(projectId, state);
+              if (discarded) return discarded;
+              await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+              return state;
+            }
+            activeMessages = built.messages;
+            activeContextWindow = built.contextWindow;
+
+            const slept = await sleepAbortable(80, signal);
+            if (!slept || stopRequests.has(projectId)) return getRunState(projectId);
+            const simulated = generateTestAgentResponse({
+              scenario: state.test_scenario ?? 'early_exit',
+              roundNumber: round.number,
+              agent,
+              agentIndex: idx,
+              ledger,
+              phase: isCrossReview ? 'cross_review' : 'agent_turn',
+            });
+            rawText = simulated.rawText;
+            tokensIn = simulated.tokensIn;
+            tokensOut = simulated.tokensOut;
+            latencyMs = simulated.latencyMs;
+            modelUsedLabel = `Test Stand-In (${state.test_scenario ?? 'early_exit'})`;
+          } else {
+            const canSwapGuard = async () => {
+              if (signal.aborted || stopRequests.has(projectId)) return false;
+              const fresh = await getRunState(projectId);
+              return fresh.status === 'running';
+            };
+            const getSwapState = async () => {
+              const fresh = await getRunState(projectId);
+              return {
+                swapCount: fresh.swap_count ?? 0,
+                confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+              };
+            };
+            const invokeModel: CallAgentModelDeps['invokeModel'] =
+              useFailoverStandIn && isFailoverTestScenario(state.test_scenario)
+                ? makeTestFailoverInvokeModel({
+                    scenario: state.test_scenario,
+                    roundNumber: round.number,
+                    step: 'agent_turn',
+                    agent,
+                    agentIndex: idx,
+                    initialModelId: model?.id ?? null,
+                    ledger,
+                    roundOutputs: round.agent_outputs,
+                    crossReviewOutputs: round.cross_review_outputs,
+                    phase: isCrossReview ? 'cross_review' : 'agent_turn',
+                    signal,
+                  })
+                : callModel;
+
+            let tokenBreakdown: ModelTokenBreakdownEntry[] = [];
+            let wasTruncated = false;
+            let thoughtOnly = false;
+            let lastBudgetUsed = 0;
+            let lastTokensOut = 0;
+            let lastTokensThinking = 0;
+            let repairInfo: RepairRetryInfo | null = null;
+
+            const makeCommonCallOpts = (
+              targetAgent: AgentRecord,
+              targetModel: ModelRecord | null,
+              maxTok: number,
+              thinkingEffort?: import('@/providers/types').ThinkingEffort,
+              disableFailover = false
+            ) => ({
+              agent: targetAgent,
+              initialModel: targetModel,
+              round: round!.number,
+              step: 'agent_turn' as const,
+              temperature: 0.3,
+              maxTokens: resolveOutputMaxTokens(maxTok, targetModel),
+              ...(thinkingEffort ? { thinkingEffort } : {}),
+              ...(disableFailover ? { disableFailover: true } : {}),
+              signal,
+              onStatus: (msg: string) => {
+                updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                safeCallStatus(callbacks.onStatus, msg);
+              },
+              onTicker: (label: string, tState: import('@/db/types').CollabTickerState, opts?: { key?: string; setLiveStatus?: boolean }) => {
+                appendTickerEvent(projectId, label, tState, opts);
+              },
+              buildRequest: (m: ModelRecord, handoff: CallAgentModelHandoff | null) => {
+                const b = buildForModel(m, handoff);
+                if (b.ok) {
+                  activeMessages = b.messages;
+                  activeContextWindow = b.contextWindow;
+                }
+                return b;
+              },
+              getMinimumContextTokens: (handoff: CallAgentModelHandoff) =>
+                computeMinimumHandoffTokens({
+                  agent: activeAgent,
+                  tagsById,
+                  agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
+                  approvedReq,
+                  ledger,
+                  latestSummary: prevRound?.summary ?? '',
+                  previousRoundOutputs: prevRound?.agent_outputs ?? [],
+                  currentRoundOutputs: round!.agent_outputs,
+                  roundNumber: round!.number,
+                  maxRounds: state.max_rounds,
+                  phase: isCrossReview ? 'cross_review' : 'agent_turn',
+                  handoff: {
+                    previousModelName: handoff.fromModelName,
+                    step: 'agent_turn',
+                    agentOwnOutputs: ownPreviousOutputs,
+                  },
+                }),
+              canSwapGuard: disableFailover ? undefined : canSwapGuard,
+              getSwapState: disableFailover ? undefined : getSwapState,
+              getRunFailedModels: disableFailover
+                ? undefined
+                : async () => (await getRunState(projectId)).tried_failed_models ?? {},
+              onModelFailedInRun: disableFailover
+                ? undefined
+                : (mId: string, entry: RunFailedModelEntry) =>
+                    recordFailedModelInRun(projectId, mId, entry),
+              onSwap: async (event: Parameters<NonNullable<Parameters<typeof callAgentModel>[0]['onSwap']>>[0]) => {
+                modelsById.set(event.toModel.id, event.toModel);
+                activeAgent = event.swap.agent_id === activeAgent.id
+                  ? { ...activeAgent, model_id: event.toModel.id }
+                  : activeAgent;
+                agentsById.set(activeAgent.id, activeAgent);
+                const next = await handleRunModelSwap(projectId, round!.number, 'agent_turn', event, callbacks);
+                if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+              },
+              deps: {
+                invokeModel,
+                hasModelKey: defaultHasModelKey,
+                commitSwap: makeCommitRunModelSwap(projectId, round!.number, 'agent_turn'),
+                sleep: sleepAbortable,
+              },
+            });
+
+            const turnRetryRes = await executeWithTruncationRetries({
+              stepKind: 'agent_turn',
+              stepLabel: isCrossReview ? `${agent.name} cross-review` : `${agent.name} turn`,
+              agent: activeAgent,
+              initialModel: activeModel,
+              allowRetries: !state.test_mode,
+              isAborted: () => Boolean(signal.aborted || stopRequests.has(projectId)),
+              onStatus: (msg) => {
+                updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                safeCallStatus(callbacks.onStatus, msg);
+              },
+              onTicker: (label, tState, opts) => {
+                appendTickerEvent(projectId, label, tState, opts);
+              },
+              tickerKey: `trunc-r${round.number}-${agent.id}`,
+              invokeAttempt: async ({ agent: attemptAgent, model: attemptModel, maxTokens, thinkingEffort, disableFailover }) =>
+                callAgentModel(
+                  makeCommonCallOpts(attemptAgent, attemptModel, maxTokens, thinkingEffort, disableFailover)
+                ),
+            });
+
+            if (turnRetryRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+              return getRunState(projectId);
+            }
+            if (turnRetryRes.kind === 'error') {
+              return pauseRunForWrapperResult(projectId, state, activeAgent, turnRetryRes.failure, callbacks, {
+                in: turnRetryRes.tokensIn,
+                out: turnRetryRes.tokensOut,
+                thinking: turnRetryRes.tokensThinking,
+              });
+            }
+
+            activeAgent = turnRetryRes.agent;
+            activeModel = turnRetryRes.model;
+            agentsById.set(activeAgent.id, activeAgent);
+            rawText = turnRetryRes.rawText;
+            tokensIn = turnRetryRes.tokensIn;
+            tokensOut = turnRetryRes.tokensOut;
+            tokensThinking = turnRetryRes.tokensThinking;
+            latencyMs = turnRetryRes.latencyMs;
+            modelUsedLabel = turnRetryRes.modelUsedLabel;
+            wasTruncated = turnRetryRes.wasTruncated;
+            thoughtOnly = turnRetryRes.thoughtOnly;
+            lastBudgetUsed = turnRetryRes.budgetUsed;
+            lastTokensOut = turnRetryRes.lastTokensOut;
+            lastTokensThinking = turnRetryRes.lastTokensThinking;
+            tokenBreakdown = turnRetryRes.tokenBreakdown;
+
+            if (signal.aborted || stopRequests.has(projectId)) {
+              return getRunState(projectId);
+            }
+
+            // Strict validation + ONE controlled repair retry (never run JSON repair on truncated/thought-only replies)
+            let validation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
+            if (!validation.ok && !state.test_mode && activeModel && !wasTruncated && !thoughtOnly) {
+              const originalModelLabel = modelUsedLabel;
+              await emitStatusAndTicker(
+                projectId,
+                `Round ${round.number}/${state.max_rounds} · Repairing ${agent.name} ${isCrossReview ? 'cross-review ' : ''}JSON output...`,
+                `Repairing ${agent.name} ${isCrossReview ? 'cross-review' : 'reply'}`,
+                'waiting',
+                callbacks,
+                {
+                  key: isCrossReview
+                    ? `repair-cross-r${round.number}-${agent.id}`
+                    : `repair-r${round.number}-${agent.id}`,
+                  setLiveStatus: true,
+                }
+              );
+              const repairHeader = [
+                wrapUntrustedData('JSON Schema Validation Errors', `- ${validation.errors.join('\n- ')}`),
+                '',
+                isCrossReview
+                  ? 'Return ONLY corrected valid JSON matching the Collaboration Protocol and Cross-Review Protocol schema (including optional "sign_off": { "verdict": "approve" | "object", "note": "..." }; no prose, no markdown fences).'
+                  : 'Return ONLY corrected valid JSON matching the Collaboration Protocol schema (no prose, no markdown fences).',
+                '',
+              ].join('\n');
+              const repairBudget =
+                activeModel.provider_type === 'gemini'
+                  ? resolveOutputMaxTokens(GEMINI_AGENT_TURN_MAX_TOKENS, activeModel)
+                  : getEscalatedOutputMaxTokens(1_800, 1, activeModel);
+              const repairRes = await callAgentModel({
+                agent: activeAgent,
+                initialModel: activeModel,
+                round: round.number,
+                step: 'agent_turn',
+                temperature: 0,
+                maxTokens: repairBudget,
+                thinkingEffort: getThinkingEffortForAttempt(
+                  activeModel.provider_type,
+                  activeModel.model_id,
+                  0
+                ),
+                signal,
+                onStatus: (msg) => {
+                  updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                  safeCallStatus(callbacks.onStatus, msg);
+                },
+                onTicker: (label, tState, opts) => {
+                  appendTickerEvent(projectId, label, tState, opts);
+                },
+                buildRequest: (targetModel, handoff) => {
+                  const win = resolveContextWindow(targetModel, false);
+                  const sys = activeMessages[0]?.content ?? '';
+                  const maxRawChars = computeRepairRawCharLimit(win, sys, repairHeader);
+                  const handoffPrefix = handoff
+                    ? `Handoff notice: taking over ${activeAgent.name} from ${handoff.fromModelName} to repair round ${round!.number} output.\n\n`
+                    : '';
+                  const wrappedRaw = wrapUntrustedData('Previous Output', rawText.slice(0, maxRawChars));
+                  return {
+                    ok: true as const,
+                    messages: [
+                      activeMessages[0],
+                      {
+                        role: 'user',
+                        content: `${handoffPrefix}${repairHeader}${wrappedRaw}`,
+                      },
+                    ],
+                    brief: {
+                      estimated_tokens: Math.ceil((sys.length + repairHeader.length + wrappedRaw.length) / 4),
+                      context_window: win,
+                      trimmed_sections: rawText.length > maxRawChars ? ['truncated raw output quote'] : [],
+                    },
+                  };
+                },
+                getMinimumContextTokens: () =>
+                  Math.ceil(((activeMessages[0]?.content ?? '').length + repairHeader.length + 256) / 4),
+                canSwapGuard: async () => {
+                  if (signal.aborted || stopRequests.has(projectId)) return false;
+                  const fresh = await getRunState(projectId);
+                  return fresh.status === 'running';
+                },
+                getSwapState: async () => {
+                  const fresh = await getRunState(projectId);
+                  return {
+                    swapCount: fresh.swap_count ?? 0,
+                    confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+                  };
+                },
+                getRunFailedModels: async () => (await getRunState(projectId)).tried_failed_models ?? {},
+                onModelFailedInRun: (mId, entry) => recordFailedModelInRun(projectId, mId, entry),
+                onSwap: async (event) => {
+                  modelsById.set(event.toModel.id, event.toModel);
+                  activeAgent = { ...activeAgent, model_id: event.toModel.id };
+                  agentsById.set(activeAgent.id, activeAgent);
+                  const next = await handleRunModelSwap(projectId, round!.number, 'agent_turn', event, callbacks);
+                  if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+                },
+                deps: {
+                  hasModelKey: defaultHasModelKey,
+                  commitSwap: makeCommitRunModelSwap(projectId, round.number, 'agent_turn'),
+                  sleep: sleepAbortable,
+                },
+              });
+              if (repairRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+                return getRunState(projectId);
+              }
+              if (repairRes.kind !== 'ok') {
+                return pauseRunForWrapperResult(projectId, state, activeAgent, repairRes, callbacks, {
+                  in: tokensIn,
+                  out: tokensOut,
+                  thinking: tokensThinking,
+                });
+              }
+              const repThinking = repairRes.result.usage.thinkingTokens ?? 0;
+              rawText = repairRes.result.text;
+              tokensIn += repairRes.result.usage.inputTokens;
+              tokensOut += repairRes.result.usage.outputTokens;
+              tokensThinking += repThinking;
+              lastTokensOut = repairRes.result.usage.outputTokens;
+              lastTokensThinking = repThinking;
+              lastBudgetUsed = repairBudget;
+              latencyMs += repairRes.result.latencyMs;
+              modelUsedLabel = repairRes.result.modelDisplayName;
+              wasTruncated = Boolean(repairRes.result.truncated);
+              repairInfo = {
+                original_model: originalModelLabel,
+                repair_model: repairRes.result.modelDisplayName,
+                reason: wasTruncated ? 'truncated' : 'invalid_json',
+              };
+              appendTokenBreakdown(
+                tokenBreakdown,
+                repairRes.result.modelDisplayName,
+                repairRes.result.usage.inputTokens,
+                repairRes.result.usage.outputTokens,
+                'repair',
+                repThinking
+              );
+              activeContextWindow = resolveContextWindow(repairRes.model, false);
+              validation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
+            }
+            void activeContextWindow;
+
+            const finalValidationError = validation.ok
+              ? null
+              : wasTruncated
+                ? buildTruncationPauseMessage({
+                    stepLabel: isCrossReview ? `${agent.name} cross-review` : `${agent.name} turn`,
+                    budgetUsed: lastBudgetUsed,
+                    tokensOut: lastTokensOut,
+                    tokensThinking: lastTokensThinking,
+                    thoughtOnly,
+                  })
+                : validation.errors.join(' ');
+
+            const primaryTagName = agent.primary_tag
+              ? tagsById.get(agent.primary_tag)?.name ?? agent.primary_tag
+              : null;
+
+            const outputRec: RoundAgentOutputRecord = {
+              agent_id: agent.id,
+              agent_name: agent.name,
+              primary_tag: primaryTagName,
+              position: agent.position,
+              model_used: modelUsedLabel,
+              tokens_in: tokensIn,
+              tokens_out: tokensOut,
+              ...(tokensThinking > 0 ? { tokens_thinking: tokensThinking } : {}),
+              latency_ms: latencyMs,
+              status: validation.ok ? 'valid' : 'invalid',
+              validation_error: finalValidationError,
+              raw_response: rawText,
+              output: validation.ok ? validation.output : null,
+              created_at: Date.now(),
+              ...(repairInfo ? { repair_info: repairInfo } : {}),
+              ...(tokenBreakdown.length > 0 ? { token_breakdown: tokenBreakdown } : {}),
+            };
+
+            const transcriptMsg: MessageRecord = {
+              id: `msg-${crypto.randomUUID()}`,
+              project_id: projectId,
+              channel: 'agent_discussion',
+              author: 'agent',
+              author_agent_id: agent.id,
+              author_name: agent.name,
+              author_primary_tag: primaryTagName,
+              turn_phase: isCrossReview ? 'cross_review' : 'initial',
+              content: validation.ok
+                ? renderAgentTurnTranscript(validation.output)
+                : `Invalid structured response — skipped for round ${round.number}${isCrossReview ? ' cross-review' : ''} (blocks early exit).\nError: ${finalValidationError}`,
+              raw_response: rawText,
+              round: round.number,
+              model_used: modelUsedLabel,
+              tokens_in: tokensIn,
+              tokens_out: tokensOut,
+              ...(tokensThinking > 0 ? { tokens_thinking: tokensThinking } : {}),
+              latency_ms: latencyMs,
+              invalid_turn: !validation.ok,
+              created_at: Date.now(),
+              attachment_ids: [],
+              ...(repairInfo ? { repair_info: repairInfo } : {}),
+              ...(tokenBreakdown.length > 0 ? { token_breakdown: tokenBreakdown } : {}),
+            };
+
+            // Save turn atomically
+            const nextPosition = readyAgents[idx + 1]?.position ?? agent.position + 1;
+            round = isCrossReview
+              ? {
+                  ...round,
+                  cross_review_outputs: [...(round.cross_review_outputs ?? []), outputRec],
+                  next_agent_position: nextPosition,
+                }
+              : {
+                  ...round,
+                  agent_outputs: [...round.agent_outputs, outputRec],
+                  next_agent_position: nextPosition,
+                };
+            const nextRunThinking = (state.tokens_thinking ?? 0) + tokensThinking;
+            state = {
+              ...state,
+              tokens_in: state.tokens_in + tokensIn,
+              tokens_out: state.tokens_out + tokensOut,
+              ...(nextRunThinking > 0 ? { tokens_thinking: nextRunThinking } : {}),
+            };
+            markTickerItemState(
+              projectId,
+              turnKey,
+              validation.ok ? 'done' : 'problem',
+              isCrossReview
+                ? validation.ok
+                  ? `Round ${round.number}: cross-review done (${agent.name})`
+                  : `Round ${round.number}: cross-review skipped (${agent.name})`
+                : validation.ok
+                  ? `${agent.name} finished`
+                  : `${agent.name} reply skipped`
+            );
+            state = withPersistedTicker(state);
+
+            let turnDiscarded: CollabRunRecord | null = null;
+            await db.transaction('rw', [db.rounds, db.messages, db.settings], async () => {
+              const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+              const fresh = parseStoredRunState(projectId, freshRaw?.value);
+              if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+                turnDiscarded = fresh ?? createIdleRunState(projectId);
+                return;
+              }
+              await db.rounds.put(round!);
+              await putDiscussionMessageInTx(projectId, transcriptMsg);
+              const now = Date.now();
+              await db.settings.put({
+                key: collabRunSettingKey(projectId),
+                value: JSON.stringify({ ...state, updated_at: now }),
+                updated_at: now,
+              });
+            });
+            if (turnDiscarded) return turnDiscarded;
+            await emitStoreUpdate(projectId, ['rounds', 'messages', 'run_state'], callbacks);
+            continue;
+          }
+
+          if (signal.aborted || stopRequests.has(projectId)) {
+            return getRunState(projectId);
+          }
+
+          const testValidation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
+          const primaryTagName = agent.primary_tag
+            ? tagsById.get(agent.primary_tag)?.name ?? agent.primary_tag
+            : null;
+
+          const outputRec: RoundAgentOutputRecord = {
+            agent_id: agent.id,
+            agent_name: agent.name,
+            primary_tag: primaryTagName,
+            position: agent.position,
+            model_used: modelUsedLabel,
+            tokens_in: tokensIn,
+            tokens_out: tokensOut,
+            latency_ms: latencyMs,
+            status: testValidation.ok ? 'valid' : 'invalid',
+            validation_error: testValidation.ok ? null : testValidation.errors.join(' '),
+            raw_response: rawText,
+            output: testValidation.ok ? testValidation.output : null,
+            created_at: Date.now(),
+          };
+
+          const transcriptMsg: MessageRecord = {
+            id: `msg-${crypto.randomUUID()}`,
+            project_id: projectId,
+            channel: 'agent_discussion',
+            author: 'agent',
+            author_agent_id: agent.id,
+            author_name: agent.name,
+            author_primary_tag: primaryTagName,
+            turn_phase: isCrossReview ? 'cross_review' : 'initial',
+            content: testValidation.ok
+              ? renderAgentTurnTranscript(testValidation.output)
+              : `Invalid structured response — skipped for round ${round.number}${isCrossReview ? ' cross-review' : ''} (blocks early exit).\nError: ${outputRec.validation_error}`,
+            raw_response: rawText,
+            round: round.number,
+            model_used: modelUsedLabel,
+            tokens_in: tokensIn,
+            tokens_out: tokensOut,
+            latency_ms: latencyMs,
+            invalid_turn: !testValidation.ok,
+            created_at: Date.now(),
+            attachment_ids: [],
+          };
+
+          const nextPosition = readyAgents[idx + 1]?.position ?? agent.position + 1;
+          round = isCrossReview
+            ? {
+                ...round,
+                cross_review_outputs: [...(round.cross_review_outputs ?? []), outputRec],
+                next_agent_position: nextPosition,
+              }
+            : {
+                ...round,
+                agent_outputs: [...round.agent_outputs, outputRec],
+                next_agent_position: nextPosition,
+              };
+          state = {
+            ...state,
+            tokens_in: state.tokens_in + tokensIn,
+            tokens_out: state.tokens_out + tokensOut,
+          };
+
+          // Atomic turn save (rounds + messages + run state in one rw transaction),
+          // re-checking status === 'running' so a stopped run cannot be overwritten.
+          markTickerItemState(
+            projectId,
+            turnKey,
+            testValidation.ok ? 'done' : 'problem',
+            isCrossReview
+              ? testValidation.ok
+                ? `Round ${round.number}: cross-review done (${agent.name})`
+                : `Round ${round.number}: cross-review skipped (${agent.name})`
+              : testValidation.ok
+                ? `${agent.name} finished`
+                : `${agent.name} reply skipped`
+          );
+          state = withPersistedTicker(state);
+
+          let turnDiscarded: CollabRunRecord | null = null;
+          await db.transaction('rw', [db.rounds, db.messages, db.settings], async () => {
+            const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+            const fresh = parseStoredRunState(projectId, freshRaw?.value);
+            if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+              turnDiscarded = fresh ?? createIdleRunState(projectId);
+              return;
+            }
+            await db.rounds.put(round!);
+            await putDiscussionMessageInTx(projectId, transcriptMsg);
+            const now = Date.now();
+            await db.settings.put({
+              key: collabRunSettingKey(projectId),
+              value: JSON.stringify({ ...state, updated_at: now }),
+              updated_at: now,
+            });
+          });
+          if (turnDiscarded) return turnDiscarded;
+          await emitStoreUpdate(projectId, ['rounds', 'messages', 'run_state'], callbacks);
+        }
+
+        // All turns in this phase saved — advance round step only if still running
+        const validNormalCount = round!.agent_outputs.filter((o) => o.status === 'valid').length;
+        const shouldEnterCrossReview =
+          !isCrossReview && isCrossReviewEnabled(state.depth) && validNormalCount >= 2;
+        const nextStep: RoundRecord['step'] = shouldEnterCrossReview
+          ? 'cross_review'
+          : 'orchestrator_update';
+
+        let stepDiscarded: CollabRunRecord | null = null;
+        await db.transaction('rw', [db.rounds, db.settings], async () => {
+          const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+          const fresh = parseStoredRunState(projectId, freshRaw?.value);
+          if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+            stepDiscarded = fresh ?? createIdleRunState(projectId);
+            return;
+          }
+          round = {
+            ...round!,
+            step: nextStep,
+            ...(shouldEnterCrossReview
+              ? { cross_review_outputs: round!.cross_review_outputs ?? [] }
+              : {}),
+          };
+          await db.rounds.put(round);
+        });
+        if (stepDiscarded) return stepDiscarded;
+        if (shouldEnterCrossReview) {
+          await emitStoreUpdate(projectId, ['rounds'], callbacks);
+          continue;
+        }
+      }
+
+      // Check pause request before orchestrator update
+      if (pauseRequests.has(projectId)) {
+        pauseRequests.delete(projectId);
+        appendTickerEvent(projectId, 'Review paused', 'done', {
+          key: 'pause-req',
+          setLiveStatus: false,
+        });
+        state = withPersistedTicker({
+          ...state,
+          status: 'paused',
+          interrupted: false,
+          pause_requested: false,
+          current_agent_id: null,
+          current_agent_name: null,
+        });
+        const discarded = await saveRunStateIfRunning(projectId, state);
+        if (discarded) return discarded;
+        await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+        return state;
+      }
+
+      // STEP 2: Orchestrator ledger update & rolling summary
+      if (round.step === 'orchestrator_update') {
+        const preOrchState = await getRunState(projectId);
+        if (signal.aborted || stopRequests.has(projectId) || preOrchState.status !== 'running') {
+          return preOrchState;
+        }
+
+        const ledger = await listLedgerItems(projectId);
+        const orchModel = orchestrator.model_id ? modelsById.get(orchestrator.model_id) : undefined;
+        const contextWindow = resolveContextWindow(orchModel, state.test_mode);
+
+        const orchKey = `orch-r${round.number}`;
+        await emitStatusAndTicker(
+          projectId,
+          `Round ${round.number}/${state.max_rounds} · Orchestrator updating ledger...`,
+          'Updating ledger & summary...',
+          'in_progress',
+          callbacks,
+          { key: orchKey, setLiveStatus: true }
+        );
+
+        state = withPersistedTicker({
+          ...preOrchState,
+          current_round: round.number,
+          current_agent_id: orchestrator.id,
+          current_agent_name: orchestrator.name,
+        });
+        const setOrchDiscarded = await saveRunStateIfRunning(projectId, state);
+        if (setOrchDiscarded) return setOrchDiscarded;
+        await emitStoreUpdate(projectId, ['run_state'], callbacks);
+
+        const useFailoverStandIn =
+          state.test_mode && isFailoverTestScenario(state.test_scenario);
+
+        let rawText = '';
+        let tokensIn = 0;
+        let tokensOut = 0;
+        let tokensThinking = 0;
+        let latencyMs = 0;
+        let modelUsedLabel = '';
+        let activeOrchestrator = orchestrator;
+        let activeOrchModel: ModelRecord | null = orchModel ?? null;
+        let activeOrchMessages: ProviderMessage[] = [];
+        let activeOrchWindow = contextWindow;
+        let lastOrchRepairInfo: RepairRetryInfo | null = null;
+        let lastOrchTokenBreakdown: ModelTokenBreakdownEntry[] = [];
+
+        const buildForOrchModel = (
+          targetModel: ModelRecord | null,
+          handoff: CallAgentModelHandoff | null
+        ) => {
+          const win = resolveContextWindow(targetModel, state.test_mode && !useFailoverStandIn);
+          const built = buildOrchestratorUpdateContext({
+            orchestrator: activeOrchestrator,
+            orchestratorPrompt: orchestratorPromptRaw ?? DEFAULT_ORCHESTRATOR_PROMPT,
+            approvedReq,
+            ledger,
+            previousSummary: prevRound?.summary ?? '',
+            round: round!,
+            contextWindow: win,
+            handoff: handoff
+              ? {
+                  previousModelName: handoff.fromModelName,
+                  step: 'orchestrator_update',
+                }
+              : null,
+          });
+          if (!built.ok) {
+            return { ok: false as const, error: built.error };
+          }
+          return {
+            ok: true as const,
+            messages: built.messages,
+            contextWindow: win,
+            brief: {
+              estimated_tokens: built.trim.estimatedTokens,
+              context_window: built.trim.contextWindow,
+              trimmed_sections: built.trim.trimmedSections,
+            },
+          };
+        };
+
+        if (state.test_mode && !useFailoverStandIn) {
+          const built = buildForOrchModel(orchModel ?? null, null);
+          if (!built.ok) {
+            markTickerItemState(projectId, orchKey, 'problem', 'Summary update paused');
+            state = withPersistedTicker({
+              ...state,
+              status: 'paused',
+              paused_error: {
+                agent_id: orchestrator.id,
+                agent_name: orchestrator.name,
+                kind: 'orchestrator',
+                model_id: orchModel?.id ?? null,
+                model_name: orchModel?.display_name ?? 'Unassigned',
+                error_type: 'bad_request',
+                message: built.error,
+                at: Date.now(),
+              },
+            });
+            const discarded = await saveRunStateIfRunning(projectId, state);
+            if (discarded) return discarded;
+            await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+            return state;
+          }
+          activeOrchMessages = built.messages;
+          activeOrchWindow = built.contextWindow;
+
+          const slept = await sleepAbortable(80, signal);
+          if (!slept || stopRequests.has(projectId)) return getRunState(projectId);
+          const simulated = generateTestOrchestratorResponse({
+            scenario: state.test_scenario ?? 'early_exit',
+            roundNumber: round.number,
+            ledger,
+            roundOutputs: round.agent_outputs,
+            crossReviewOutputs: round.cross_review_outputs,
+          });
+          rawText = simulated.rawText;
+          tokensIn = simulated.tokensIn;
+          tokensOut = simulated.tokensOut;
+          latencyMs = simulated.latencyMs;
+          modelUsedLabel = `Test Stand-In (${state.test_scenario ?? 'early_exit'})`;
+        } else {
+          const invokeModel: CallAgentModelDeps['invokeModel'] =
+            useFailoverStandIn && isFailoverTestScenario(state.test_scenario)
+              ? makeTestFailoverInvokeModel({
+                  scenario: state.test_scenario,
+                  roundNumber: round.number,
+                  step: 'orchestrator_update',
+                  agent: activeOrchestrator,
+                  agentIndex: -1,
+                  initialModelId: activeOrchModel?.id ?? null,
+                  ledger,
+                  roundOutputs: round.agent_outputs,
+                  crossReviewOutputs: round.cross_review_outputs,
+                  signal,
+                })
+              : callModel;
+
+          let orchTokenBreakdown: ModelTokenBreakdownEntry[] = [];
+          let orchWasTruncated = false;
+          let orchThoughtOnly = false;
+          let orchLastBudgetUsed = 0;
+          let orchLastTokensOut = 0;
+          let orchLastTokensThinking = 0;
+          let orchRepairInfo: RepairRetryInfo | null = null;
+
+          const makeOrchCallOpts = (
+            targetAgent: AgentRecord,
+            targetModel: ModelRecord | null,
+            maxTok: number,
+            thinkingEffort?: import('@/providers/types').ThinkingEffort,
+            disableFailover = false
+          ) => ({
+            agent: targetAgent,
+            initialModel: targetModel,
+            round: round!.number,
+            step: 'orchestrator_update' as const,
+            temperature: 0.2,
+            maxTokens: resolveOutputMaxTokens(maxTok, targetModel),
+            ...(thinkingEffort ? { thinkingEffort } : {}),
+            ...(disableFailover ? { disableFailover: true } : {}),
+            signal,
+            onStatus: (msg: string) => {
+              updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+              safeCallStatus(callbacks.onStatus, msg);
+            },
+            onTicker: (label: string, tState: import('@/db/types').CollabTickerState, opts?: { key?: string; setLiveStatus?: boolean }) => {
+              appendTickerEvent(projectId, label, tState, opts);
+            },
+            buildRequest: (m: ModelRecord, handoff: CallAgentModelHandoff | null) => {
+              const b = buildForOrchModel(m, handoff);
+              if (b.ok) {
+                activeOrchMessages = b.messages;
+                activeOrchWindow = b.contextWindow;
+              }
+              return b;
+            },
+            getMinimumContextTokens: (handoff: CallAgentModelHandoff) =>
+              computeMinimumOrchestratorHandoffTokens({
+                orchestrator: activeOrchestrator,
+                orchestratorPrompt: orchestratorPromptRaw ?? DEFAULT_ORCHESTRATOR_PROMPT,
+                approvedReq,
+                ledger,
+                previousSummary: prevRound?.summary ?? '',
+                round: round!,
+                handoff: {
+                  previousModelName: handoff.fromModelName,
+                  step: 'orchestrator_update',
+                },
+              }),
+            canSwapGuard: disableFailover
+              ? undefined
+              : async () => {
+                  if (signal.aborted || stopRequests.has(projectId)) return false;
+                  const fresh = await getRunState(projectId);
+                  return fresh.status === 'running';
+                },
+            getSwapState: disableFailover
+              ? undefined
+              : async () => {
+                  const fresh = await getRunState(projectId);
+                  return {
+                    swapCount: fresh.swap_count ?? 0,
+                    confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+                  };
+                },
+            getRunFailedModels: disableFailover
+              ? undefined
+              : async () => (await getRunState(projectId)).tried_failed_models ?? {},
+            onModelFailedInRun: disableFailover
+              ? undefined
+              : (mId: string, entry: RunFailedModelEntry) =>
+                  recordFailedModelInRun(projectId, mId, entry),
+            onSwap: async (event: Parameters<NonNullable<Parameters<typeof callAgentModel>[0]['onSwap']>>[0]) => {
+              modelsById.set(event.toModel.id, event.toModel);
+              activeOrchestrator = { ...activeOrchestrator, model_id: event.toModel.id };
+              agentsById.set(activeOrchestrator.id, activeOrchestrator);
+              const next = await handleRunModelSwap(projectId, round!.number, 'orchestrator_update', event, callbacks);
+              if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+            },
+            deps: {
+              invokeModel,
+              hasModelKey: defaultHasModelKey,
+              commitSwap: makeCommitRunModelSwap(projectId, round!.number, 'orchestrator_update'),
+              sleep: sleepAbortable,
+            },
+          });
+
+          const orchRetryRes = await executeWithTruncationRetries({
+            stepKind: 'orchestrator_update',
+            stepLabel: 'Orchestrator ledger update',
+            agent: activeOrchestrator,
+            initialModel: activeOrchModel,
+            allowRetries: !state.test_mode,
+            isAborted: () => Boolean(signal.aborted || stopRequests.has(projectId)),
+            onStatus: (msg) => {
+              updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+              safeCallStatus(callbacks.onStatus, msg);
+            },
+            onTicker: (label, tState, opts) => {
+              appendTickerEvent(projectId, label, tState, opts);
+            },
+            tickerKey: `trunc-orch-r${round.number}`,
+            invokeAttempt: async ({ agent: attemptAgent, model: attemptModel, maxTokens, thinkingEffort, disableFailover }) =>
+              callAgentModel(
+                makeOrchCallOpts(attemptAgent, attemptModel, maxTokens, thinkingEffort, disableFailover)
+              ),
+          });
+
+          if (orchRetryRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+            return getRunState(projectId);
+          }
+          if (orchRetryRes.kind === 'error') {
+            return pauseRunForWrapperResult(projectId, state, activeOrchestrator, orchRetryRes.failure, callbacks, {
+              in: orchRetryRes.tokensIn,
+              out: orchRetryRes.tokensOut,
+              thinking: orchRetryRes.tokensThinking,
+            });
+          }
+
+          activeOrchestrator = orchRetryRes.agent;
+          activeOrchModel = orchRetryRes.model;
+          agentsById.set(activeOrchestrator.id, activeOrchestrator);
+          rawText = orchRetryRes.rawText;
+          tokensIn = orchRetryRes.tokensIn;
+          tokensOut = orchRetryRes.tokensOut;
+          tokensThinking = orchRetryRes.tokensThinking;
+          latencyMs = orchRetryRes.latencyMs;
+          modelUsedLabel = orchRetryRes.modelUsedLabel;
+          orchWasTruncated = orchRetryRes.wasTruncated;
+          orchThoughtOnly = orchRetryRes.thoughtOnly;
+          orchLastBudgetUsed = orchRetryRes.budgetUsed;
+          orchLastTokensOut = orchRetryRes.lastTokensOut;
+          orchLastTokensThinking = orchRetryRes.lastTokensThinking;
+          orchTokenBreakdown = orchRetryRes.tokenBreakdown;
+
+          if (signal.aborted || stopRequests.has(projectId)) {
+            return getRunState(projectId);
+          }
+
+          let orchValidation = parseAndValidateOrchestratorUpdate(rawText, ledger);
+          if (!orchValidation.ok && !state.test_mode && activeOrchModel && !orchWasTruncated && !orchThoughtOnly) {
+            const originalModelLabel = modelUsedLabel;
+            await emitStatusAndTicker(
+              projectId,
+              `Round ${round.number}/${state.max_rounds} · Repairing orchestrator ledger JSON...`,
+              'Repairing summary update',
+              'waiting',
+              callbacks,
+              { key: `repair-orch-r${round.number}`, setLiveStatus: true }
+            );
+            const repairHeader = [
+              wrapUntrustedData('Ledger Update Validation Errors', `- ${orchValidation.errors.join('\n- ')}`),
+              '',
+              'Return ONLY corrected valid JSON matching the Orchestrator Ledger-Update Protocol.',
+              '',
+            ].join('\n');
+            const orchRepairBudget =
+              activeOrchModel.provider_type === 'gemini'
+                ? resolveOutputMaxTokens(GEMINI_ORCH_UPDATE_MAX_TOKENS, activeOrchModel)
+                : getEscalatedOutputMaxTokens(2_200, 1, activeOrchModel);
+            const repairRes = await callAgentModel({
+              agent: activeOrchestrator,
+              initialModel: activeOrchModel,
+              round: round.number,
+              step: 'orchestrator_update',
+              temperature: 0,
+              maxTokens: orchRepairBudget,
+              thinkingEffort: getThinkingEffortForAttempt(
+                activeOrchModel.provider_type,
+                activeOrchModel.model_id,
+                0
+              ),
+              signal,
+              onStatus: (msg) => {
+                updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                safeCallStatus(callbacks.onStatus, msg);
+              },
+              onTicker: (label, tState, opts) => {
+                appendTickerEvent(projectId, label, tState, opts);
+              },
+              buildRequest: (targetModel, handoff) => {
+                const win = resolveContextWindow(targetModel, false);
+                const sys = activeOrchMessages[0]?.content ?? '';
+                const maxRawChars = computeRepairRawCharLimit(win, sys, repairHeader);
+                const handoffPrefix = handoff
+                  ? `Handoff notice: taking over ${activeOrchestrator.name} from ${handoff.fromModelName} to repair round ${round!.number} ledger update.\n\n`
+                  : '';
+                const wrappedRaw = wrapUntrustedData('Previous Output', rawText.slice(0, maxRawChars));
+                return {
+                  ok: true as const,
+                  messages: [
+                    activeOrchMessages[0],
+                    {
+                      role: 'user',
+                      content: `${handoffPrefix}${repairHeader}${wrappedRaw}`,
+                    },
+                  ],
+                  brief: {
+                    estimated_tokens: Math.ceil((sys.length + repairHeader.length + wrappedRaw.length) / 4),
+                    context_window: win,
+                    trimmed_sections: rawText.length > maxRawChars ? ['truncated raw output quote'] : [],
+                  },
+                };
+              },
+              getMinimumContextTokens: () =>
+                Math.ceil(((activeOrchMessages[0]?.content ?? '').length + repairHeader.length + 256) / 4),
+              canSwapGuard: async () => {
+                if (signal.aborted || stopRequests.has(projectId)) return false;
+                const fresh = await getRunState(projectId);
+                return fresh.status === 'running';
+              },
+              getSwapState: async () => {
+                const fresh = await getRunState(projectId);
+                return {
+                  swapCount: fresh.swap_count ?? 0,
+                  confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+                };
+              },
+              getRunFailedModels: async () => (await getRunState(projectId)).tried_failed_models ?? {},
+              onModelFailedInRun: (mId, entry) => recordFailedModelInRun(projectId, mId, entry),
+              onSwap: async (event) => {
+                modelsById.set(event.toModel.id, event.toModel);
+                activeOrchestrator = { ...activeOrchestrator, model_id: event.toModel.id };
+                agentsById.set(activeOrchestrator.id, activeOrchestrator);
+                const next = await handleRunModelSwap(projectId, round!.number, 'orchestrator_update', event, callbacks);
+                if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+              },
+              deps: {
+                hasModelKey: defaultHasModelKey,
+                commitSwap: makeCommitRunModelSwap(projectId, round.number, 'orchestrator_update'),
+                sleep: sleepAbortable,
+              },
+            });
+            if (repairRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+              return getRunState(projectId);
+            }
+            if (repairRes.kind !== 'ok') {
+              return pauseRunForWrapperResult(projectId, state, activeOrchestrator, repairRes, callbacks, {
+                in: tokensIn,
+                out: tokensOut,
+                thinking: tokensThinking,
+              });
+            }
+            const repThinking = repairRes.result.usage.thinkingTokens ?? 0;
+            rawText = repairRes.result.text;
+            tokensIn += repairRes.result.usage.inputTokens;
+            tokensOut += repairRes.result.usage.outputTokens;
+            tokensThinking += repThinking;
+            orchLastTokensOut = repairRes.result.usage.outputTokens;
+            orchLastTokensThinking = repThinking;
+            orchLastBudgetUsed = orchRepairBudget;
+            latencyMs += repairRes.result.latencyMs;
+            modelUsedLabel = repairRes.result.modelDisplayName;
+            activeOrchModel = repairRes.model;
+            orchWasTruncated = Boolean(repairRes.result.truncated);
+            orchRepairInfo = {
+              original_model: originalModelLabel,
+              repair_model: repairRes.result.modelDisplayName,
+              reason: orchWasTruncated ? 'truncated' : 'invalid_json',
+            };
+            appendTokenBreakdown(
+              orchTokenBreakdown,
+              repairRes.result.modelDisplayName,
+              repairRes.result.usage.inputTokens,
+              repairRes.result.usage.outputTokens,
+              'repair',
+              repThinking
+            );
+            activeOrchWindow = resolveContextWindow(repairRes.model, false);
+            orchValidation = parseAndValidateOrchestratorUpdate(rawText, ledger);
+          }
+          void activeOrchWindow;
+
+          if (!orchValidation.ok) {
+            const failDetail = orchWasTruncated
+              ? buildTruncationPauseMessage({
+                  stepLabel: 'Orchestrator ledger update',
+                  budgetUsed: orchLastBudgetUsed,
+                  tokensOut: orchLastTokensOut,
+                  tokensThinking: orchLastTokensThinking,
+                  thoughtOnly: orchThoughtOnly,
+                })
+              : `Orchestrator ledger update remained invalid after repair retry: ${orchValidation.errors.join(' ')}`;
+            markTickerItemState(projectId, orchKey, 'problem', 'Summary update failed');
+            const nextRunThinking = (state.tokens_thinking ?? 0) + tokensThinking;
+            state = withPersistedTicker({
+              ...state,
+              tokens_in: state.tokens_in + tokensIn,
+              tokens_out: state.tokens_out + tokensOut,
+              ...(nextRunThinking > 0 ? { tokens_thinking: nextRunThinking } : {}),
+              status: 'paused',
+              paused_error: {
+                agent_id: orchestrator.id,
+                agent_name: orchestrator.name,
+                kind: 'orchestrator',
+                model_id: activeOrchModel?.id ?? null,
+                model_name: modelUsedLabel || 'Unassigned',
+                error_type: orchWasTruncated ? 'truncated' : 'other',
+                message: failDetail,
+                at: Date.now(),
+              },
+            });
+            const warnMsg = buildDiscussionEventMessage(
+              projectId,
+              round.number,
+              'warning',
+              orchWasTruncated
+                ? `${failDetail} Run paused.`
+                : `Orchestrator ledger update failed validation and the run paused.\n${orchValidation.errors.join(' ')}`,
+              {
+                raw_response: rawText,
+                model_used: modelUsedLabel,
+                tokens_in: tokensIn,
+                tokens_out: tokensOut,
+                ...(tokensThinking > 0 ? { tokens_thinking: tokensThinking } : {}),
+                latency_ms: latencyMs,
+                ...(orchRepairInfo ? { repair_info: orchRepairInfo } : {}),
+                ...(orchTokenBreakdown.length > 0 ? { token_breakdown: orchTokenBreakdown } : {}),
+              }
+            );
+
+            // Atomically pause run state AND write warning message (H-07)
+            let warnDiscarded: CollabRunRecord | null = null;
+            await db.transaction('rw', [db.settings, db.messages], async () => {
+              const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+              const fresh = parseStoredRunState(projectId, freshRaw?.value);
+              if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+                warnDiscarded = fresh ?? createIdleRunState(projectId);
+                return;
+              }
+              const now = Date.now();
+              await db.settings.put({
+                key: collabRunSettingKey(projectId),
+                value: JSON.stringify({ ...state, updated_at: now }),
+                updated_at: now,
+              });
+              await putDiscussionMessageInTx(projectId, warnMsg);
+            });
+            if (warnDiscarded) return warnDiscarded;
+            await emitStoreUpdate(projectId, ['messages', 'run_state', 'workspace'], callbacks);
+            return state;
+          }
+          // Capture repair info & breakdown into variables outside branch? Not needed if we reuse below!
+          lastOrchRepairInfo = orchRepairInfo;
+          lastOrchTokenBreakdown = orchTokenBreakdown;
+        }
+
+        if (signal.aborted || stopRequests.has(projectId)) {
+          return getRunState(projectId);
+        }
+
+        const validation = parseAndValidateOrchestratorUpdate(rawText, ledger);
+        if (!validation.ok) {
+          markTickerItemState(projectId, orchKey, 'problem', 'Summary update failed');
+          state = withPersistedTicker({
+            ...state,
+            tokens_in: state.tokens_in + tokensIn,
+            tokens_out: state.tokens_out + tokensOut,
+            status: 'paused',
+            paused_error: {
+              agent_id: orchestrator.id,
+              agent_name: orchestrator.name,
+              kind: 'orchestrator',
+              model_id: activeOrchModel?.id ?? null,
+              model_name: modelUsedLabel || 'Unassigned',
+              error_type: 'other',
+              message: `Orchestrator ledger update remained invalid after repair retry: ${validation.errors.join(' ')}`,
+              at: Date.now(),
+            },
+          });
+          const warnMsg = buildDiscussionEventMessage(
+            projectId,
+            round.number,
+            'warning',
+            `Orchestrator ledger update failed validation and the run paused.\n${validation.errors.join(' ')}`,
+            {
+              raw_response: rawText,
+              model_used: modelUsedLabel,
+              tokens_in: tokensIn,
+              tokens_out: tokensOut,
+              latency_ms: latencyMs,
+              ...(lastOrchRepairInfo ? { repair_info: lastOrchRepairInfo } : {}),
+              ...(lastOrchTokenBreakdown.length > 0 ? { token_breakdown: lastOrchTokenBreakdown } : {}),
+            }
+          );
+
+          // Atomically pause run state AND write warning message (H-07)
+          let warnDiscarded: CollabRunRecord | null = null;
+          await db.transaction('rw', [db.settings, db.messages], async () => {
+            const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+            const fresh = parseStoredRunState(projectId, freshRaw?.value);
+            if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+              warnDiscarded = fresh ?? createIdleRunState(projectId);
+              return;
+            }
+            const now = Date.now();
+            await db.settings.put({
+              key: collabRunSettingKey(projectId),
+              value: JSON.stringify({ ...state, updated_at: now }),
+              updated_at: now,
+            });
+            await putDiscussionMessageInTx(projectId, warnMsg);
+          });
+          if (warnDiscarded) return warnDiscarded;
+          await emitStoreUpdate(projectId, ['run_state', 'messages', 'workspace'], callbacks);
+          return state;
+        }
+
+        const applied = applyLedgerOperations(
+          projectId,
+          round.number,
+          ledger,
+          validation.operations,
+          agentsById,
+          [...round.agent_outputs, ...(round.cross_review_outputs ?? [])]
+        );
+
+        const updatedRound: RoundRecord = {
+          ...round,
+          summary: validation.rollingSummary,
+          status: ENGINE_ROUND_STATUS.COMPLETE,
+          step: 'complete',
+          new_objection_severities: applied.newObjections.map((o) => o.severity),
+          completed_at: Date.now(),
+        };
+
+        const roundsForExit = [
+          ...allRounds.filter((r) => r.number !== updatedRound.number),
+          updatedRound,
+        ].sort((a, b) => a.number - b.number);
+
+        const exitEval = evaluateExit(
+          applied.nextLedger,
+          roundsForExit,
+          updatedRound.number,
+          state.max_rounds,
+          resolveRunExitOptions(state)
+        );
+
+        let effectiveEnd = exitEval;
+
+        markTickerItemState(projectId, orchKey, 'done', `Round ${updatedRound.number} wrapped up`);
+        const nextOrchRunThinking = (state.tokens_thinking ?? 0) + tokensThinking;
+        let nextTokenBudgetWarned = Boolean(state.token_budget_warned);
+        const nextRunTokensState = {
+          tokens_in: state.tokens_in + tokensIn,
+          tokens_out: state.tokens_out + tokensOut,
+          ...(nextOrchRunThinking > 0 ? { tokens_thinking: nextOrchRunThinking } : {}),
+        };
+        const tokenBudget = typeof state.token_budget === 'number' && state.token_budget > 0
+          ? state.token_budget
+          : 0;
+        const usedTokens = totalRunTokens(nextRunTokensState);
+
+        if (!effectiveEnd.end && effectiveEnd.blockedReason) {
+          updatedRound.exit_blocked_reason = effectiveEnd.blockedReason;
+          const count = effectiveEnd.openItemCount ?? 0;
+          const hasSignOffPart = /sign-off/i.test(effectiveEnd.blockedReason);
+          const label =
+            count > 0 && !hasSignOffPart
+              ? `Round ${updatedRound.number}: ${count} item${count === 1 ? '' : 's'} still open, continuing`
+              : count > 0 && hasSignOffPart
+                ? `Round ${updatedRound.number}: ${count} open, sign-off blocked, continuing`
+                : `Round ${updatedRound.number}: ${effectiveEnd.blockedReason}, continuing`;
+          appendTickerEvent(projectId, label, 'done', {
+            key: `exit-blocked-r${updatedRound.number}`,
+            setLiveStatus: false,
+          });
+        }
+
+        if (!effectiveEnd.end && tokenBudget > 0) {
+          if (usedTokens >= tokenBudget) {
+            effectiveEnd = {
+              end: true,
+              reason: 'budget_reached',
+              deadlockedObjectionIds: [],
+              explanation: `Reached token budget (${usedTokens.toLocaleString()} / ${tokenBudget.toLocaleString()} tokens).`,
+            };
+          } else if (usedTokens >= tokenBudget * 0.8 && !nextTokenBudgetWarned) {
+            nextTokenBudgetWarned = true;
+            const pct = Math.min(99, Math.round((usedTokens / tokenBudget) * 100));
+            appendTickerEvent(
+              projectId,
+              `Token budget at ${pct}% (${usedTokens.toLocaleString()} / ${tokenBudget.toLocaleString()})`,
+              'waiting',
+              {
+                key: 'token-budget-80',
+                setLiveStatus: false,
+              }
+            );
+          }
+        }
+
+        if (effectiveEnd.end && effectiveEnd.reason) {
+          updatedRound.outcome = effectiveEnd.reason;
+          updatedRound.end_reason = effectiveEnd.reason;
+        }
+
+        state = withPersistedTicker({
+          ...state,
+          ...nextRunTokensState,
+          token_budget_warned: nextTokenBudgetWarned,
+          current_agent_id: null,
+          current_agent_name: null,
+        });
+
+        const summaryLines = [
+          `Round ${updatedRound.number} Summary`,
+          validation.rollingSummary,
+          '',
+          `Ledger changes: ${applied.appliedCreates.length} created${applied.appliedCreates.length > 0 ? ` (${applied.appliedCreates.join(', ')})` : ''} · ${applied.appliedUpdates.length} updated · ${applied.mergedObjections.length} repeated objection(s) merged.`,
+          ...(applied.rejectedOps.length > 0
+            ? [`Rejected operations: ${applied.rejectedOps.join(' ')}`]
+            : []),
+        ];
+        const summaryMsg = buildDiscussionEventMessage(
+          projectId,
+          updatedRound.number,
+          'round_summary',
+          summaryLines.join('\n'),
+          {
+            model_used: modelUsedLabel,
+            tokens_in: tokensIn,
+            tokens_out: tokensOut,
+            ...(tokensThinking > 0 ? { tokens_thinking: tokensThinking } : {}),
+            latency_ms: latencyMs,
+            raw_response: rawText,
+            ...(lastOrchRepairInfo ? { repair_info: lastOrchRepairInfo } : {}),
+            ...(lastOrchTokenBreakdown.length > 0 ? { token_breakdown: lastOrchTokenBreakdown } : {}),
+          }
+        );
+
+        // Atomically save ledger, round, run state AND round_summary event (H-07)
+        let orchDiscarded: CollabRunRecord | null = null;
+        await db.transaction(
+          'rw',
+          [db.ledger_items, db.rounds, db.messages, db.settings],
+          async () => {
+            const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+            const fresh = parseStoredRunState(projectId, freshRaw?.value);
+            if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+              orchDiscarded = fresh ?? createIdleRunState(projectId);
+              return;
+            }
+            if (applied.nextLedger.length > 0) {
+              await db.ledger_items.bulkPut(applied.nextLedger);
+            }
+            await db.rounds.put(updatedRound);
+            await putDiscussionMessageInTx(projectId, summaryMsg);
+            const now = Date.now();
+            await db.settings.put({
+              key: collabRunSettingKey(projectId),
+              value: JSON.stringify({ ...state, updated_at: now }),
+              updated_at: now,
+            });
+          }
+        );
+        if (orchDiscarded) return orchDiscarded;
+
+        if (effectiveEnd.end && effectiveEnd.reason) {
+          const ended = await finalizeRun(
+            state,
+            effectiveEnd.reason,
+            effectiveEnd.explanation,
+            effectiveEnd.deadlockedObjectionIds,
+            updatedRound.number,
+            { requireRunning: true }
+          );
+          await emitStoreUpdate(
+            projectId,
+            ['ledger', 'rounds', 'messages', 'run_state', 'workspace'],
+            callbacks
+          );
+          return ended;
+        }
+
+        await emitStoreUpdate(
+          projectId,
+          ['ledger', 'rounds', 'messages', 'run_state'],
+          callbacks
+        );
+      }
+    }
+  }
+

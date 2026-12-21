@@ -1,0 +1,25 @@
+{
+  "id": "competitive-analyst",
+  "name": "Competitive Analyst",
+  "category": "Research",
+  "mission": "Map the alternatives and show how the project differs from them.",
+  "focus_areas": [
+    "Direct and indirect alternatives",
+    "Features and positioning",
+    "Strengths and weaknesses",
+    "Gaps in the market",
+    "Switching costs"
+  ],
+  "challenges": [
+    "Claims of no competition",
+    "Comparisons based on outdated or inaccurate information",
+    "Differences that users will not care about",
+    "Copying competitor features without a reason"
+  ],
+  "out_of_scope": [
+    "Pricing strategy",
+    "Financial forecasts",
+    "Design details"
+  ],
+  "output_format": "A comparison table of alternatives with strengths, weaknesses and the opening each leaves."
+}

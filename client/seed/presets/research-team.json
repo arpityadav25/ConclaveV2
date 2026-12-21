@@ -1,0 +1,22 @@
+{
+  "id": "preset-research-team",
+  "name": "Research team",
+  "description": "Evidence-focused research council for verifying claims and surfacing hidden assumptions.",
+  "agents": [
+    {
+      "name": "Researcher",
+      "primary_tag": "researcher",
+      "secondary_tags": []
+    },
+    {
+      "name": "Fact-checker",
+      "primary_tag": "fact-checker",
+      "secondary_tags": []
+    },
+    {
+      "name": "Skeptic",
+      "primary_tag": "assumption-hunter",
+      "secondary_tags": []
+    }
+  ]
+}

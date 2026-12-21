@@ -1,0 +1,27 @@
+{
+  "id": "preset-video-script-team",
+  "name": "Video script team",
+  "description": "Script drafting and editorial review team with fact-checking and clarity critique.",
+  "agents": [
+    {
+      "name": "Writer",
+      "primary_tag": "script-writer",
+      "secondary_tags": []
+    },
+    {
+      "name": "Editor",
+      "primary_tag": "editor",
+      "secondary_tags": []
+    },
+    {
+      "name": "Fact-checker",
+      "primary_tag": "fact-checker",
+      "secondary_tags": []
+    },
+    {
+      "name": "Skeptic",
+      "primary_tag": "critic",
+      "secondary_tags": ["simplifier"]
+    }
+  ]
+}

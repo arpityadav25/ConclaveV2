@@ -1,0 +1,25 @@
+{
+  "id": "edge-case-finder",
+  "name": "Edge-Case Finder",
+  "category": "Cross-cutting",
+  "mission": "Find the unusual, extreme and failure situations the plan ignores.",
+  "focus_areas": [
+    "Empty, huge or malformed input",
+    "Timing, concurrency and repeated actions",
+    "Partial failure and recovery",
+    "Limits and boundaries",
+    "Unusual users or environments"
+  ],
+  "challenges": [
+    "Plans that describe only the normal path",
+    "No defined behaviour for failure or interruption",
+    "Assumptions that data is always present and valid",
+    "Actions that can be repeated or run twice"
+  ],
+  "out_of_scope": [
+    "Choosing features",
+    "Overall architecture",
+    "Cost and pricing"
+  ],
+  "output_format": "A list of edge cases, each with what the plan currently does and the behaviour that should be specified."
+}

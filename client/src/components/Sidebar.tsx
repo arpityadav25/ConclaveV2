@@ -1,0 +1,399 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  Cpu,
+  FileCheck2,
+  GitBranch,
+  MessageSquare,
+  Moon,
+  Pencil,
+  Plus,
+  Settings,
+  Sun,
+  Tag,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import type { ProjectRecord } from '@/db/types';
+import { ConfirmDialog } from './ConfirmDialog';
+import { LoadingButton } from './Loading';
+
+export type NavRoute = 'chat' | 'requirements' | 'collab' | 'agents' | 'models' | 'tags' | 'settings';
+
+interface SidebarProps {
+  activeRoute: NavRoute;
+  onNavigate: (route: NavRoute) => void;
+  projects: ProjectRecord[];
+  activeProjectId: string | null;
+  onSelectProject: (projectId: string) => void;
+  onCreateProject: (name: string) => Promise<void>;
+  onRenameProject: (projectId: string, name: string) => Promise<void>;
+  onDeleteProject: (projectId: string) => Promise<void>;
+  theme: 'dark' | 'light';
+  onToggleTheme: () => void;
+  lastExportAt: string | null;
+  storagePersisted: boolean | null;
+  collabTestMode?: boolean;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+}
+
+const NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'chat', label: 'Orchestrator Chat', icon: MessageSquare },
+  { id: 'requirements', label: 'Requirements', icon: FileCheck2 },
+  { id: 'collab', label: 'Collaboration', icon: GitBranch },
+  { id: 'agents', label: 'Agents', icon: Users },
+  { id: 'models', label: 'Models', icon: Cpu },
+  { id: 'tags', label: 'Tags', icon: Tag },
+  { id: 'settings', label: 'Settings', icon: Settings },
+];
+
+export function Sidebar({
+  activeRoute,
+  onNavigate,
+  projects,
+  activeProjectId,
+  onSelectProject,
+  onCreateProject,
+  onRenameProject,
+  onDeleteProject,
+  theme,
+  onToggleTheme,
+  lastExportAt,
+  storagePersisted,
+  collabTestMode = false,
+  mobileOpen,
+  onCloseMobile,
+}: SidebarProps) {
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+
+  const daysSinceExport = lastExportAt
+    ? Math.floor((Date.now() - new Date(lastExportAt).getTime()) / (1000 * 60 * 60 * 24))
+    : null;
+  const neverExported = !lastExportAt && projects.length > 0;
+  const exportOverdue = (daysSinceExport !== null && daysSinceExport > 14) || neverExported;
+  const exportDateLabel = lastExportAt
+    ? new Date(lastExportAt).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      })
+    : 'Never';
+
+  async function submitCreate(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    try {
+      await onCreateProject(trimmed);
+      setNewName('');
+      setCreating(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitRename(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeProject) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    try {
+      await onRenameProject(activeProject.id, trimmed);
+      setRenaming(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!activeProject) return;
+    setBusy(true);
+    try {
+      await onDeleteProject(activeProject.id);
+      setConfirmDeleteOpen(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const sidebarBody = (
+    <div className="glass-sidebar flex h-full w-64 flex-col border-r">
+      {/* Brand header */}
+      <div className="glass-divider flex min-h-14 items-center justify-between gap-2 border-b px-4 py-3">
+        <div className="flex min-w-0 flex-col">
+          <span className="brand-wordmark whitespace-nowrap text-xl leading-none">
+            Conclave
+          </span>
+          {collabTestMode && (
+            <span
+              data-testid="sidebar-test-mode-badge"
+              className="notice-info mt-1.5 w-fit whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] leading-none"
+            >
+              Test mode on
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={onCloseMobile}
+          aria-label="Close navigation menu"
+          className="btn-ghost flex h-8 w-8 shrink-0 items-center justify-center rounded-lg md:hidden"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Project selector */}
+      <div className="glass-divider border-b p-4">
+        <div className="mb-1.5 flex items-center justify-between">
+          <label
+            htmlFor="project-selector"
+            className="text-xs font-medium ui-text-muted"
+          >
+            Project
+          </label>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setRenaming(false);
+                setCreating((v) => !v);
+              }}
+              aria-label="Create new project"
+              title="New project"
+              className="btn-ghost flex h-6 w-6 items-center justify-center rounded-md"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+            {activeProject && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreating(false);
+                    setRenameDraft(activeProject.name);
+                    setRenaming((v) => !v);
+                  }}
+                  aria-label={`Rename project ${activeProject.name}`}
+                  title="Rename project"
+                  className="btn-ghost flex h-6 w-6 items-center justify-center rounded-md"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  aria-label={`Delete project ${activeProject.name}`}
+                  title="Delete project"
+                  className="flex h-6 w-6 items-center justify-center rounded-md ui-text-muted transition-colors hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)]"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        <select
+          id="project-selector"
+          value={activeProjectId ?? ''}
+          onChange={(e) => onSelectProject(e.target.value)}
+          disabled={projects.length === 0}
+          className="glass-input w-full rounded-xl px-2.5 py-2 text-sm font-medium disabled:opacity-60"
+        >
+          {projects.length === 0 ? (
+            <option value="">No projects yet</option>
+          ) : (
+            projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))
+          )}
+        </select>
+
+        {creating && (
+          <form onSubmit={submitCreate} className="mt-2.5 space-y-2">
+            <input
+              type="text"
+              autoFocus
+              required
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Project name"
+              aria-label="New project name"
+              className="glass-input w-full rounded-xl px-2.5 py-1.5 text-sm"
+            />
+            <div className="flex items-center gap-1.5">
+              <LoadingButton
+                type="submit"
+                loading={busy}
+                loadingLabel="Creating..."
+                className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+              >
+                Create
+              </LoadingButton>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreating(false);
+                  setNewName('');
+                }}
+                className="btn-secondary rounded-xl px-2.5 py-1.5 text-xs font-medium"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
+        {renaming && activeProject && (
+          <form onSubmit={submitRename} className="mt-2.5 space-y-2">
+            <input
+              type="text"
+              autoFocus
+              required
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              aria-label="Rename project"
+              className="glass-input w-full rounded-xl px-2.5 py-1.5 text-sm"
+            />
+            <div className="flex items-center gap-1.5">
+              <LoadingButton
+                type="submit"
+                loading={busy}
+                loadingLabel="Saving..."
+                className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+              >
+                Save
+              </LoadingButton>
+              <button
+                type="button"
+                onClick={() => setRenaming(false)}
+                className="btn-secondary rounded-xl px-2.5 py-1.5 text-xs font-medium"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+
+      {/* Primary navigation */}
+      <nav aria-label="Workspace navigation" className="flex-1 space-y-1 p-3">
+        {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+          const active = activeRoute === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                onNavigate(id);
+                onCloseMobile();
+              }}
+              aria-current={active ? 'page' : undefined}
+              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+                active
+                  ? 'bg-[var(--glass-active-bg)] ui-text-accent border border-[var(--accent-soft-border)]'
+                  : 'border border-transparent ui-text-secondary hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Footer with real backup/storage status & actions */}
+      <div className="glass-divider space-y-3 border-t p-4">
+        {storagePersisted === false && (
+          <div className="notice-warn flex items-start gap-2 rounded-xl p-2.5 text-xs">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>Your browser may clear saved data. Export a backup regularly.</span>
+          </div>
+        )}
+
+        <div className="text-xs">
+          <div className="flex items-center justify-between ui-text-muted">
+            <span>Last backup</span>
+            <span
+              className={`tabular-nums font-medium ${
+                exportOverdue ? 'text-[var(--warn-text)]' : 'ui-text-secondary'
+              }`}
+            >
+              {exportDateLabel}
+            </span>
+          </div>
+          {exportOverdue && (
+            <p className="mt-1 flex items-center gap-1 text-[var(--warn-text)]">
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span>
+                {neverExported
+                  ? 'No backup exported yet'
+                  : 'Over 14 days since last backup'}
+              </span>
+            </p>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs ui-text-muted">
+            {theme === 'dark' ? 'Dark mode' : 'Light mode'}
+          </span>
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            className="btn-secondary flex h-8 w-8 items-center justify-center rounded-xl"
+          >
+            {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="Delete project?"
+        description={
+          activeProject
+            ? `This permanently deletes "${activeProject.name}" along with all of its chats, agents, requirements, files, discussion history, and saved results.`
+            : ''
+        }
+        confirmLabel="Delete project"
+        tone="danger"
+        busy={busy}
+        onConfirm={confirmDelete}
+        onCancel={() => setConfirmDeleteOpen(false)}
+      />
+    </div>
+  );
+
+  return (
+    <>
+      <aside className="hidden md:block md:h-screen md:sticky md:top-0">{sidebarBody}</aside>
+      {mobileOpen && (
+        <div className="fixed inset-0 z-40 flex md:hidden">
+          <div
+            className="glass-backdrop fixed inset-0"
+            onClick={onCloseMobile}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 h-full">{sidebarBody}</div>
+        </div>
+      )}
+    </>
+  );
+}

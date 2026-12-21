@@ -1,0 +1,44 @@
+{
+  "name": "conclave",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server/index.ts",
+    "build": "vite build",
+    "start": "NODE_ENV=production tsx server/index.ts",
+    "preview": "vite preview",
+    "clean": "rm -rf dist server.js",
+    "lint": "tsc --noEmit",
+    "test": "tsx --test 'server/**/*.test.ts' 'client/src/**/*.test.ts'",
+    "smoke": "npm run build && node --input-type=module -e 'import { spawn } from \"node:child_process\"; import { createServer } from \"node:net\"; const port = await new Promise((res, rej) => { const s = createServer(); s.unref(); s.on(\"error\", rej); s.listen(0, \"127.0.0.1\", () => { const a = s.address(); s.close(() => res(a.port)); }); }); const base = `http://127.0.0.1:${port}`; const child = spawn(process.execPath, [\"--import\", \"tsx\", \"server/index.ts\"], { env: { ...process.env, NODE_ENV: \"production\", PORT: String(port) }, stdio: [\"ignore\", \"pipe\", \"pipe\"] }); let logs = \"\"; let exited = false; let exitCode = null; child.stdout.on(\"data\", (d) => { logs += d; }); child.stderr.on(\"data\", (d) => { logs += d; }); child.on(\"exit\", (code) => { exited = true; exitCode = code; }); const stop = async () => { if (exited) return; child.kill(\"SIGTERM\"); await new Promise((r) => { const t = setTimeout(() => { if (!exited) child.kill(\"SIGKILL\"); r(); }, 3000); child.once(\"exit\", () => { clearTimeout(t); r(); }); }); }; process.on(\"SIGINT\", async () => { await stop(); process.exit(130); }); process.on(\"SIGTERM\", async () => { await stop(); process.exit(143); }); try { let ready = false; const deadline = Date.now() + 15000; while (Date.now() < deadline) { if (exited) throw new Error(`Server exited early with code ${exitCode}: ${logs.trim()}`); try { const r = await fetch(`${base}/healthz`); if (r.status === 200) { ready = true; break; } } catch {} await new Promise((r) => setTimeout(r, 150)); } if (!ready) throw new Error(`Timed out waiting for /healthz: ${logs.trim()}`); const hr = await fetch(`${base}/healthz`); const hj = await hr.json().catch(() => null); if (hr.status !== 200 || !hj || hj.ok !== true) throw new Error(`/healthz failed with ${hr.status}`); const ir = await fetch(`${base}/`); const it = await ir.text(); if (ir.status !== 200 || !it.toLowerCase().includes(\"<!doctype html\")) throw new Error(`/ failed with ${ir.status}`); console.log(`smoke OK: port=${port} /healthz=${hr.status} /=${ir.status}`); } catch (err) { console.error(err?.message || err); process.exitCode = 1; } finally { await stop(); }'"
+  },
+  "dependencies": {
+    "@fontsource/exo-2": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/michroma": "^5.3.1",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dexie": "^4.4.7",
+    "docx": "^9.18.0",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "jspdf": "^4.2.1",
+    "lucide-react": "^0.546.0",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "vite": "^8.3.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "^7.0.2"
+  }
+}

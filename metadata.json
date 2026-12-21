@@ -1,0 +1,6 @@
+{
+  "name": "Conclave",
+  "description": "A local-first collaborative AI workspace where specialized agents and an orchestrator work together across switchable models with an encrypted browser vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

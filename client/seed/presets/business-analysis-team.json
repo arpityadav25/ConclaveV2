@@ -1,0 +1,22 @@
+{
+  "id": "preset-business-analysis-team",
+  "name": "Business analysis team",
+  "description": "Market analysis and research council challenged by assumption hunting and simplification.",
+  "agents": [
+    {
+      "name": "Analyst",
+      "primary_tag": "market-analyst",
+      "secondary_tags": []
+    },
+    {
+      "name": "Researcher",
+      "primary_tag": "researcher",
+      "secondary_tags": []
+    },
+    {
+      "name": "Skeptic",
+      "primary_tag": "assumption-hunter",
+      "secondary_tags": ["simplifier"]
+    }
+  ]
+}
