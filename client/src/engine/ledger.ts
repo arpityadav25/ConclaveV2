@@ -128,6 +128,51 @@ function hasTargetChangedSinceRound(
   return target.status === 'superseded';
 }
 
+function resolveAuthorAgent(
+  rawAuthor: string | null | undefined,
+  agentsById: Map<string, AgentRecord>
+): { authorAgent: string; authorName: string } {
+  const trimmed = (rawAuthor ?? '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'orchestrator') {
+    return { authorAgent: 'orchestrator', authorName: 'Orchestrator' };
+  }
+
+  const direct = agentsById.get(trimmed);
+  if (direct) {
+    return { authorAgent: direct.id, authorName: direct.name };
+  }
+
+  const lower = trimmed.toLowerCase();
+  for (const rec of agentsById.values()) {
+    if (rec.id.toLowerCase() === lower) {
+      return { authorAgent: rec.id, authorName: rec.name };
+    }
+  }
+
+  // Handle formats like "Skeptic (id: agent-3)" or "Skeptic (agent-3)"
+  const parenIdMatch = trimmed.match(/\((?:id:\s*)?([^()]+)\)\s*$/i);
+  if (parenIdMatch) {
+    const candidateId = parenIdMatch[1].trim();
+    const byParenId = agentsById.get(candidateId);
+    if (byParenId) {
+      return { authorAgent: byParenId.id, authorName: byParenId.name };
+    }
+  }
+
+  // Fall back to unique display-name match (case-insensitive)
+  const nameMatches: AgentRecord[] = [];
+  for (const rec of agentsById.values()) {
+    if (rec.name.trim().toLowerCase() === lower) {
+      nameMatches.push(rec);
+    }
+  }
+  if (nameMatches.length === 1) {
+    return { authorAgent: nameMatches[0].id, authorName: nameMatches[0].name };
+  }
+
+  return { authorAgent: trimmed, authorName: trimmed };
+}
+
 /**
  * Pure, deterministic ledger mutation engine.
  * - Generates all new IDs in code.
@@ -177,7 +222,10 @@ export function applyLedgerOperations(
       if (!refId) continue;
       const targetIdx = working.findIndex((i) => i.id === refId);
       const targetItem = targetIdx !== -1 ? working[targetIdx] : null;
-      if (targetItem && targetItem.type === 'objection' && targetItem.author_agent !== turn.agent_id) {
+      const targetAuthorAgent = targetItem
+        ? resolveAuthorAgent(targetItem.author_agent, agentsById).authorAgent
+        : null;
+      if (targetItem && targetItem.type === 'objection' && targetAuthorAgent !== turn.agent_id) {
         if (pc.change === 'withdrawn') {
           nonAuthorWithdrawalRefs.add(refId);
         }
@@ -246,6 +294,12 @@ export function applyLedgerOperations(
       const nextRequiresApproval =
         item.type === 'proposal' &&
         (item.requires_user_approval === true || hasRequirementChangePrefix(nextText));
+      if (nextRequiresApproval && nextStatus === 'accepted') {
+        rejectedOps.push(
+          `Update rejected for "${op.id}": proposal changes an approved requirement and cannot be accepted without user approval.`
+        );
+        continue;
+      }
       const changed =
         nextStatus !== item.status ||
         nextText !== item.text ||
@@ -276,12 +330,7 @@ export function applyLedgerOperations(
     }
 
     // Create operation
-    const authorAgent = op.author.trim() || 'orchestrator';
-    const agentRec = agentsById.get(authorAgent);
-    const authorName =
-      authorAgent === 'orchestrator'
-        ? 'Orchestrator'
-        : agentRec?.name ?? authorAgent;
+    const { authorAgent, authorName } = resolveAuthorAgent(op.author, agentsById);
 
     if (op.type === 'objection' && op.matches) {
       const matchIdx = working.findIndex(
@@ -581,7 +630,7 @@ export function ensureObjectionCoverage(
     .filter((op): op is CreateLedgerOperation => op.op === 'create' && op.type === 'objection')
     .map((op) => ({
       op,
-      author: op.author.trim() || 'orchestrator',
+      author: resolveAuthorAgent(op.author, agentsById).authorAgent,
       normText: normalizeObjectionText(op.text),
       target: normalizeLedgerTarget(op.target),
       severity: op.severity ?? null,

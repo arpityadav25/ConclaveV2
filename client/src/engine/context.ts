@@ -23,6 +23,7 @@ import {
   AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL,
   AGENT_REQUIREMENT_CHANGE_PROTOCOL,
   ORCHESTRATOR_LEDGER_PROTOCOL,
+  ORCHESTRATOR_REQUIREMENT_CHANGE_AND_AUTHOR_RULE,
 } from './prompts';
 import { wrapUntrustedData } from './untrusted';
 
@@ -664,7 +665,7 @@ export function buildOrchestratorUpdateContext(
     '',
     input.orchestratorPrompt
   );
-  const systemPrompt = `${baseSystem}\n\n${ORCHESTRATOR_LEDGER_PROTOCOL}`;
+  const systemPrompt = `${baseSystem}\n\n${ORCHESTRATOR_LEDGER_PROTOCOL}\n${ORCHESTRATOR_REQUIREMENT_CHANGE_AND_AUTHOR_RULE}`;
 
   const handoff = input.handoff ?? null;
   const handoffNotice = handoff

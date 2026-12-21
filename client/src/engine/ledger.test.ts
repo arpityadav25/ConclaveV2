@@ -10,6 +10,7 @@ import {
   ensureProposalCoverage,
   getOpenAuthorObjectionIdsForRound,
   getRaisesByAgent,
+  type LedgerOperation,
   markUnresolvedItemsOnRunEnd,
   NEEDS_USER_APPROVAL_HISTORY_NOTE,
   nextLedgerId,
@@ -1974,4 +1975,233 @@ test('getOpenAuthorObjectionIdsForRound checks author open objections as of roun
   assert.deepEqual(getOpenAuthorObjectionIdsForRound(ledger, 'a1', 2), ['O-003']);
   assert.deepEqual(getOpenAuthorObjectionIdsForRound(ledger, 'a1', 1), []);
 });
+
+test('applyLedgerOperations rejects accepting a requires_user_approval or REQUIREMENT CHANGE proposal', () => {
+  const agents = new Map<string, AgentRecord>([
+    [
+      'a1',
+      {
+        id: 'a1',
+        project_id: 'p1',
+        kind: 'agent',
+        position: 1,
+        name: 'Analyst',
+        primary_tag: null,
+        secondary_tags: [],
+        model_id: 'm1',
+        created_at: 1,
+        updated_at: 1,
+      },
+    ],
+    [
+      'a2',
+      {
+        id: 'a2',
+        project_id: 'p1',
+        kind: 'agent',
+        position: 2,
+        name: 'Skeptic',
+        primary_tag: null,
+        secondary_tags: [],
+        model_id: 'm1',
+        created_at: 1,
+        updated_at: 1,
+      },
+    ],
+  ]);
+
+  const reqChangeProposal: LedgerItemRecord = {
+    id: 'P-002',
+    project_id: 'p1',
+    type: 'proposal',
+    text: 'REQUIREMENT CHANGE: Revise weekly budget to ₹1,800.',
+    author_agent: 'a1',
+    author_name: 'Analyst',
+    round: 4,
+    severity: null,
+    status: 'open',
+    requires_user_approval: true,
+    created_at: 100,
+    updated_round: 4,
+    history: [{ round: 4, action: 'created', status: 'open', note: 'Created', at: 100 }],
+  };
+
+  const turns: RoundAgentOutputRecord[] = [
+    makeTurn('a1', 'Analyst', {
+      agreements: [{ ref: 'P-002', note: 'Agree' }],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    }),
+    makeTurn('a2', 'Skeptic', {
+      agreements: [{ ref: 'P-002', note: 'Agree' }],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  const ops: LedgerOperation[] = [
+    {
+      op: 'update',
+      id: 'P-002',
+      status: 'accepted',
+      text: null,
+      note: 'Accepted by full team consensus.',
+    },
+  ];
+
+  const applied = applyLedgerOperations('p1', 5, [reqChangeProposal], ops, agents, turns, 500);
+  assert.equal(applied.nextLedger[0].status, 'open');
+  assert.equal(applied.nextLedger[0].requires_user_approval, true);
+  assert.equal(applied.appliedUpdates.length, 0);
+  assert.equal(applied.rejectedOps.length, 1);
+  assert.match(applied.rejectedOps[0], /cannot be accepted without user approval/);
+
+  const afterAuto = autoAcceptAgreedProposals(applied.nextLedger, 5, [], turns, 500);
+  assert.equal(afterAuto.nextLedger[0].status, 'open');
+  assert.deepEqual(afterAuto.needsUserApprovalIds, ['P-002']);
+});
+
+test('applyLedgerOperations and ensureObjectionCoverage canonicalize display-name authors so duplicates and author withdrawals work', () => {
+  const agents = new Map<string, AgentRecord>([
+    [
+      'agent-analyst',
+      {
+        id: 'agent-analyst',
+        project_id: 'p1',
+        kind: 'agent',
+        position: 1,
+        name: 'Analyst',
+        primary_tag: null,
+        secondary_tags: [],
+        model_id: 'm1',
+        created_at: 1,
+        updated_at: 1,
+      },
+    ],
+    [
+      'agent-skeptic',
+      {
+        id: 'agent-skeptic',
+        project_id: 'p1',
+        kind: 'agent',
+        position: 2,
+        name: 'Skeptic',
+        primary_tag: null,
+        secondary_tags: [],
+        model_id: 'm1',
+        created_at: 1,
+        updated_at: 1,
+      },
+    ],
+  ]);
+
+  const round2Turns: RoundAgentOutputRecord[] = [
+    makeTurn('agent-skeptic', 'Skeptic', {
+      agreements: [],
+      objections: [
+        {
+          target: 'P-001',
+          text: 'Grain volume is nutritionally inadequate.',
+          severity: 'medium',
+          evidence: 'Only 2kg grains total.',
+          fix: 'Allocate 7kg grains.',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  // Orchestrator erroneously used display name "Skeptic" instead of "agent-skeptic"
+  const round2Ops: LedgerOperation[] = [
+    {
+      op: 'create',
+      type: 'objection',
+      text: 'Grain volume is nutritionally inadequate.',
+      severity: 'medium',
+      author: 'Skeptic',
+      target: 'P-001',
+      evidence: 'Only 2kg grains total.',
+      fix: 'Allocate 7kg grains.',
+      matches: null,
+    },
+  ];
+
+  const r2Applied = applyLedgerOperations('p1', 2, [], round2Ops, agents, round2Turns, 200);
+  assert.equal(r2Applied.nextLedger.length, 1);
+  assert.equal(r2Applied.nextLedger[0].author_agent, 'agent-skeptic');
+  assert.equal(r2Applied.nextLedger[0].author_name, 'Skeptic');
+
+  // Coverage check must recognize O-001 and NOT create a duplicate O-002
+  const r2Coverage = ensureObjectionCoverage(
+    'p1',
+    2,
+    r2Applied.nextLedger,
+    round2Ops,
+    agents,
+    round2Turns,
+    r2Applied,
+    210
+  );
+  assert.equal(r2Coverage.addedIds.length, 0);
+  assert.equal(r2Coverage.nextLedger.length, 1);
+
+  // Sign-off check finds O-001 under canonical agent-skeptic ID
+  assert.deepEqual(
+    getOpenAuthorObjectionIdsForRound(r2Coverage.nextLedger, 'agent-skeptic', 2),
+    ['O-001']
+  );
+
+  // Non-author (Analyst) withdrawal is ignored, while author (Skeptic) withdrawal succeeds
+  const r4TurnsBothWithdraw: RoundAgentOutputRecord[] = [
+    makeTurn('agent-analyst', 'Analyst', {
+      agreements: [],
+      objections: [],
+      proposals: [],
+      position_changes: [{ ref: 'O-001', change: 'withdrawn', note: 'Duplicate' }],
+    }),
+    makeTurn('agent-skeptic', 'Skeptic', {
+      agreements: [],
+      objections: [],
+      proposals: [],
+      position_changes: [{ ref: 'O-001', change: 'withdrawn', note: 'Withdrawing O-001' }],
+    }),
+  ];
+  const withdrawOps: LedgerOperation[] = [
+    { op: 'update', id: 'O-001', status: 'withdrawn', text: null, note: 'Withdrawn by Skeptic' },
+  ];
+
+  const r4Applied = applyLedgerOperations(
+    'p1',
+    4,
+    r2Coverage.nextLedger,
+    withdrawOps,
+    agents,
+    r4TurnsBothWithdraw,
+    400
+  );
+  assert.equal(r4Applied.nextLedger[0].status, 'withdrawn');
+  assert.equal(r4Applied.rejectedOps.length, 0);
+
+  // Even a legacy record already persisted with author_agent="Skeptic" can be withdrawn by agent-skeptic
+  const legacyObj: LedgerItemRecord = {
+    ...r2Coverage.nextLedger[0],
+    author_agent: 'Skeptic',
+  };
+  const legacyApplied = applyLedgerOperations(
+    'p1',
+    4,
+    [legacyObj],
+    withdrawOps,
+    agents,
+    r4TurnsBothWithdraw,
+    400
+  );
+  assert.equal(legacyApplied.nextLedger[0].status, 'withdrawn');
+  assert.equal(legacyApplied.rejectedOps.length, 0);
+});
+
 

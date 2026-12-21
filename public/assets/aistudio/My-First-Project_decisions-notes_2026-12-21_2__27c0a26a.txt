@@ -1,0 +1,115 @@
+MY FIRST PROJECT - DECISIONS & NOTES
+====================================
+
+Exported: 2026-12-21
+Items: 12
+
+CONCERNS (10)
+-------------
+
+O-001 | resolved | priority: high | R1->R4 | by Analyst
+The budget of ₹1,500 per week for a family of 4 under current Indian grocery price inflation for fresh produce, dairy, and lentils risks severe failure to meet nutritional and volume requirements.
+  Why: Market retail prices for fresh vegetables, dairy, and quality lentils in urban/semi-urban Indian markets currently average higher when scaling to 4 people for a full week.
+  Suggested fix: REQUIREMENT CHANGE: Revise the weekly budget constraint to ₹2,000 or provide an itemized cost breakdown proving ₹1,500 viability.
+  History:
+  - R1 created (open): Created by Analyst in round 1
+  - R4 updated (resolved): Analyst withdrew/converged as team agreed to budget relaxation to ₹1,800.
+
+O-002 | resolved | priority: medium | R1->R5 | by Skeptic
+The assumption that basic spices, cooking oil, and household fuel/electricity are entirely outside the ₹1,500 budget is unverified and can distort actual weekly consumable costs if pantry stocks are depleted.
+  Target: P-001
+  Why: Families starting with empty or low pantry reserves for cooking oil and specialized spice blends will incur front-loaded costs exceeding the weekly cap.
+  Suggested fix: Explicitly state that the meal plan assumes a fully stocked baseline pantry; otherwise, include a one-time amortized pantry restocking allowance.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R5 updated (resolved): Resolved by team agreement that the baseline pantry assumption must be explicitly documented.
+
+O-003 | withdrawn | priority: medium | R1->R4 | by Researcher
+Analyst's proposal to increase the budget violates the core approved constraint of ₹1,500 without sufficient empirical evidence that local market sourcing fails.
+  Target: P-001
+  Why: Local mandi prices for seasonal vegetables (e.g., potatoes at ₹30/kg, onions at ₹40/kg), pulses (dal at ₹120/kg), and milk/curd (₹60/L) allow a family of four to consume approximately 14 kg of mixed produce and proteins weekly for under ₹1,500.
+  Suggested fix: Maintain the ₹1,500 budget and instead provide a concrete itemized pricing model utilizing local market rates.
+  History:
+  - R1 created (open): Added automatically from Researcher's output (missed by round 1 ledger update).
+  - R4 updated (withdrawn): Researcher withdrew O-003 in favor of consensus budget relaxation to ₹1,800.
+
+O-004 | resolved | priority: medium | R1->R2 | by Skeptic
+The proposal to maintain or adjust the budget lacks an explicit numerical cost estimation per category (lentils, produce, dairy) to prove feasibility.
+  Target: P-001
+  Why: Without itemized quantities and market rates, both the ₹1,500 constraint and proposed increases remain unsupported guesses.
+  Suggested fix: Estimate specific quantities (e.g., 2kg onions @ ₹40/kg, 3L milk @ ₹60/L) totaling the target budget.
+  History:
+  - R1 created (open): Added automatically from Skeptic's output (missed by round 1 ledger update).
+  - R2 updated (resolved): Resolved as all agents provided specific numerical itemizations and quantities.
+
+O-005 | open (unresolved at end of run) | priority: medium | R2 | by Skeptic
+The itemized estimates provided by Analyst and Researcher sum incorrectly or omit critical daily caloric/volume requirements for a family of 4 over a full week.
+  Target: P-001
+  Why: Analyst and Researcher itemized breakdowns allocate only 2-3kg of total grains for 4 people weekly, which is nutritionally inadequate.
+  Suggested fix: REQUIREMENT CHANGE: Revise the weekly budget to ₹1,800 to realistically accommodate adequate carbohydrate staples.
+  History:
+  - R2 created (open): Created by Skeptic in round 2
+  - R4 updated (open): withdrawal ignored: not raised by Analyst
+  - R4 updated (open): withdrawal ignored: not raised by Skeptic
+  - R5 marked unresolved (open): Run ended with item still open (recorded as unresolved).
+
+O-006 | resolved | priority: medium | R2->R5 | by Analyst
+Local mandi prices cited (e.g., potatoes at ₹30/kg, onions at ₹40/kg, dal at ₹120/kg, milk at ₹60/L) are theoretical minimums and omit the required volume scaling and waste/spoilage factors for a family of 4 over a full week.
+  Target: O-003
+  Why: Feeding 4 people 3 meals a day plus staples requires roughly 10-12 kg of mixed vegetables, 3.5 kg of lentils/beans, and 7 litres of milk/curd per week, which at stated rates exceeds ₹1,500 when transport and retail markups are included.
+  Suggested fix: Provide a complete itemized table totaling exactly ₹1,500 including volume weights and a 10% uncertainty buffer.
+  History:
+  - R2 created (open): Added automatically from Analyst's output (missed by round 2 ledger update).
+  - R5 updated (resolved): Resolved via consensus on the ₹1,800 budget which incorporates volume scaling, spoilage, and retail overhead.
+
+O-007 | resolved | priority: medium | R2->R4 | by Skeptic
+The itemized estimates provided by Analyst and Researcher sum incorrectly or omit critical daily caloric/volume requirements for a family of 4 over a full week.
+  Target: P-001
+  Why: Analyst's breakdown totals: 105 + 160 + 275 + 384 + 100 + 250 + 226 = ₹1,500, but provides insufficient grain/carb volume (only 2kg flour/rice for 4 people for a week is roughly 70g per person/day, which is nutritionally inadequate). Researcher's breakdown: 160 + 300 + 448 + 135 + 100 + 257 = ₹1,500, but similarly allocates only 3kg of rice/atta for 4 people weekly.
+  Suggested fix: REQUIREMENT CHANGE: Revise the weekly budget to ₹1,800 to realistically accommodate adequate carbohydrate staples (at least 7kg of wheat/rice for 4 people per week) alongside vegetables and dairy.
+  History:
+  - R2 created (open): Added automatically from Skeptic's output (missed by round 2 ledger update).
+  - R4 updated (resolved): Addressed by team-wide consensus converging on the ₹1,800 requirement change.
+
+O-008 | withdrawn | priority: medium | R2->R4 | by Researcher
+Skeptic's proposal to increase the budget to ₹1,800 is unnecessary because bulk grain purchases and local mandi pricing allow adequate carbohydrate allocation within the ₹1,500 limit.
+  Target: P-001
+  Why: Bulk purchase of PDS or local wholesale wheat flour and rice (5kg atta at ₹35/kg = ₹175, 3kg rice at ₹40/kg = ₹120, totaling ₹295 for 8kg of grains) easily satisfies 4 people for a week without breaching the ₹1,500 cap.
+  Suggested fix: Adjust the itemized grain allocation to include 8kg of total mixed grains within the existing ₹1,500 budget framework instead of changing the approved constraint.
+  History:
+  - R2 created (open): Added automatically from Researcher's output (missed by round 2 ledger update).
+  - R4 updated (withdrawn): Researcher withdrew O-008 in favor of supporting the ₹1,800 budget relaxation.
+
+O-009 | resolved | priority: medium | R3->R5 | by Skeptic
+Relying entirely on wholesale bulk pricing assumptions without accounting for retail overhead, transport costs, and spoilage for a family of 4 is unverified.
+  Target: O-008
+  Why: Families purchasing weekly quantities typically pay standard local retail rates rather than pure bulk wholesale rates, making the strict ₹1,500 cap fragile.
+  Suggested fix: Acknowledge that maintaining ₹1,500 requires strict reliance on bulk sourcing or accept a modest budget relaxation to ₹1,800.
+  History:
+  - R3 created (open): Created by Skeptic in round 3
+  - R5 updated (resolved): Resolved as the budget adjustment to ₹1,800 accommodates retail and transport overhead.
+
+O-010 | resolved | priority: low | R3->R5 | by Researcher
+O-005 duplicates O-007 as both point to the same itemized grain volume inadequacy.
+  Target: O-005
+  Why: Both O-005 and O-007 cite the exact same issue regarding insufficient grain/carb volume in the itemized estimates.
+  Suggested fix: Reference O-007 as the primary item.
+  History:
+  - R3 created (open): Added automatically from Researcher's output (missed by round 3 ledger update).
+  - R5 updated (resolved): Resolved as acknowledged duplication pointing to O-007.
+
+SUGGESTIONS (2)
+---------------
+
+P-001 | revised | R1->R2 | by Researcher
+Itemize weekly ingredient quantities and costs within the ₹1,500 budget (including estimated grain, produce, dairy, and uncertainty margins) to demonstrate feasibility.
+  History:
+  - R1 created (open): Created by Researcher in round 1
+  - R2 updated (revised): Updated as agents provided numerical breakdowns, triggering a debate on grain volume adequacy.
+
+P-002 | accepted | NEEDS YOUR DECISION | R4->R5 | by Analyst
+REQUIREMENT CHANGE: Revise the weekly budget constraint to ₹1,800 to fully cover realistic staple grain quantities (7kg total rice/atta), adequate fresh produce, dairy, and a 10% uncertainty buffer for a family of 4.
+  History:
+  - R4 created (open): Created by Analyst in round 4
+  - R4 updated (open): needs user approval: changes an approved requirement
+  - R5 updated (accepted): Accepted by full team consensus in Round 5.

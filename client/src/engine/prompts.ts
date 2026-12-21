@@ -119,3 +119,8 @@ export const AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL = [
 
 export const AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER =
   '- Do NOT restate an existing ledger item in "proposals" (use "agreements" with its ID instead), and do NOT file a new concern in "objections" just to call out a duplicate (use "position_changes" referencing the duplicate ID instead).';
+
+export const ORCHESTRATOR_REQUIREMENT_CHANGE_AND_AUTHOR_RULE = [
+  '- Never set status to "accepted" on a proposal that begins with "REQUIREMENT CHANGE:" or requires user decision; keep its status "open" even when all agents agree.',
+  '- On "create" operations, set "author" to the agent\'s exact ID from "(id: ...)" (never the display name), or "orchestrator".',
+].join('\n');
