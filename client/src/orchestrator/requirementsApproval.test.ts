@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { collabRunSettingKey, db, SETTING_KEYS } from '@/db';
 import { exportBackup, importBackup, validateBackupJson } from '@/db/backup';
 import type {
@@ -48,7 +51,13 @@ registerHooks({
   },
 });
 
-const { generateRequirementsDraft } = await import('@/orchestrator/chat');
+const {
+  applyRequirementsApprovalReplyGuard,
+  claimsRequirementsApprovalAction,
+  generateRequirementsDraft,
+  REQUIREMENTS_APPROVAL_GUARD_PREFIX,
+  sendOrchestratorMessage,
+} = await import('@/orchestrator/chat');
 const {
   approveRequirementsVersion,
   createDraftRequirements,
@@ -56,7 +65,11 @@ const {
   listRequirementsVersions,
   updateDraftRequirements,
 } = await import('@/orchestrator/requirements');
-const { validateRequirementsContent } = await import('@/orchestrator/requirementsLogic');
+const {
+  buildApproveDialogDescription,
+  getUnconfirmedVersionBannerText,
+  validateRequirementsContent,
+} = await import('@/orchestrator/requirementsLogic');
 
 function makeSampleContent(overrides: Partial<RequirementsContent> = {}): RequirementsContent {
   return {
@@ -412,3 +425,213 @@ test('RequirementsPage disables Start new draft when locked, passes actor "user"
   );
   assert.equal((reqSrc.match(/await assertRequirementsNotLocked\(/g) ?? []).length, 3);
 });
+
+test('chat reply guard detects false approval/lock claims, skips normal guidance, and preserves model text in DB and return value', async () => {
+  const approvedV1: RequirementRecord = {
+    id: 'req-v1',
+    project_id: 'p-guard',
+    version: 1,
+    status: 'approved',
+    content: makeSampleContent(),
+    created_at: 100,
+    updated_at: 100,
+    approved_at: 100,
+  };
+  const draftV2: RequirementRecord = {
+    id: 'req-v2',
+    project_id: 'p-guard',
+    version: 2,
+    status: 'draft',
+    content: makeSampleContent(),
+    created_at: 200,
+    updated_at: 200,
+    approved_at: null,
+  };
+
+  // Matching false claims
+  const shouldTrigger = [
+    'I have recorded your approval to lock in the requirements.',
+    "I've locked in the requirements for you.",
+    'Requirements are now locked.',
+    'Approval has been recorded.',
+    'I saved your confirmation and approved v1.',
+    'Your requirements have been updated.',
+  ];
+  for (const phrase of shouldTrigger) {
+    assert.equal(claimsRequirementsApprovalAction(phrase), true, `Expected trigger for: ${phrase}`);
+  }
+
+  // Normal informational / non-claiming sentences MUST NOT trigger
+  const shouldNotTrigger = [
+    'Approval is done in the Requirements tab.',
+    'Requirements are approved only by you in the Requirements tab.',
+    'I cannot approve or lock in your requirements.',
+    'You can click Edit draft and Approve version in the Requirements tab.',
+    'Nothing was saved yet — use Save draft when ready.',
+    'I have recorded those preferences as unconfirmed assumptions.',
+    'If you approve the draft, your requirements are updated for the team.',
+  ];
+  for (const phrase of shouldNotTrigger) {
+    assert.equal(claimsRequirementsApprovalAction(phrase), false, `Did not expect trigger for: ${phrase}`);
+  }
+
+  // Appends exact note + state-specific steps without deleting model text
+  const guardedApprovedOnly = applyRequirementsApprovalReplyGuard(
+    'I have recorded your approval to lock in the requirements.',
+    { approvedReq: approvedV1, draftReq: undefined }
+  );
+  assert.ok(guardedApprovedOnly.startsWith('I have recorded your approval to lock in the requirements.'));
+  assert.ok(guardedApprovedOnly.includes(REQUIREMENTS_APPROVAL_GUARD_PREFIX));
+  assert.ok(
+    guardedApprovedOnly.includes(
+      'Start new draft, Edit draft, confirm Final Output and move or confirm assumptions, Save draft, Approve version.'
+    )
+  );
+
+  const guardedWithDraft = applyRequirementsApprovalReplyGuard("I've locked in.", {
+    approvedReq: approvedV1,
+    draftReq: draftV2,
+  });
+  assert.ok(guardedWithDraft.startsWith("I've locked in."));
+  assert.ok(guardedWithDraft.includes(REQUIREMENTS_APPROVAL_GUARD_PREFIX));
+  assert.ok(guardedWithDraft.includes('Edit draft if needed, then Approve version.'));
+
+  // Integration check via sendOrchestratorMessage (stored in db.messages + returned)
+  const projectId = 'proj-reply-guard';
+  await seedProjectWithOrchestrator(projectId);
+  const v1 = await createDraftRequirements(projectId, makeSampleContent());
+  await approveRequirementsVersion(v1.id, 'user');
+
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const originalFetch = globalThis.fetch;
+  let replyToReturn = 'I have recorded your approval to lock in the requirements.';
+  (globalThis as { window?: unknown }).window = globalThis;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: replyToReturn }] } }],
+        usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 25 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    const turn1 = await sendOrchestratorMessage(projectId, 'lock in');
+    assert.equal(turn1.error, null);
+    assert.ok(turn1.assistantMessage);
+    assert.ok(
+      turn1.assistantMessage!.content.includes(
+        'I have recorded your approval to lock in the requirements.'
+      )
+    );
+    assert.ok(turn1.assistantMessage!.content.includes(REQUIREMENTS_APPROVAL_GUARD_PREFIX));
+    assert.ok(
+      turn1.assistantMessage!.content.includes(
+        'Start new draft, Edit draft, confirm Final Output and move or confirm assumptions, Save draft, Approve version.'
+      )
+    );
+    const stored1 = await db.messages.get(turn1.assistantMessage!.id);
+    assert.equal(stored1?.content, turn1.assistantMessage!.content);
+
+    // Normal guidance reply does not trigger the guard
+    replyToReturn = 'Approval is done in the Requirements tab.';
+    const turn2 = await sendOrchestratorMessage(projectId, 'how do I approve?');
+    assert.equal(turn2.error, null);
+    assert.equal(turn2.assistantMessage?.content, 'Approval is done in the Requirements tab.');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (origWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = origWindow;
+    }
+  }
+});
+
+test('Requirements banner and Approve dialog warn only when Final Output or assumptions are unconfirmed', () => {
+  const unconfirmedContent = makeSampleContent({
+    final_output: {
+      deliverable: 'Spec',
+      structure: 'Outline',
+      format: 'Markdown',
+      confirmed: false,
+    },
+    assumptions: ['Assumption 1', 'Assumption 2'],
+  });
+  const confirmedContent = makeSampleContent({
+    final_output: {
+      deliverable: 'Spec',
+      structure: 'Outline',
+      format: 'Markdown',
+      confirmed: true,
+    },
+    assumptions: [],
+  });
+
+  // Banner on approved/superseded version with unconfirmed Final Output and 2 assumptions
+  assert.equal(
+    getUnconfirmedVersionBannerText({ status: 'approved', content: unconfirmedContent }),
+    'Final Output and 2 assumption(s) are still unconfirmed. Start new draft to confirm them.'
+  );
+  assert.equal(
+    getUnconfirmedVersionBannerText({ status: 'superseded', content: unconfirmedContent }),
+    'Final Output and 2 assumption(s) are still unconfirmed. Start new draft to confirm them.'
+  );
+  // Single-category unconfirmed
+  assert.equal(
+    getUnconfirmedVersionBannerText({
+      status: 'approved',
+      content: { ...confirmedContent, assumptions: ['Only assumption'] },
+    }),
+    '1 assumption(s) are still unconfirmed. Start new draft to confirm them.'
+  );
+  assert.equal(
+    getUnconfirmedVersionBannerText({
+      status: 'approved',
+      content: { ...unconfirmedContent, assumptions: [] },
+    }),
+    'Final Output is still unconfirmed. Start new draft to confirm it.'
+  );
+  // Hidden when confirmed or when selected version is a draft
+  assert.equal(getUnconfirmedVersionBannerText({ status: 'approved', content: confirmedContent }), null);
+  assert.equal(getUnconfirmedVersionBannerText({ status: 'draft', content: unconfirmedContent }), null);
+
+  // Approve dialog description includes unconfirmed items + notice only when unconfirmed
+  const warnDesc = buildApproveDialogDescription(
+    { version: 2, content: unconfirmedContent },
+    { version: 1 }
+  );
+  assert.ok(warnDesc.includes('Final Output and 2 assumption(s)'));
+  assert.ok(warnDesc.includes('unconfirmed-requirements notice'));
+
+  const cleanDesc = buildApproveDialogDescription(
+    { version: 2, content: confirmedContent },
+    { version: 1 }
+  );
+  assert.equal(cleanDesc.includes('unconfirmed-requirements notice'), false);
+  assert.equal(cleanDesc.includes('Unconfirmed in this draft'), false);
+
+  // ConfirmDialog renders the warning line and keeps Approve version action available
+  const dialogHtml = renderToStaticMarkup(
+    React.createElement(ConfirmDialog, {
+      open: true,
+      title: 'Approve requirements v2?',
+      description: warnDesc,
+      confirmLabel: 'Approve version',
+      onConfirm: () => {},
+      onCancel: () => {},
+    })
+  );
+  assert.ok(dialogHtml.includes('Unconfirmed in this draft: Final Output and 2 assumption(s).'));
+  assert.ok(dialogHtml.includes('unconfirmed-requirements notice'));
+  assert.ok(dialogHtml.includes('Approve version'));
+
+  // RequirementsPage wires both banner + Start new draft button and dialog description helper
+  const reqPageSrc = fs.readFileSync(
+    path.resolve('client/src/pages/RequirementsPage.tsx'),
+    'utf8'
+  );
+  assert.ok(reqPageSrc.includes('getUnconfirmedVersionBannerText(selected)'));
+  assert.ok(reqPageSrc.includes('buildApproveDialogDescription(selected, approvedVersion)'));
+});
+

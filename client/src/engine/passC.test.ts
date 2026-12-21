@@ -390,12 +390,37 @@ test('previewNextTurn handles ended runs, orchestrator_update step, and agent_tu
   assert.equal(orchPreview.step, 'orchestrator_update');
   assert.match(orchPreview.agentName ?? '', /Coordinator/);
 
-  // agent_turn step
+  // agent_turn step without own open items -> omits Items You Raised
   await db.rounds.update(orchRound.id, { step: 'agent_turns' });
   const agentPreview = await previewNextTurn(project.id);
   assert.equal(agentPreview.ok, true);
   assert.equal(agentPreview.step, 'agent_turn');
   assert.equal(agentPreview.agentName, 'Security');
+  assert.equal(agentPreview.userPrompt?.includes('Items You Raised'), false);
+
+  // With own open objection -> previewNextTurn includes Items You Raised and instruction
+  await db.ledger_items.put({
+    id: 'O-003',
+    project_id: project.id,
+    type: 'objection',
+    text: 'Missing backup verification step',
+    author_agent: spec.id,
+    author_name: spec.name,
+    round: 1,
+    severity: 'high',
+    status: 'open',
+    created_at: 10,
+    updated_round: 1,
+  });
+  const agentPreviewWithOwn = await previewNextTurn(project.id);
+  assert.equal(agentPreviewWithOwn.ok, true);
+  assert.ok(agentPreviewWithOwn.userPrompt?.includes('Items You Raised'));
+  assert.ok(agentPreviewWithOwn.userPrompt?.includes('O-003: Missing backup verification step'));
+  assert.ok(
+    agentPreviewWithOwn.userPrompt?.includes(
+      "Refer to items only by the exact IDs shown; never use another item's ID for your own item."
+    )
+  );
 });
 
 test('recoverInterruptedRunIfNeeded refuses to take over a run held in another tab via Web Locks', async () => {

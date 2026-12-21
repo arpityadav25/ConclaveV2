@@ -58,7 +58,7 @@ export function ConfirmDialog({
         </button>
       </div>
 
-      <p className="mt-2 text-sm leading-relaxed ui-text-secondary">
+      <p className="mt-2 whitespace-pre-line text-sm leading-relaxed ui-text-secondary">
         {description}
       </p>
 

@@ -63,7 +63,10 @@ import { evaluateExit, type EvaluateExitOptions } from './exit';
 import {
   applyLedgerOperations,
   autoAcceptAgreedProposals,
+  checkSummaryLedgerConsistency,
+  enforceRequirementChangeApprovalFlags,
   ensureObjectionCoverage,
+  ensureProposalCoverage,
   markUnresolvedItemsOnRunEnd,
 } from './ledger';
 import {
@@ -3504,19 +3507,44 @@ async function executeCollaborationLoopInner(
           applied
         );
 
-        const autoAccepted = autoAcceptAgreedProposals(
+        const proposalCoverage = ensureProposalCoverage(
+          projectId,
+          round.number,
           coverage.nextLedger,
+          agentsById,
+          combinedRoundOutputs
+        );
+
+        const approvalFlagged = enforceRequirementChangeApprovalFlags(
+          round.number,
+          proposalCoverage.nextLedger,
+          combinedRoundOutputs
+        );
+
+        const autoAccepted = autoAcceptAgreedProposals(
+          approvalFlagged.nextLedger,
           round.number,
           allRounds,
           combinedRoundOutputs
         );
 
         const finalLedger = autoAccepted.nextLedger;
-        const allAppliedCreates = [...applied.appliedCreates, ...coverage.addedIds];
+        const allAppliedCreates = [
+          ...applied.appliedCreates,
+          ...coverage.addedIds,
+          ...proposalCoverage.addedIds,
+        ];
         const allNewObjections = [
           ...applied.newObjections,
           ...coverage.addedObjections,
         ];
+        const combinedCoverageNote = [coverage.note, proposalCoverage.note]
+          .filter((n): n is string => Boolean(n))
+          .join(' ');
+        const consistencyNote = checkSummaryLedgerConsistency(
+          validation.rollingSummary,
+          finalLedger
+        );
 
         const updatedRound: RoundRecord = {
           ...round,
@@ -3524,7 +3552,8 @@ async function executeCollaborationLoopInner(
           status: ENGINE_ROUND_STATUS.COMPLETE,
           step: 'complete',
           new_objection_severities: allNewObjections.map((o) => o.severity),
-          ...(coverage.note ? { coverage_note: coverage.note } : {}),
+          ...(combinedCoverageNote ? { coverage_note: combinedCoverageNote } : {}),
+          ...(consistencyNote ? { consistency_note: consistencyNote } : {}),
           completed_at: Date.now(),
         };
 
@@ -3615,6 +3644,9 @@ async function executeCollaborationLoopInner(
           `Ledger changes: ${allAppliedCreates.length} created${allAppliedCreates.length > 0 ? ` (${allAppliedCreates.join(', ')})` : ''} · ${applied.appliedUpdates.length + autoAccepted.acceptedProposalIds.length} updated · ${applied.mergedObjections.length} repeated objection(s) merged.`,
           ...(autoAccepted.acceptedProposalIds.length > 0
             ? [`Accepted (all agents agreed): ${autoAccepted.acceptedProposalIds.join(', ')}.`]
+            : []),
+          ...(autoAccepted.needsUserApprovalIds.length > 0
+            ? [`NEEDS YOUR DECISION (changes an approved requirement): ${autoAccepted.needsUserApprovalIds.join(', ')}.`]
             : []),
           ...(coverage.note ? [coverage.note] : []),
           ...(applied.rejectedOps.length > 0

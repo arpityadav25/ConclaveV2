@@ -31,7 +31,7 @@ Conclave is a local-first, multi-agent planning workspace with four core stages:
 
 ## Data and Privacy
 
-- **Browser-local storage**: Projects, chats, requirements, files, ledger items, rounds, model swaps, final outputs, team presets, and settings are stored in IndexedDB (`AgentCouncilDB`, schema v8).
+- **Browser-local storage**: Projects, chats, requirements, files, ledger items, rounds, model swaps, final outputs, team presets, and settings are stored in IndexedDB (`AgentCouncilDB`, schema v9).
 - **API keys & server requests**: Provider API keys are stored locally in IndexedDB and are never written to server storage or server logs. Requests to hosted providers are forwarded through `POST /api/forward` to allowlisted HTTPS hosts; local models (`localhost` / `127.0.0.1`, e.g. Ollama) are called directly from your browser. `ACCESS_TOKEN` is never persisted in IndexedDB, `localStorage`, or exported backups.
 - **Backups**: Because data lives in your browser, export a backup regularly from **Settings → Backup & restore**. Including saved API keys in a backup writes them as **unencrypted plaintext** (unchecked by default).
 
@@ -75,14 +75,13 @@ Configuration matches `render.yaml`:
 
 - `client/src/engine/` — Collaboration engine (`runner.ts`, `depth.ts`, `exit.ts`, `ledger.ts`, `failover.ts`, `finalOutput*.ts`, `untrusted.ts`, `validation.ts`, `prompts.ts`).
 - `client/src/orchestrator/` — Orchestrator chat, guided interview rules, draft permission and `READY_TO_DRAFT` handling, requirements validation/versioning, context builder, local file extraction (`pdfjs-dist`, `mammoth`), and chat retention.
-- `client/src/db/` — Versioned Dexie schema (`AgentCouncilDB`, v8), centralized project-scoped setting key prefixes, and backup export/import.
+- `client/src/db/` — Versioned Dexie schema (`AgentCouncilDB`, v9), centralized project-scoped setting key prefixes, and backup export/import.
 - `client/src/pages/` — Top-level views (`OrchestratorChatPage`, `RequirementsPage`, `CollaborationPage`, `ModelsPage`, `TagsPage`, `SettingsPage`).
 - `client/src/providers/` — Unified `callModel()` gateway, provider adapters, model status/cooldown tracking, and error normalization.
 - `server/` — Stateless Express server (`index.ts`), session/token auth (`auth.ts`), SSRF-safe HTTPS forwarder (`forward.ts`), and CSP/security helpers (`security.ts`).
 
 ## Known Limitations
 
-- The `ledger_items` primary key is `id` alone (not scoped by `project_id`), so two projects with review data can overwrite each other's ledger items (not fixed yet).
 - Orchestrator Chat answers reach specialist agents only through approved requirements.
 - **Start review** begins a fresh review; continuing a review across requirement versions is not implemented yet.
 - There are no automated end-to-end tests against live model providers.

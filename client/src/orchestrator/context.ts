@@ -68,6 +68,7 @@ export interface ContextBuildStats {
   draftIncluded: boolean;
   runStatusIncluded?: boolean;
   runStatusTruncated?: boolean;
+  requirementsStatusIncluded?: boolean;
   draftCoverageIncluded?: boolean;
 }
 
@@ -98,10 +99,53 @@ export const STAGE2_INTERVIEW_RULES = [
   '- After each user answer, restate in 1-2 lines what you understood and what is still missing.',
   '- If the user says "you decide" or "I don\'t know", record it as an unconfirmed assumption and explicitly tell the user it is an assumption, not a confirmed decision.',
   '- Never present your own guesses as the user\'s decisions.',
-  '- Never claim to approve anything. If asked to approve requirements, say approval is done by the user with the Approve button in the Requirements tab.',
+  '- Never claim that approval, confirmation, or locking was recorded, saved, or done by chat. Only the user can approve requirements in the Requirements tab.',
+  '- When the user asks how to approve, confirm, or lock in requirements, give the exact steps for the current state from REQUIREMENTS STATUS: if an approved version exists and no draft exists, say Start new draft, Edit draft, confirm Final Output and move or confirm assumptions, Save draft, Approve version; if a draft exists, say Edit draft if needed, then Approve version. Never say a button exists that the current state does not show.',
   '- When section coverage is good enough to draft and Draft permission is "ask" or "allowed", end your reply with the exact line READY_TO_DRAFT on its own line.',
   '- When Draft permission is "off", NEVER output READY_TO_DRAFT; tell the user to use Generate draft in the Requirements tab when ready.',
 ].join('\n');
+
+export function getRequirementsApprovalSteps(state: {
+  approvedReq?: RequirementRecord;
+  draftReq?: RequirementRecord;
+}): string {
+  const hasDraft = Boolean(state.draftReq && state.draftReq.id !== state.approvedReq?.id);
+  if (hasDraft) {
+    return 'In the Requirements tab: Edit draft if needed, then Approve version.';
+  }
+  if (state.approvedReq) {
+    return 'In the Requirements tab: Start new draft, Edit draft, confirm Final Output and move or confirm assumptions, Save draft, Approve version.';
+  }
+  return 'In the Requirements tab: Generate draft (or accept a draft proposal in chat), Edit draft if needed, then Approve version.';
+}
+
+export function formatRequirementsStatusBlock(state: {
+  approvedReq?: RequirementRecord;
+  draftReq?: RequirementRecord;
+}): string {
+  const hasDraft = Boolean(state.draftReq && state.draftReq.id !== state.approvedReq?.id);
+  const latest = hasDraft ? state.draftReq : state.approvedReq;
+  const approvedLabel = state.approvedReq ? `v${state.approvedReq.version}` : 'none';
+  const draftLabel = hasDraft ? `yes (v${state.draftReq!.version})` : 'no';
+  const finalOutputConfirmed = latest
+    ? isFinalOutputConfirmed(latest.content)
+      ? 'yes'
+      : 'no'
+    : 'no';
+  const unconfirmedAssumptions = latest ? latest.content.assumptions.length : 0;
+
+  return [
+    `Latest approved version: ${approvedLabel}`,
+    `Draft exists: ${draftLabel}`,
+    latest
+      ? `Final Output confirmed (latest v${latest.version}): ${finalOutputConfirmed}`
+      : `Final Output confirmed: ${finalOutputConfirmed}`,
+    latest
+      ? `Unconfirmed assumptions (latest v${latest.version}): ${unconfirmedAssumptions}`
+      : `Unconfirmed assumptions: ${unconfirmedAssumptions}`,
+    `User approval steps: ${getRequirementsApprovalSteps(state)}`,
+  ].join('\n');
+}
 
 /**
  * Builds the provider message array in strict priority order while respecting
@@ -177,7 +221,18 @@ export function buildOrchestratorContext(
     return true;
   };
 
-  // Priority 3: Compact Run status block (live persisted review + Final Output status)
+  // Priority 3a (non-trimmable): Compact Requirements status block
+  const requirementsStatusSection = wrapUntrustedData(
+    'REQUIREMENTS STATUS',
+    formatRequirementsStatusBlock({
+      approvedReq: input.approvedReq,
+      draftReq: input.draftReq,
+    })
+  );
+  contextSections.push(requirementsStatusSection);
+  usedTokens += estimateTokens(requirementsStatusSection) + 8;
+
+  // Priority 3b: Compact Run status block (live persisted review + Final Output status)
   let runStatusIncluded = false;
   let runStatusTruncated = false;
   if (input.runStatus) {
@@ -388,6 +443,7 @@ export function buildOrchestratorContext(
       draftIncluded,
       runStatusIncluded,
       runStatusTruncated,
+      requirementsStatusIncluded: true,
       draftCoverageIncluded,
     },
   };

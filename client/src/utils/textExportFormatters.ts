@@ -11,6 +11,10 @@ import {
   getFinalOutputMode,
   getFinalOutputPartLabels,
 } from '@/engine/finalOutputLogic';
+import {
+  getOpenAuthorObjectionIdsForRound,
+  hasRequirementChangePrefix,
+} from '@/engine/ledger';
 import { hasFinalOutputRequirement } from '@/orchestrator/requirementsLogic';
 import type { DiscussionMessageGroup } from '@/engine/runStore';
 import { sanitizeModelOutput } from '@/engine/untrusted';
@@ -74,10 +78,18 @@ export function formatDiscussionPlainText(
   projectName: string,
   groups: DiscussionMessageGroup[],
   roundOutputLookup: Map<string, RoundRecord['agent_outputs'][number]>,
-  date: Date | string = new Date()
+  date: Date | string = new Date(),
+  options: {
+    rounds?: RoundRecord[];
+    ledger?: LedgerItemRecord[];
+  } = {}
 ): string {
   const totalMessages = groups.reduce((sum, g) => sum + g.items.length, 0);
   if (totalMessages === 0) return '';
+  const roundByNumber = new Map<number, RoundRecord>(
+    (options.rounds ?? []).map((r) => [r.number, r])
+  );
+  const ledger = options.ledger ?? [];
 
   const phaseTotals = {
     firstPass: { in: 0, out: 0, thinking: 0 },
@@ -195,7 +207,12 @@ export function formatDiscussionPlainText(
         if (out.proposals.length > 0) {
           lines.push('Suggestions:');
           for (const p of out.proposals) {
-            lines.push(`- ${sanitizeModelOutput(p.text)}${p.revises ? ` (updates ${p.revises})` : ''}`);
+            const needsDecisionTag = hasRequirementChangePrefix(p.text)
+              ? '[NEEDS YOUR DECISION] '
+              : '';
+            lines.push(
+              `- ${needsDecisionTag}${sanitizeModelOutput(p.text)}${p.revises ? ` (updates ${p.revises})` : ''}`
+            );
             if (p.rationale) lines.push(`  Reason: ${sanitizeModelOutput(p.rationale)}`);
           }
         }
@@ -209,11 +226,25 @@ export function formatDiscussionPlainText(
         if (out.sign_off) {
           const verdictLabel = out.sign_off.verdict === 'approve' ? 'Approve' : 'Object';
           const note = sanitizeModelOutput(out.sign_off.note);
-          lines.push(`Sign-off: ${verdictLabel}${note ? ` - ${note}` : ''}`);
+          const conflictIds =
+            out.sign_off.verdict === 'approve' && msg.round !== null && msg.author_agent_id
+              ? getOpenAuthorObjectionIdsForRound(ledger, msg.author_agent_id, msg.round)
+              : [];
+          const conflictSuffix =
+            conflictIds.length > 0
+              ? ` (sign-off conflicts with own open objection ${conflictIds.join(', ')})`
+              : '';
+          lines.push(`Sign-off: ${verdictLabel}${conflictSuffix}${note ? ` - ${note}` : ''}`);
         }
       } else {
         const body = markdownToPlainText(msg.content).trimEnd();
         if (body) lines.push(body);
+        if (isOrchestrator && msg.event_kind === 'round_summary' && msg.round !== null) {
+          const consistencyNote = roundByNumber.get(msg.round)?.consistency_note?.trim();
+          if (consistencyNote) {
+            lines.push(`Consistency note: ${sanitizeModelOutput(consistencyNote)}`);
+          }
+        }
       }
     }
   }
@@ -255,9 +286,13 @@ export function formatLedgerPlainText(
         item.updated_round !== item.round
           ? `R${item.round}->R${item.updated_round}`
           : `R${item.round}`;
+      const needsUserDecision =
+        item.requires_user_approval === true ||
+        (item.type === 'proposal' && hasRequirementChangePrefix(item.text));
       const meta = [
         item.id,
         statusText,
+        needsUserDecision ? 'NEEDS YOUR DECISION' : '',
         item.severity ? `priority: ${item.severity}` : '',
         roundText,
         `by ${item.author_name}`,

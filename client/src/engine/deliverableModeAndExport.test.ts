@@ -28,8 +28,11 @@ import {
 import {
   buildFinalOutputPartContext,
   buildStructuredExportJson,
+  buildUnresolvedLedgerList,
   checkRequirementsConfirmationForDeliverable,
+  computeMinimumFinalOutputTokens,
   formatConsolidatedPromptMarkdown,
+  formatDeterministicUnresolvedList,
   formatFullResultMarkdown,
   generateTestFinalOutputPart,
   getFinalOutputMode,
@@ -919,7 +922,7 @@ test('Dexie v7 to v8 migration preserves existing records and defaults missing f
 
   void TempV8DB;
   await migratedDb.open();
-  assert.equal(db.verno, 8);
+  assert.equal(db.verno, 9);
   const migratedOut = (await migratedDb.table('final_outputs').get('fo-old')) as FinalOutputRecord;
   assert.equal(migratedOut.mode, 'software_build');
   assert.equal(migratedOut.architecture, 'Old arch');
@@ -929,3 +932,278 @@ test('Dexie v7 to v8 migration preserves existing records and defaults missing f
   migratedDb.close();
   await Dexie.delete(dbName);
 });
+
+test('final plan prompts include non-trimmable Resolved constraints capped at 10 newest first and Part 1 consistency instruction in both modes', () => {
+  const resolvedObjections: LedgerItemRecord[] = Array.from({ length: 12 }, (_, idx) => {
+    const num = idx + 1;
+    return {
+      id: `O-${String(num).padStart(3, '0')}`,
+      project_id: 'proj-resolved',
+      type: 'objection',
+      text: `Constraint #${num}:\navoid multi-pot recipes`,
+      author_agent: 'a2',
+      author_name: 'Skeptic',
+      round: 1,
+      severity: 'medium',
+      status: 'resolved',
+      fix: `Fix #${num}: use one-pot method`,
+      created_at: 100 + num,
+      updated_round: num <= 2 ? 1 : 2,
+      history: [
+        {
+          round: 2,
+          action: 'updated',
+          status: 'resolved',
+          note: `Resolution note #${num}`,
+          at: 200 + num,
+        },
+      ],
+    };
+  });
+
+  const nonCriticalClosed: LedgerItemRecord = {
+    id: 'P-050',
+    project_id: 'proj-resolved',
+    type: 'proposal',
+    text: 'Superseded draft proposal that should be trimmed under tight budget.',
+    author_agent: 'a1',
+    author_name: 'Analyst',
+    round: 1,
+    severity: null,
+    status: 'withdrawn',
+    created_at: 50,
+    updated_round: 1,
+  };
+
+  const fullLedger = [...resolvedObjections, nonCriticalClosed];
+  const minTokens = computeMinimumFinalOutputTokens({
+    part: 'architecture',
+    mode: 'document',
+    orchestrator: makeOrchestrator('proj-resolved'),
+    orchestratorPrompt: 'Base',
+    projectName: 'Meal Plan',
+    approvedReq: makeVideoScriptRequirements(true),
+    ledger: fullLedger,
+    rounds: makeRounds('proj-resolved'),
+    runState: makeRunState('proj-resolved'),
+  });
+
+  // Force trimming of Resolved / Closed Ledger Items and Round Summaries, but still fit non-trimmable sections
+  const tightWindow = Math.ceil((minTokens + 15) / 0.8);
+  const docCtx = buildFinalOutputPartContext({
+    part: 'architecture',
+    mode: 'document',
+    orchestrator: makeOrchestrator('proj-resolved'),
+    orchestratorPrompt: 'Base',
+    projectName: 'Meal Plan',
+    approvedReq: makeVideoScriptRequirements(true),
+    ledger: fullLedger,
+    rounds: makeRounds('proj-resolved'),
+    runState: makeRunState('proj-resolved'),
+    contextWindow: tightWindow,
+  });
+  assert.equal(docCtx.ok, true);
+  if (docCtx.ok) {
+    assert.ok(docCtx.brief.trimmed_sections.includes('resolved/closed ledger entries'));
+    const sys = docCtx.messages[0].content;
+    const usr = docCtx.messages[1].content;
+    assert.match(usr, /Resolved constraints \(must be respected\)/);
+    // Newest 10 (O-012 down to O-003) must be kept; oldest 2 (O-001, O-002) omitted by cap
+    assert.ok(usr.includes('- O-012: Constraint #12: avoid multi-pot recipes'));
+    assert.ok(usr.includes('Resolution: Resolution note #12 | Suggested fix: Fix #12: use one-pot method'));
+    assert.ok(usr.includes('- O-003:'));
+    assert.equal(usr.includes('- O-001:'), false);
+    assert.equal(usr.includes('- O-002:'), false);
+    // Part 1 consistency instruction in document mode
+    assert.match(
+      sys,
+      /check silently that nothing in the output contradicts an accepted proposal or a resolved constraint/i
+    );
+    assert.match(sys, /every item the body uses and no item the body does not use/i);
+  }
+
+  const swCtx = buildFinalOutputPartContext({
+    part: 'architecture',
+    mode: 'software_build',
+    orchestrator: makeOrchestrator('proj-resolved'),
+    orchestratorPrompt: 'Base',
+    projectName: 'Meal App',
+    approvedReq: makeVideoScriptRequirements(true),
+    ledger: fullLedger,
+    rounds: makeRounds('proj-resolved'),
+    runState: makeRunState('proj-resolved'),
+    contextWindow: 32_000,
+  });
+  assert.equal(swCtx.ok, true);
+  if (swCtx.ok) {
+    const sys = swCtx.messages[0].content;
+    assert.match(
+      sys,
+      /check silently that nothing in the output contradicts an accepted proposal or a resolved constraint/i
+    );
+    assert.match(sys, /every item the body uses and no item the body does not use/i);
+    assert.match(swCtx.messages[1].content, /Resolved constraints \(must be respected\)/);
+  }
+});
+
+test('final plan prompts handle requires_user_approval caveats, priority order, absence when unset, and omit Target: None/null/n/a', () => {
+  const baseLedger = makeLedger('proj-req');
+  const openHighObj: LedgerItemRecord = {
+    id: 'O-009',
+    project_id: 'proj-req',
+    type: 'objection',
+    text: 'Allergen cross-check still lacks verification.',
+    author_agent: 'a2',
+    author_name: 'Skeptic',
+    round: 2,
+    severity: 'high',
+    status: 'open',
+    target_id: 'None',
+    created_at: 100,
+    updated_round: 2,
+  };
+  const openIssueNA: LedgerItemRecord = {
+    id: 'I-002',
+    project_id: 'proj-req',
+    type: 'open_issue',
+    text: 'Confirm brand preference.',
+    author_agent: 'a1',
+    author_name: 'Analyst',
+    round: 2,
+    severity: 'medium',
+    status: 'open',
+    target_id: 'n/a',
+    created_at: 105,
+    updated_round: 2,
+  };
+  const openIssueNullStr: LedgerItemRecord = {
+    id: 'I-003',
+    project_id: 'proj-req',
+    type: 'open_issue',
+    text: 'Confirm storage container count.',
+    author_agent: 'a1',
+    author_name: 'Analyst',
+    round: 2,
+    severity: 'low',
+    status: 'open',
+    target_id: 'NULL',
+    created_at: 106,
+    updated_round: 2,
+  };
+  const reqChangeProposal: LedgerItemRecord = {
+    id: 'P-010',
+    project_id: 'proj-req',
+    type: 'proposal',
+    text: 'REQUIREMENT CHANGE: Raise weekly budget from 1,500 to 2,200 rupees.',
+    author_agent: 'a1',
+    author_name: 'Analyst',
+    round: 2,
+    severity: null,
+    status: 'open',
+    requires_user_approval: true,
+    created_at: 110,
+    updated_round: 2,
+  };
+  const normalOpenProposal: LedgerItemRecord = {
+    id: 'P-011',
+    project_id: 'proj-req',
+    type: 'proposal',
+    text: 'Use stainless steel meal prep containers.',
+    author_agent: 'a1',
+    author_name: 'Analyst',
+    round: 2,
+    severity: null,
+    status: 'open',
+    created_at: 111,
+    updated_round: 2,
+  };
+
+  // Without requires_user_approval proposal, caveat text for requirement changes is absent
+  const withoutFlagCtx = buildFinalOutputPartContext({
+    part: 'architecture',
+    mode: 'document',
+    orchestrator: makeOrchestrator('proj-req'),
+    orchestratorPrompt: 'Base',
+    projectName: 'Meal Plan',
+    approvedReq: makeVideoScriptRequirements(true),
+    ledger: [...baseLedger, openHighObj, normalOpenProposal],
+    rounds: makeRounds('proj-req'),
+    runState: makeRunState('proj-req'),
+    contextWindow: 32_000,
+  });
+  assert.equal(withoutFlagCtx.ok, true);
+  if (withoutFlagCtx.ok) {
+    assert.equal(
+      withoutFlagCtx.messages[0].content.includes('Proposed change not applied, needs your approval:'),
+      false
+    );
+  }
+
+  // With requires_user_approval proposal + high concern: priority order in document mode
+  const docWithFlagCtx = buildFinalOutputPartContext({
+    part: 'architecture',
+    mode: 'document',
+    orchestrator: makeOrchestrator('proj-req'),
+    orchestratorPrompt: 'Base',
+    projectName: 'Meal Plan',
+    approvedReq: makeVideoScriptRequirements(true),
+    ledger: [...baseLedger, openHighObj, openIssueNA, openIssueNullStr, reqChangeProposal],
+    rounds: makeRounds('proj-req'),
+    runState: makeRunState('proj-req'),
+    contextWindow: 32_000,
+  });
+  assert.equal(docWithFlagCtx.ok, true);
+  if (docWithFlagCtx.ok) {
+    const sys = docWithFlagCtx.messages[0].content;
+    const usr = docWithFlagCtx.messages[1].content;
+    assert.match(sys, /Keep all approved requirements unchanged/i);
+    assert.match(sys, /"Caveats" note of at most 3 lines total/i);
+    assert.match(sys, /open high or critical concerns first \(O-009\), then/i);
+    assert.match(sys, /Proposed change not applied, needs your approval:/);
+    assert.match(sys, /P-010: Raise weekly budget from 1,500 to 2,200 rupees/);
+    assert.equal(usr.includes('Target: None'), false);
+    assert.equal(usr.includes('Target: n/a'), false);
+    assert.equal(usr.includes('Target: NULL'), false);
+  }
+
+  // Software mode puts requirement-change caveat in existing open-issues section
+  const swWithFlagCtx = buildFinalOutputPartContext({
+    part: 'architecture',
+    mode: 'software_build',
+    orchestrator: makeOrchestrator('proj-req'),
+    orchestratorPrompt: 'Base',
+    projectName: 'Meal App',
+    approvedReq: makeVideoScriptRequirements(true),
+    ledger: [...baseLedger, openHighObj, reqChangeProposal],
+    rounds: makeRounds('proj-req'),
+    runState: makeRunState('proj-req'),
+    contextWindow: 32_000,
+  });
+  assert.equal(swWithFlagCtx.ok, true);
+  if (swWithFlagCtx.ok) {
+    const sys = swWithFlagCtx.messages[0].content;
+    assert.match(sys, /Keep all approved requirements unchanged/i);
+    assert.match(
+      sys,
+      /existing open-issues section.*open high or critical concerns in plain words first \(O-009\).*Proposed change not applied, needs your approval:/i
+    );
+  }
+
+  // Target filtering in deterministic unresolved list and test stand-in output
+  const unresolvedList = buildUnresolvedLedgerList([openHighObj, openIssueNA, openIssueNullStr]);
+  const renderedUnresolved = formatDeterministicUnresolvedList(unresolvedList);
+  assert.equal(renderedUnresolved.includes('Target:'), false);
+
+  const standInUnresolved = generateTestFinalOutputPart({
+    part: 'unresolved_tradeoffs',
+    mode: 'software_build',
+    endReason: 'cap_reached',
+    projectName: 'Meal Plan',
+    approvedReq: makeVideoScriptRequirements(true),
+    ledger: [openHighObj, openIssueNA, openIssueNullStr],
+    rounds: makeRounds('proj-req'),
+    maxRounds: 3,
+  });
+  assert.equal(standInUnresolved.includes('**Target**'), false);
+});
+

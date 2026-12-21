@@ -1047,3 +1047,301 @@ test('plain-text exports omit empty/None targets and avoid doubled unresolved st
   assert.ok(discTxt.includes('- [HIGH]: Cooking time estimate exceeds 30 minutes.'));
 });
 
+test('plain-text exports label requirement-change proposals with NEEDS YOUR DECISION', () => {
+  const flaggedItem: LedgerItemRecord = {
+    id: 'P-010',
+    project_id: PROJECT_ID,
+    type: 'proposal',
+    text: 'REQUIREMENT CHANGE: Increase weekly budget to 2,200 rupees.',
+    author_agent: 'a1',
+    author_name: 'Analyst',
+    round: 2,
+    severity: null,
+    status: 'open',
+    requires_user_approval: true,
+    unresolved: true,
+    created_at: 2000,
+    updated_round: 2,
+  };
+  const normalItem: LedgerItemRecord = {
+    id: 'P-011',
+    project_id: PROJECT_ID,
+    type: 'proposal',
+    text: 'Use batch-cooked dal for weekday lunches.',
+    author_agent: 'a1',
+    author_name: 'Analyst',
+    round: 2,
+    severity: null,
+    status: 'accepted',
+    created_at: 2000,
+    updated_round: 2,
+  };
+
+  const ledgerTxt = formatLedgerPlainText('Meal Plan', [flaggedItem, normalItem], '2026-12-20');
+  const p10Section = ledgerTxt.slice(ledgerTxt.indexOf('P-010'), ledgerTxt.indexOf('P-011'));
+  const p11Section = ledgerTxt.slice(ledgerTxt.indexOf('P-011'));
+  assert.ok(p10Section.includes('NEEDS YOUR DECISION'));
+  assert.equal(p11Section.includes('NEEDS YOUR DECISION'), false);
+
+  const msg: MessageRecord = {
+    id: 'm-req-change',
+    project_id: PROJECT_ID,
+    channel: 'agent_discussion',
+    author: 'agent',
+    author_agent_id: 'a1',
+    author_name: 'Analyst',
+    author_primary_tag: 'Planner',
+    round: 2,
+    turn_phase: 'initial',
+    content: 'Proposals submitted.',
+    model_used: 'Local',
+    tokens_in: 10,
+    tokens_out: 10,
+    latency_ms: 10,
+    attachment_ids: [],
+    created_at: 2000,
+  };
+  const lookup = new Map<string, RoundRecord['agent_outputs'][number]>([
+    [
+      '2:a1',
+      {
+        agent_id: 'a1',
+        agent_name: 'Analyst',
+        primary_tag: 'Planner',
+        position: 0,
+        model_used: 'Local',
+        tokens_in: 10,
+        tokens_out: 10,
+        latency_ms: 10,
+        status: 'valid',
+        validation_error: null,
+        raw_response: '{}',
+        output: {
+          agreements: [],
+          objections: [],
+          proposals: [
+            {
+              text: 'REQUIREMENT CHANGE: Raise weekly budget from 1,500 to 2,200 rupees.',
+              rationale: 'Prices rose',
+              revises: null,
+            },
+            {
+              text: 'Use batch-cooked dal for weekday lunches.',
+              rationale: 'Saves time',
+              revises: null,
+            },
+          ],
+          position_changes: [],
+        },
+        created_at: 2000,
+      },
+    ],
+  ]);
+
+  const discTxt = formatDiscussionPlainText(
+    'Meal Plan',
+    [{ key: 'r2', label: 'Round 2', items: [msg] }],
+    lookup,
+    '2026-12-20'
+  );
+  assert.ok(discTxt.includes('[NEEDS YOUR DECISION] REQUIREMENT CHANGE: Raise weekly budget'));
+  assert.equal(discTxt.includes('[NEEDS YOUR DECISION] Use batch-cooked dal'), false);
+});
+
+test('Discussion tab and export surface consistency_note and sign-off conflicts only when own objection is open', () => {
+  const round2: RoundRecord = {
+    id: 'p1:r2',
+    project_id: 'p1',
+    number: 2,
+    summary: 'O-001 was resolved during round 2.',
+    outcome: null,
+    status: 'complete',
+    step: 'complete',
+    end_reason: null,
+    max_rounds: 3,
+    skipped_agents: [],
+    next_agent_position: 0,
+    consistency_note: 'Summary says O-001 resolved but ledger shows open',
+    started_at: 1000,
+    completed_at: 2000,
+    agent_outputs: [],
+  };
+
+  const ledger: LedgerItemRecord[] = [
+    {
+      id: 'O-001',
+      project_id: 'p1',
+      type: 'objection',
+      text: 'Prep time exceeds 45 minutes',
+      author_agent: 'a-skeptic',
+      author_name: 'Skeptic',
+      round: 1,
+      severity: 'high',
+      status: 'open',
+      created_at: 500,
+      updated_round: 1,
+      history: [{ round: 1, action: 'created', status: 'open', note: 'raised', at: 500 }],
+    },
+    {
+      id: 'O-002',
+      project_id: 'p1',
+      type: 'objection',
+      text: 'Budget margin is tight',
+      author_agent: 'a-analyst',
+      author_name: 'Analyst',
+      round: 1,
+      severity: 'medium',
+      status: 'resolved',
+      created_at: 510,
+      updated_round: 2,
+      history: [
+        { round: 1, action: 'created', status: 'open', note: 'raised', at: 510 },
+        { round: 2, action: 'updated', status: 'resolved', note: 'resolved', at: 1800 },
+      ],
+    },
+  ];
+
+  const skepticMsg: MessageRecord = {
+    id: 'm-skeptic-cr',
+    project_id: 'p1',
+    channel: 'agent_discussion',
+    round: 2,
+    turn_phase: 'cross_review',
+    author: 'agent',
+    author_agent_id: 'a-skeptic',
+    author_name: 'Skeptic',
+    author_primary_tag: 'skeptic',
+    content: '',
+    model_used: 'm1',
+    tokens_in: 100,
+    tokens_out: 40,
+    latency_ms: 100,
+    attachment_ids: [],
+    created_at: 1500,
+  };
+
+  const analystMsg: MessageRecord = {
+    id: 'm-analyst-cr',
+    project_id: 'p1',
+    channel: 'agent_discussion',
+    round: 2,
+    turn_phase: 'cross_review',
+    author: 'agent',
+    author_agent_id: 'a-analyst',
+    author_name: 'Analyst',
+    author_primary_tag: 'analyst',
+    content: '',
+    model_used: 'm1',
+    tokens_in: 100,
+    tokens_out: 40,
+    latency_ms: 100,
+    attachment_ids: [],
+    created_at: 1600,
+  };
+
+  const summaryMsg: MessageRecord = {
+    id: 'm-summary-r2',
+    project_id: 'p1',
+    channel: 'agent_discussion',
+    round: 2,
+    author: 'orchestrator',
+    event_kind: 'round_summary',
+    content: 'O-001 was resolved during round 2.',
+    model_used: 'm-orch',
+    tokens_in: 120,
+    tokens_out: 50,
+    latency_ms: 120,
+    attachment_ids: [],
+    created_at: 1900,
+  };
+
+  const roundOutputLookup = new Map<string, RoundRecord['agent_outputs'][number]>([
+    [
+      '2:a-skeptic:cross_review',
+      {
+        agent_id: 'a-skeptic',
+        agent_name: 'Skeptic',
+        primary_tag: 'skeptic',
+        position: 0,
+        model_used: 'm1',
+        tokens_in: 100,
+        tokens_out: 40,
+        latency_ms: 100,
+        status: 'valid',
+        validation_error: null,
+        raw_response: '{}',
+        output: {
+          agreements: [],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          sign_off: { verdict: 'approve', note: 'Looks good overall' },
+        },
+        created_at: 1500,
+      },
+    ],
+    [
+      '2:a-analyst:cross_review',
+      {
+        agent_id: 'a-analyst',
+        agent_name: 'Analyst',
+        primary_tag: 'analyst',
+        position: 1,
+        model_used: 'm1',
+        tokens_in: 100,
+        tokens_out: 40,
+        latency_ms: 100,
+        status: 'valid',
+        validation_error: null,
+        raw_response: '{}',
+        output: {
+          agreements: [],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          sign_off: { verdict: 'approve', note: 'Ready to finalize' },
+        },
+        created_at: 1600,
+      },
+    ],
+  ]);
+
+  const groups = [{ key: 'r2', label: 'Round 2', items: [skepticMsg, analystMsg, summaryMsg] }];
+
+  const txt = formatDiscussionPlainText('Meal Plan', groups, roundOutputLookup, '2026-12-21', {
+    rounds: [round2],
+    ledger,
+  });
+  assert.ok(
+    txt.includes('Sign-off: Approve (sign-off conflicts with own open objection O-001) - Looks good overall')
+  );
+  assert.ok(txt.includes('Sign-off: Approve - Ready to finalize'));
+  assert.equal(txt.includes('sign-off conflicts with own open objection O-002'), false);
+  assert.ok(txt.includes('Consistency note: Summary says O-001 resolved but ledger shows open'));
+
+  const html = renderToStaticMarkup(
+    React.createElement(AgentDiscussionTab, {
+      projectName: 'Meal Plan',
+      loading: false,
+      discRoundFilter: 'all',
+      onRoundFilterChange: () => {},
+      discAgentFilter: 'all',
+      onAgentFilterChange: () => {},
+      roundNumbers: [2],
+      discussionAuthors: ['Skeptic', 'Analyst'],
+      allMessages: [skepticMsg, analystMsg, summaryMsg],
+      groupedMessages: groups,
+      roundOutputLookup,
+      rounds: [round2],
+      ledger,
+      expandedRawIds: new Set<string>(),
+      onToggleRaw: () => {},
+    })
+  );
+  assert.ok(html.includes('Consistency note: Summary says O-001 resolved but ledger shows open'));
+  assert.ok(html.includes('(sign-off conflicts with own open objection O-001)'));
+  assert.equal(html.includes('sign-off conflicts with own open objection O-002'), false);
+  // Consistency checks never alter ledger item statuses
+  assert.equal(ledger[0].status, 'open');
+});
+

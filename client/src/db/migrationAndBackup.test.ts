@@ -20,6 +20,7 @@ import {
 import type {
   BackupPayload,
   FinalOutputRecord,
+  LedgerItemRecord,
   MessageRecord,
   ModelRecord,
   ModelSwapRecord,
@@ -219,15 +220,25 @@ test('Dexie migration chain upgrades v1 database with sample data cleanly throug
   await v1.table('vault_entries').put({ id: 'v-1', value: 'kept-entry', updated_at: 1000 });
   v1.close();
 
-  // Reopen with the full AgentCouncilDB class (upgrades v1 -> v2 -> ... -> v8).
+  // Reopen with the full AgentCouncilDB class (upgrades v1 -> v2 -> ... -> v9).
   const upgraded = new AgentCouncilDB();
   await upgraded.open();
   try {
-    assert.equal(upgraded.verno, 8);
+    assert.equal(upgraded.verno, 9);
     assert.equal(
       upgraded.tables.some((t) => t.name === 'vault_meta'),
       false,
       'vault_meta must be dropped by v2 migration'
+    );
+    assert.equal(
+      upgraded.tables.some((t) => t.name === 'ledger_items'),
+      false,
+      'legacy ledger_items store must be dropped by v9 migration'
+    );
+    assert.equal(
+      upgraded.tables.some((t) => t.name === 'ledger_items_v2'),
+      true,
+      'ledger_items_v2 store must exist after v9 migration'
     );
 
     const project = await upgraded.projects.get('p-v1');
@@ -543,4 +554,185 @@ test('backup export and import round-trip RoundRecord.coverage_note and normaliz
   assert.equal(impPresent?.coverage_note, 'Coverage check added 1 missed objection(s): O-003.');
   assert.equal(impMissing?.coverage_note, null);
 });
+
+function makeLedgerItem(
+  projectId: string,
+  id: string,
+  type: LedgerItemRecord['type'],
+  text: string
+): LedgerItemRecord {
+  return {
+    id,
+    project_id: projectId,
+    type,
+    text,
+    author_agent: 'agent-1',
+    author_name: 'Architect',
+    target_id: null,
+    round: 1,
+    severity: type === 'objection' ? 'high' : null,
+    status: 'open',
+    created_at: 1_700_000_000_000,
+    updated_round: 1,
+  };
+}
+
+test('v8 to v9 migration copies every valid ledger row, drops old ledger_items store, and isolates projects', async () => {
+  db.close();
+  await Dexie.delete('AgentCouncilDB');
+
+  // Create a v8 database with the old single-key `ledger_items` store.
+  const v8 = new Dexie('AgentCouncilDB');
+  v8.version(8).stores({
+    projects: 'id, name, updated_at',
+    models: 'id, provider_type, status, display_name',
+    agents: 'id, project_id, kind, model_id, position',
+    tags: 'id, category, name',
+    settings: 'key',
+    vault_entries: 'id',
+    messages: 'id, project_id, channel, created_at, [project_id+channel], [project_id+channel+created_at]',
+    requirements: 'id, project_id, version, status, [project_id+version]',
+    project_files: 'id, project_id, scope, created_at',
+    project_summaries: 'project_id',
+    ledger_items: 'id, project_id, type, status, round, [project_id+type], [project_id+status], [project_id+round]',
+    rounds: 'id, project_id, number, [project_id+number]',
+    model_swaps: 'id, project_id, at, [project_id+agent_id], [project_id+at]',
+    final_outputs: 'id, project_id, [project_id+version]',
+    team_presets: 'id, name',
+  });
+  await v8.open();
+  await v8.table('projects').bulkPut([
+    makeProject('p1', 'Project One'),
+    makeProject('p2', 'Project Two'),
+  ]);
+  await v8.table('ledger_items').bulkPut([
+    makeLedgerItem('p1', 'P-001', 'proposal', 'P1 proposal'),
+    makeLedgerItem('p2', 'O-001', 'objection', 'P2 objection'),
+    { ...makeLedgerItem('', 'P-999', 'proposal', 'Missing project_id'), project_id: '' },
+  ]);
+  v8.close();
+
+  const upgraded = new AgentCouncilDB();
+  await upgraded.open();
+  try {
+    assert.equal(upgraded.verno, 9);
+    assert.equal(
+      upgraded.tables.some((t) => t.name === 'ledger_items'),
+      false,
+      'Old single-key ledger_items store must be removed'
+    );
+    assert.equal(
+      upgraded.tables.some((t) => t.name === 'ledger_items_v2'),
+      true,
+      'New compound-key ledger_items_v2 store must exist'
+    );
+
+    const all = await upgraded.ledger_items.toArray();
+    assert.equal(all.length, 2);
+    assert.equal((await upgraded.ledger_items.get(['p1', 'P-001']))?.text, 'P1 proposal');
+    assert.equal((await upgraded.ledger_items.get(['p2', 'O-001']))?.text, 'P2 objection');
+  } finally {
+    upgraded.close();
+  }
+});
+
+test('two projects holding colliding P-001 and O-001 coexist, update/delete independently, round-trip backups, and skip rows without project_id', async () => {
+  await db.open();
+  await db.projects.clear();
+  await db.agents.clear();
+  await db.tags.clear();
+  await db.settings.clear();
+  await db.models.clear();
+  await db.ledger_items.clear();
+  await db.rounds.clear();
+
+  await db.projects.bulkPut([
+    makeProject('p-alpha', 'Alpha'),
+    makeProject('p-beta', 'Beta'),
+  ]);
+  await db.ledger_items.bulkPut([
+    makeLedgerItem('p-alpha', 'P-001', 'proposal', 'Alpha proposal'),
+    makeLedgerItem('p-alpha', 'O-001', 'objection', 'Alpha objection'),
+    makeLedgerItem('p-beta', 'P-001', 'proposal', 'Beta proposal'),
+    makeLedgerItem('p-beta', 'O-001', 'objection', 'Beta objection'),
+  ]);
+
+  assert.equal((await db.ledger_items.toArray()).length, 4);
+  assert.equal((await db.ledger_items.get(['p-alpha', 'P-001']))?.text, 'Alpha proposal');
+  assert.equal((await db.ledger_items.get(['p-beta', 'P-001']))?.text, 'Beta proposal');
+
+  // Update one project's P-001 without touching the other project's P-001
+  await db.ledger_items.update(['p-alpha', 'P-001'], { status: 'accepted', text: 'Alpha updated' });
+  assert.equal((await db.ledger_items.get(['p-alpha', 'P-001']))?.status, 'accepted');
+  assert.equal((await db.ledger_items.get(['p-alpha', 'P-001']))?.text, 'Alpha updated');
+  assert.equal((await db.ledger_items.get(['p-beta', 'P-001']))?.status, 'open');
+  assert.equal((await db.ledger_items.get(['p-beta', 'P-001']))?.text, 'Beta proposal');
+
+  // Delete one project's O-001 without touching the other project's O-001
+  await db.ledger_items.delete(['p-alpha', 'O-001']);
+  assert.equal(await db.ledger_items.get(['p-alpha', 'O-001']), undefined);
+  assert.equal((await db.ledger_items.get(['p-beta', 'O-001']))?.text, 'Beta objection');
+
+  // Restore Alpha O-001 so both projects collide on both IDs for backup round-trip
+  await db.ledger_items.put(makeLedgerItem('p-alpha', 'O-001', 'objection', 'Alpha objection restored'));
+  const exported = await exportBackup(false);
+  const validated = validateBackupJson(exported.json);
+  assert.equal(validated.ok, true);
+  if (!validated.ok) return;
+
+  await db.projects.clear();
+  await db.ledger_items.clear();
+  await importBackup(validated.payload);
+  assert.equal((await db.ledger_items.toArray()).length, 4);
+  assert.equal((await db.ledger_items.get(['p-alpha', 'P-001']))?.text, 'Alpha updated');
+  assert.equal((await db.ledger_items.get(['p-beta', 'P-001']))?.text, 'Beta proposal');
+  assert.equal((await db.ledger_items.get(['p-alpha', 'O-001']))?.text, 'Alpha objection restored');
+  assert.equal((await db.ledger_items.get(['p-beta', 'O-001']))?.text, 'Beta objection');
+
+  // Orphan cleanup on a legacy v2 backup (without Stage 3) must delete ONLY removed project's compound key
+  const v2OrphanCleanupRes = await importBackup({
+    schema: 'agent-council-backup',
+    version: 2,
+    exported_at: '2026-01-01T00:00:00.000Z',
+    includes_vault: false,
+    data: {
+      projects: [makeProject('p-alpha', 'Alpha')],
+      agents: [],
+      tags: [],
+      settings: [],
+      messages: [],
+    },
+  });
+  assert.equal(v2OrphanCleanupRes.restoredStage3, false);
+  assert.equal(v2OrphanCleanupRes.prunedOrphansCount, 2);
+  assert.equal((await db.ledger_items.get(['p-alpha', 'P-001']))?.text, 'Alpha updated');
+  assert.equal((await db.ledger_items.get(['p-alpha', 'O-001']))?.text, 'Alpha objection restored');
+  assert.equal(await db.ledger_items.get(['p-beta', 'P-001']), undefined);
+  assert.equal(await db.ledger_items.get(['p-beta', 'O-001']), undefined);
+
+  // Importing an old v3 backup with a ledger row missing project_id skips it and reports the count
+  const v3Res = await importBackup({
+    schema: 'agent-council-backup',
+    version: 3,
+    exported_at: '2026-01-01T00:00:00.000Z',
+    includes_vault: false,
+    data: {
+      projects: [makeProject('p-alpha', 'Alpha')],
+      agents: [],
+      tags: [],
+      settings: [],
+      messages: [],
+      rounds: [],
+      ledger_items: [
+        makeLedgerItem('p-alpha', 'P-001', 'proposal', 'Valid v3 proposal'),
+        { ...makeLedgerItem('', 'P-002', 'proposal', 'Invalid missing project_id'), project_id: '' },
+      ],
+    },
+  });
+  assert.equal(v3Res.restoredStage3, true);
+  assert.equal(v3Res.skippedLedgerWithoutProjectId, 1);
+  assert.equal((await db.ledger_items.toArray()).length, 1);
+  assert.equal((await db.ledger_items.get(['p-alpha', 'P-001']))?.text, 'Valid v3 proposal');
+});
+
 

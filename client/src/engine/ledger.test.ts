@@ -4,9 +4,14 @@ import type { AgentRecord, LedgerItemRecord, RoundAgentOutputRecord, RoundRecord
 import {
   applyLedgerOperations,
   autoAcceptAgreedProposals,
+  checkSummaryLedgerConsistency,
+  enforceRequirementChangeApprovalFlags,
   ensureObjectionCoverage,
+  ensureProposalCoverage,
+  getOpenAuthorObjectionIdsForRound,
   getRaisesByAgent,
   markUnresolvedItemsOnRunEnd,
+  NEEDS_USER_APPROVAL_HISTORY_NOTE,
   nextLedgerId,
 } from './ledger';
 import { evaluateExit } from './exit';
@@ -1123,3 +1128,804 @@ test('non-author withdrawal on an objection is ignored for status, adds history 
 
   assert.equal(authorApplied.nextLedger.find((i) => i.id === 'O-001')?.status, 'withdrawn');
 });
+
+test('ensureObjectionCoverage pairs reworded Orchestrator create op by author, target, and severity', () => {
+  const turns = [
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [
+        {
+          target: 'P-001',
+          text: 'Weeknight cooking time exceeds thirty minutes once prep and cleanup are included.',
+          severity: 'high',
+          evidence: 'Timed recipe run',
+          fix: 'Simplify prep',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  const ops = [
+    {
+      op: 'create' as const,
+      type: 'objection' as const,
+      text: 'Cooking time exceeds 30 min',
+      author: 'a2',
+      target: 'P-001',
+      severity: 'high' as const,
+      matches: null,
+      evidence: '',
+      fix: '',
+    },
+  ];
+
+  const applied = applyLedgerOperations('p1', 1, [], ops, agentsMap, turns, 100);
+  const firstRun = ensureObjectionCoverage(
+    'p1',
+    1,
+    applied.nextLedger,
+    ops,
+    agentsMap,
+    turns,
+    { mergedObjections: applied.mergedObjections, appliedCreates: applied.appliedCreates },
+    101
+  );
+
+  assert.deepEqual(firstRun.addedIds, []);
+  assert.equal(firstRun.nextLedger.length, 1);
+  assert.equal(firstRun.nextLedger[0].text, 'Cooking time exceeds 30 min');
+
+  const secondWithOps = ensureObjectionCoverage(
+    'p1',
+    1,
+    firstRun.nextLedger,
+    ops,
+    agentsMap,
+    turns,
+    { mergedObjections: applied.mergedObjections, appliedCreates: applied.appliedCreates },
+    102
+  );
+  assert.deepEqual(secondWithOps.addedIds, []);
+  assert.equal(secondWithOps.nextLedger.length, 1);
+
+  const secondEmptyOps = ensureObjectionCoverage(
+    'p1',
+    1,
+    firstRun.nextLedger,
+    [],
+    agentsMap,
+    turns,
+    { mergedObjections: [], appliedCreates: [] },
+    103
+  );
+  assert.deepEqual(secondEmptyOps.addedIds, []);
+  assert.equal(secondEmptyOps.nextLedger.length, 1);
+});
+
+test('ensureObjectionCoverage consumes paired create op once when agent raises two objections on same target and severity', () => {
+  const turns = [
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [
+        {
+          target: 'P-001',
+          text: 'Weeknight cooking time exceeds thirty minutes once prep is counted.',
+          severity: 'high',
+          evidence: '',
+          fix: '',
+          repeats: null,
+        },
+        {
+          target: 'P-001',
+          text: 'Grocery cost exceeds the weekly household budget.',
+          severity: 'high',
+          evidence: '',
+          fix: '',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  const ops = [
+    {
+      op: 'create' as const,
+      type: 'objection' as const,
+      text: 'Cooking time too long',
+      author: 'a2',
+      target: 'P-001',
+      severity: 'high' as const,
+      matches: null,
+      evidence: '',
+      fix: '',
+    },
+  ];
+
+  const applied = applyLedgerOperations('p1', 1, [], ops, agentsMap, turns, 100);
+  const firstRun = ensureObjectionCoverage(
+    'p1',
+    1,
+    applied.nextLedger,
+    ops,
+    agentsMap,
+    turns,
+    { mergedObjections: applied.mergedObjections, appliedCreates: applied.appliedCreates },
+    101
+  );
+
+  assert.deepEqual(firstRun.addedIds, ['O-002']);
+  assert.equal(firstRun.nextLedger.length, 2);
+  assert.equal(firstRun.nextLedger.find((i) => i.id === 'O-001')?.text, 'Cooking time too long');
+  assert.equal(
+    firstRun.nextLedger.find((i) => i.id === 'O-002')?.text,
+    'Grocery cost exceeds the weekly household budget.'
+  );
+
+  const secondRun = ensureObjectionCoverage(
+    'p1',
+    1,
+    firstRun.nextLedger,
+    ops,
+    agentsMap,
+    turns,
+    { mergedObjections: applied.mergedObjections, appliedCreates: applied.appliedCreates },
+    102
+  );
+  assert.deepEqual(secondRun.addedIds, []);
+  assert.equal(secondRun.nextLedger.length, 2);
+});
+
+test('ensureObjectionCoverage does not pair when severity or author differs, and handles null wildcard target rule', () => {
+  const diffSeverityAndAuthorTurns = [
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [
+        {
+          target: 'P-001',
+          text: 'Reworded concern with high severity',
+          severity: 'high',
+          evidence: '',
+          fix: '',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  const ops = [
+    {
+      op: 'create' as const,
+      type: 'objection' as const,
+      text: 'Short note medium',
+      author: 'a2',
+      target: 'P-001',
+      severity: 'medium' as const,
+      matches: null,
+      evidence: '',
+      fix: '',
+    },
+    {
+      op: 'create' as const,
+      type: 'objection' as const,
+      text: 'Short note other author',
+      author: 'a1',
+      target: 'P-001',
+      severity: 'high' as const,
+      matches: null,
+      evidence: '',
+      fix: '',
+    },
+  ];
+
+  const applied = applyLedgerOperations('p1', 1, [], ops, agentsMap, diffSeverityAndAuthorTurns, 100);
+  const res = ensureObjectionCoverage(
+    'p1',
+    1,
+    applied.nextLedger,
+    ops,
+    agentsMap,
+    diffSeverityAndAuthorTurns,
+    { mergedObjections: applied.mergedObjections, appliedCreates: applied.appliedCreates },
+    101
+  );
+  assert.deepEqual(res.addedIds, ['O-003']);
+
+  // Wildcard: op.target = null pairs with obj.target = 'P-001'
+  const wildcardTurns = [
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [
+        {
+          target: 'P-001',
+          text: 'Detailed phrasing of the prep bottleneck',
+          severity: 'medium',
+          evidence: '',
+          fix: '',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+  const wildcardOps = [
+    {
+      op: 'create' as const,
+      type: 'objection' as const,
+      text: 'Prep bottleneck',
+      author: 'a2',
+      target: null,
+      severity: 'medium' as const,
+      matches: null,
+      evidence: '',
+      fix: '',
+    },
+  ];
+  const wildcardApplied = applyLedgerOperations('p1', 1, [], wildcardOps, agentsMap, wildcardTurns, 200);
+  const wildcardRes = ensureObjectionCoverage(
+    'p1',
+    1,
+    wildcardApplied.nextLedger,
+    wildcardOps,
+    agentsMap,
+    wildcardTurns,
+    { mergedObjections: wildcardApplied.mergedObjections, appliedCreates: wildcardApplied.appliedCreates },
+    201
+  );
+  assert.deepEqual(wildcardRes.addedIds, []);
+  assert.equal(wildcardRes.nextLedger.length, 1);
+
+  // Both null: must NOT pair
+  const bothNullTurns = [
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [
+        {
+          target: '',
+          text: 'Completely separate general risk about vendor lock-in',
+          severity: 'medium',
+          evidence: '',
+          fix: '',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+  const bothNullOps = [
+    {
+      op: 'create' as const,
+      type: 'objection' as const,
+      text: 'Different general concern',
+      author: 'a2',
+      target: null,
+      severity: 'medium' as const,
+      matches: null,
+      evidence: '',
+      fix: '',
+    },
+  ];
+  const bothNullApplied = applyLedgerOperations('p1', 1, [], bothNullOps, agentsMap, bothNullTurns, 300);
+  const bothNullRes = ensureObjectionCoverage(
+    'p1',
+    1,
+    bothNullApplied.nextLedger,
+    bothNullOps,
+    agentsMap,
+    bothNullTurns,
+    { mergedObjections: bothNullApplied.mergedObjections, appliedCreates: bothNullApplied.appliedCreates },
+    301
+  );
+  assert.deepEqual(bothNullRes.addedIds, ['O-002']);
+  assert.equal(bothNullRes.nextLedger.length, 2);
+});
+
+test('ensureProposalCoverage creates consensus proposal from >=2 distinct agents, skips singles/existing, caps at 2, and is idempotent', () => {
+  const existingAccepted: LedgerItemRecord = {
+    id: 'P-001',
+    project_id: 'p1',
+    type: 'proposal',
+    text: 'Batch cook grains on Sunday afternoon',
+    author_agent: 'a1',
+    author_name: 'Architect',
+    round: 1,
+    severity: null,
+    status: 'accepted',
+    target_id: null,
+    created_at: 50,
+    updated_round: 1,
+    history: [],
+  };
+
+  const turns = [
+    makeTurn('a1', 'Architect', {
+      agreements: [],
+      objections: [],
+      proposals: [
+        { text: 'Use one-pot or pressure-cooker methods for weeknights', rationale: 'Saves time', revises: null },
+        { text: 'Batch cook grains on Sunday', rationale: 'Already accepted', revises: null },
+        { text: 'Add a solo suggestion only Architect wants', rationale: 'Single agent', revises: null },
+        { text: 'Freeze marinated chicken packs ahead of Monday', rationale: 'Prep speed', revises: null },
+        { text: 'Rotate seasonal root vegetables for lower cost', rationale: 'Budget', revises: null },
+      ],
+      position_changes: [],
+    }),
+    makeTurn('a1', 'Architect', {
+      agreements: [],
+      objections: [],
+      proposals: [
+        { text: 'Add a solo suggestion only Architect wants', rationale: 'Repeated by same agent', revises: null },
+      ],
+      position_changes: [],
+    }),
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [],
+      proposals: [
+        { text: 'Use pressure-cooker or one-pot meals for weeknights', rationale: 'Less cleanup', revises: null },
+        { text: 'Batch cook grains Sunday afternoon', rationale: 'Duplicate of P-001', revises: null },
+        { text: 'Freeze marinated chicken packs before Monday', rationale: 'Faster dinner', revises: null },
+        { text: 'Rotate seasonal root vegetables for lower grocery cost', rationale: 'Saves money', revises: null },
+      ],
+      position_changes: [],
+    }),
+  ];
+
+  const firstRun = ensureProposalCoverage('p1', 2, [existingAccepted], agentsMap, turns, 500);
+  assert.deepEqual(firstRun.addedIds, ['P-002', 'P-003']);
+  assert.ok(firstRun.note?.includes('P-002'));
+  assert.ok(firstRun.note?.includes('P-003'));
+
+  const p2 = firstRun.nextLedger.find((i) => i.id === 'P-002');
+  assert.ok(p2);
+  assert.equal(p2.status, 'open');
+  assert.equal(p2.text, 'Use one-pot or pressure-cooker methods for weeknights');
+  assert.equal(p2.author_agent, 'a1');
+  assert.deepEqual(p2.implicit_agreed_by, ['a1', 'a2']);
+  assert.equal(
+    p2.history?.[0]?.note,
+    'Added automatically from consensus suggestion (agents: Architect, Critic) (round 2)'
+  );
+
+  // Re-running on an already-recorded consensus cluster creates nothing
+  const rerunWithOnlyFirstCluster = ensureProposalCoverage(
+    'p1',
+    2,
+    firstRun.nextLedger,
+    agentsMap,
+    turns.map((t) => ({
+      ...t,
+      output: t.output
+        ? {
+            ...t.output,
+            proposals: t.output.proposals.filter((p) => p.text.includes('one-pot')),
+          }
+        : null,
+    })),
+    501
+  );
+  assert.deepEqual(rerunWithOnlyFirstCluster.addedIds, []);
+  assert.equal(rerunWithOnlyFirstCluster.note, null);
+});
+
+test('autoAcceptAgreedProposals honors implicit_agreed_by, blocks on silent 3rd agent, and blocks on explicit objection', () => {
+  const consensusProposal: LedgerItemRecord = {
+    id: 'P-002',
+    project_id: 'p1',
+    type: 'proposal',
+    text: 'Use one-pot or pressure-cooker methods for weeknights',
+    author_agent: 'a1',
+    author_name: 'Architect',
+    round: 2,
+    severity: null,
+    status: 'open',
+    target_id: null,
+    implicit_agreed_by: ['a1', 'a2'],
+    created_at: 200,
+    updated_round: 2,
+    history: [],
+  };
+
+  const twoAgentTurns = [
+    makeTurn('a1', 'Architect', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+    makeTurn('a2', 'Critic', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+  ];
+
+  const acceptedTwo = autoAcceptAgreedProposals([consensusProposal], 2, [], twoAgentTurns, 250);
+  assert.deepEqual(acceptedTwo.acceptedProposalIds, ['P-002']);
+  assert.equal(acceptedTwo.nextLedger[0].status, 'accepted');
+
+  // With a silent 3rd valid agent, proposal must remain open
+  const threeAgentTurns = [
+    ...twoAgentTurns,
+    makeTurn('a3', 'Researcher', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+  ];
+  const blockedBySilent = autoAcceptAgreedProposals(
+    [consensusProposal],
+    2,
+    [],
+    threeAgentTurns,
+    260
+  );
+  assert.deepEqual(blockedBySilent.acceptedProposalIds, []);
+  assert.equal(blockedBySilent.nextLedger[0].status, 'open');
+
+  // Explicit objection from an implicitly agreed agent always blocks acceptance
+  const objectedTurns = [
+    makeTurn('a1', 'Architect', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [
+        {
+          target: 'P-002',
+          text: 'Pressure cooker is not available in the kitchen.',
+          severity: 'medium',
+          evidence: '',
+          fix: '',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+  const blockedByObjection = autoAcceptAgreedProposals(
+    [consensusProposal],
+    2,
+    [],
+    objectedTurns,
+    270
+  );
+  assert.deepEqual(blockedByObjection.acceptedProposalIds, []);
+  assert.equal(blockedByObjection.nextLedger[0].status, 'open');
+});
+
+test('unanimous requirement-change proposal stays open with one-time history note while normal unanimous proposal is accepted', () => {
+  const ops = [
+    {
+      op: 'create' as const,
+      type: 'proposal' as const,
+      text: 'REQUIREMENT CHANGE: Increase weekly grocery budget from 1,500 to 2,200 rupees.',
+      author: 'a1',
+      target: null,
+      severity: null,
+      evidence: '',
+      fix: '',
+      matches: null,
+    },
+    {
+      op: 'create' as const,
+      type: 'proposal' as const,
+      text: 'Batch cook lentils on Sunday to cut weekday prep time.',
+      author: 'a1',
+      target: null,
+      severity: null,
+      evidence: '',
+      fix: '',
+      matches: null,
+    },
+  ];
+
+  const turns = [
+    makeTurn('a1', 'Architect', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+    makeTurn('a2', 'Critic', {
+      agreements: [
+        { ref: 'P-001', note: 'Agree to raise budget' },
+        { ref: 'P-002', note: 'Agree to batch cook' },
+      ],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    }),
+    makeTurn('a3', 'Researcher', {
+      agreements: [
+        { ref: 'P-001', note: 'Confirmed' },
+        { ref: 'P-002', note: 'Confirmed' },
+      ],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  const applied = applyLedgerOperations('p1', 2, [], ops, agentsMap, turns, 100);
+  const p1Created = applied.nextLedger.find((i) => i.id === 'P-001');
+  const p2Created = applied.nextLedger.find((i) => i.id === 'P-002');
+  assert.equal(p1Created?.requires_user_approval, true);
+  assert.equal(p2Created?.requires_user_approval, undefined);
+
+  const firstPass = autoAcceptAgreedProposals(applied.nextLedger, 2, [], turns, 200);
+  assert.deepEqual(firstPass.acceptedProposalIds, ['P-002']);
+  assert.deepEqual(firstPass.needsUserApprovalIds, ['P-001']);
+
+  const p1After1 = firstPass.nextLedger.find((i) => i.id === 'P-001');
+  const p2After1 = firstPass.nextLedger.find((i) => i.id === 'P-002');
+  assert.equal(p1After1?.status, 'open');
+  assert.equal(p1After1?.requires_user_approval, true);
+  assert.equal(p2After1?.status, 'accepted');
+  assert.equal(
+    (p1After1?.history ?? []).filter((h) => h.note === NEEDS_USER_APPROVAL_HISTORY_NOTE).length,
+    1
+  );
+
+  // Re-running autoAcceptAgreedProposals does not duplicate the history note
+  const secondPass = autoAcceptAgreedProposals(firstPass.nextLedger, 3, [], turns, 300);
+  const p1After2 = secondPass.nextLedger.find((i) => i.id === 'P-001');
+  assert.equal(p1After2?.status, 'open');
+  assert.equal(
+    (p1After2?.history ?? []).filter((h) => h.note === NEEDS_USER_APPROVAL_HISTORY_NOTE).length,
+    1
+  );
+});
+
+test('enforceRequirementChangeApprovalFlags restores flag when Orchestrator strips REQUIREMENT CHANGE prefix', () => {
+  const turns = [
+    makeTurn('a1', 'Architect', {
+      agreements: [],
+      objections: [],
+      proposals: [
+        {
+          text: 'requirement change: Increase weekly grocery budget from 1500 to 2200 rupees',
+          rationale: 'Protein costs more',
+          revises: null,
+        },
+      ],
+      position_changes: [],
+    }),
+    makeTurn('a2', 'Critic', {
+      agreements: [
+        { ref: 'P-001', note: 'Agree' },
+        { ref: 'P-002', note: 'Agree' },
+      ],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  // Orchestrator dropped the prefix on P-001, created unrelated P-002, and same-text P-003 under a different author
+  const ops = [
+    {
+      op: 'create' as const,
+      type: 'proposal' as const,
+      text: 'Increase weekly grocery budget from 1500 to 2200 rupees',
+      author: 'a1',
+      target: null,
+      severity: null,
+      evidence: '',
+      fix: '',
+      matches: null,
+    },
+    {
+      op: 'create' as const,
+      type: 'proposal' as const,
+      text: 'Use stainless steel storage boxes for meal prep',
+      author: 'a1',
+      target: null,
+      severity: null,
+      evidence: '',
+      fix: '',
+      matches: null,
+    },
+    {
+      op: 'create' as const,
+      type: 'proposal' as const,
+      text: 'Increase weekly grocery budget from 1500 to 2200 rupees',
+      author: 'a2',
+      target: null,
+      severity: null,
+      evidence: '',
+      fix: '',
+      matches: null,
+    },
+  ];
+
+  const applied = applyLedgerOperations('p1', 2, [], ops, agentsMap, turns, 100);
+  const flagged = enforceRequirementChangeApprovalFlags(2, applied.nextLedger, turns);
+
+  assert.deepEqual(flagged.flaggedIds, ['P-001']);
+  assert.equal(flagged.nextLedger.find((i) => i.id === 'P-001')?.requires_user_approval, true);
+  assert.equal(flagged.nextLedger.find((i) => i.id === 'P-002')?.requires_user_approval, undefined);
+  assert.equal(flagged.nextLedger.find((i) => i.id === 'P-003')?.requires_user_approval, undefined);
+
+  const autoAccepted = autoAcceptAgreedProposals(flagged.nextLedger, 2, [], turns, 200);
+  assert.equal(autoAccepted.nextLedger.find((i) => i.id === 'P-001')?.status, 'open');
+  assert.equal(autoAccepted.nextLedger.find((i) => i.id === 'P-002')?.status, 'accepted');
+});
+
+test('open requires_user_approval proposal does not block early_exit and is listed in end-of-run unresolved items', () => {
+  const reqChangeProposal: LedgerItemRecord = {
+    id: 'P-004',
+    project_id: 'p1',
+    type: 'proposal',
+    text: 'REQUIREMENT CHANGE: Raise weekly budget from 1,500 to 2,200 rupees.',
+    author_agent: 'a1',
+    author_name: 'Architect',
+    round: 2,
+    severity: null,
+    status: 'open',
+    requires_user_approval: true,
+    created_at: 100,
+    updated_round: 2,
+    history: [],
+  };
+  const round2 = makeRoundRecord(2, [
+    makeTurn('a1', 'Architect', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+    makeTurn('a2', 'Critic', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+  ]);
+
+  const exitRes = evaluateExit([reqChangeProposal], [round2], 2, 5, {
+    blockOnOpenItems: true,
+  });
+  assert.equal(exitRes.end, true);
+  assert.equal(exitRes.reason, 'early_exit');
+
+  const unresolved = markUnresolvedItemsOnRunEnd([reqChangeProposal], 2, 300);
+  assert.deepEqual(unresolved.unresolvedIds, ['P-004']);
+  assert.equal(unresolved.nextLedger[0].unresolved, true);
+  assert.equal(unresolved.nextLedger[0].status, 'open');
+});
+
+test('checkSummaryLedgerConsistency flags mismatched closing claims without mutating ledger status', () => {
+  const openObj: LedgerItemRecord = {
+    id: 'O-001',
+    project_id: 'p1',
+    type: 'objection',
+    text: 'Cooking time exceeds 45 minutes',
+    author_agent: 'a2',
+    author_name: 'Critic',
+    round: 1,
+    severity: 'high',
+    status: 'open',
+    created_at: 100,
+    updated_round: 1,
+    history: [{ round: 1, action: 'created', status: 'open', note: 'raised', at: 100 }],
+  };
+  const resolvedObj: LedgerItemRecord = {
+    id: 'O-002',
+    project_id: 'p1',
+    type: 'objection',
+    text: 'Duplicate concern',
+    author_agent: 'a2',
+    author_name: 'Critic',
+    round: 1,
+    severity: 'low',
+    status: 'resolved',
+    created_at: 100,
+    updated_round: 2,
+    history: [
+      { round: 1, action: 'created', status: 'open', note: 'raised', at: 100 },
+      { round: 2, action: 'updated', status: 'resolved', note: 'resolved', at: 200 },
+    ],
+  };
+  const openObj3: LedgerItemRecord = {
+    id: 'O-003',
+    project_id: 'p1',
+    type: 'objection',
+    text: 'Prep checklist incomplete',
+    author_agent: 'a1',
+    author_name: 'Architect',
+    round: 2,
+    severity: 'medium',
+    status: 'open',
+    created_at: 150,
+    updated_round: 2,
+    history: [{ round: 2, action: 'created', status: 'open', note: 'raised', at: 150 }],
+  };
+
+  // 1) Mismatch: summary says O-001 resolved, ledger shows open
+  const mismatch = checkSummaryLedgerConsistency(
+    'O-001 was resolved after the team agreed on one-pot recipes.',
+    [openObj, resolvedObj]
+  );
+  assert.equal(mismatch, 'Summary says O-001 resolved but ledger shows open');
+  assert.equal(openObj.status, 'open');
+
+  // 2) Matching status: summary says O-002 resolved, ledger shows resolved -> null
+  assert.equal(
+    checkSummaryLedgerConsistency('O-002 was resolved in this round.', [openObj, resolvedObj]),
+    null
+  );
+
+  // 3) ID mentioned without a closing word -> null
+  assert.equal(
+    checkSummaryLedgerConsistency('O-001 remains under active review for next round.', [openObj]),
+    null
+  );
+
+  // 4) Required sample sentence 1: "O-002 was formally withdrawn as a duplicate of O-003."
+  const withdrawnO002: LedgerItemRecord = { ...resolvedObj, status: 'withdrawn' };
+  assert.equal(
+    checkSummaryLedgerConsistency('O-002 was formally withdrawn as a duplicate of O-003.', [
+      withdrawnO002,
+      openObj3,
+    ]),
+    'Summary says O-003 withdrawn but ledger shows open'
+  );
+  assert.equal(
+    checkSummaryLedgerConsistency('O-002 was formally withdrawn as a duplicate of O-003.', [
+      withdrawnO002,
+      { ...openObj3, status: 'resolved' },
+    ]),
+    null
+  );
+
+  // 5) Required sample sentence 2: "The team resolved all active objections." (no ledger IDs)
+  assert.equal(
+    checkSummaryLedgerConsistency('The team resolved all active objections.', [
+      openObj,
+      withdrawnO002,
+      openObj3,
+    ]),
+    null
+  );
+  assert.equal(openObj.status, 'open');
+  assert.equal(openObj3.status, 'open');
+});
+
+test('getOpenAuthorObjectionIdsForRound checks author open objections as of round end', () => {
+  const ledger: LedgerItemRecord[] = [
+    {
+      id: 'O-001',
+      project_id: 'p1',
+      type: 'objection',
+      text: 'Still open in round 2, resolved later in round 3',
+      author_agent: 'a2',
+      author_name: 'Critic',
+      round: 1,
+      severity: 'high',
+      status: 'resolved',
+      created_at: 100,
+      updated_round: 3,
+      history: [
+        { round: 1, action: 'created', status: 'open', note: 'raised', at: 100 },
+        { round: 3, action: 'updated', status: 'resolved', note: 'resolved in r3', at: 300 },
+      ],
+    },
+    {
+      id: 'O-002',
+      project_id: 'p1',
+      type: 'objection',
+      text: 'Already withdrawn in round 2',
+      author_agent: 'a2',
+      author_name: 'Critic',
+      round: 1,
+      severity: 'medium',
+      status: 'withdrawn',
+      created_at: 110,
+      updated_round: 2,
+      history: [
+        { round: 1, action: 'created', status: 'open', note: 'raised', at: 110 },
+        { round: 2, action: 'updated', status: 'withdrawn', note: 'withdrawn', at: 200 },
+      ],
+    },
+    {
+      id: 'O-003',
+      project_id: 'p1',
+      type: 'objection',
+      text: 'Belongs to a1',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 2,
+      severity: 'high',
+      status: 'open',
+      created_at: 120,
+      updated_round: 2,
+      history: [{ round: 2, action: 'created', status: 'open', note: 'raised', at: 120 }],
+    },
+  ];
+
+  assert.deepEqual(getOpenAuthorObjectionIdsForRound(ledger, 'a2', 2), ['O-001']);
+  assert.deepEqual(getOpenAuthorObjectionIdsForRound(ledger, 'a2', 3), []);
+  assert.deepEqual(getOpenAuthorObjectionIdsForRound(ledger, 'a1', 2), ['O-003']);
+  assert.deepEqual(getOpenAuthorObjectionIdsForRound(ledger, 'a1', 1), []);
+});
+

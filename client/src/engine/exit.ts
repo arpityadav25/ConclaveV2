@@ -156,7 +156,11 @@ export function evaluateExit(
         }
 
         const newOpenProposals = ledger.filter(
-          (item) => item.type === 'proposal' && item.status === 'open' && item.round === roundNumber
+          (item) =>
+            item.type === 'proposal' &&
+            item.status === 'open' &&
+            item.round === roundNumber &&
+            !item.requires_user_approval
         );
         if (newOpenProposals.length > 0) {
           blockParts.push(

@@ -16,8 +16,10 @@ import type {
 } from '@/db/types';
 import {
   approveRequirementsVersion,
+  buildApproveDialogDescription,
   createRevisionDraftFromVersion,
   generateRequirementsDraft,
+  getUnconfirmedVersionBannerText,
   listRequirementsVersions,
   updateDraftRequirements,
   validateRequirementsContent,
@@ -661,6 +663,28 @@ export function RequirementsPage({
                 </div>
               </div>
 
+              {(() => {
+                const unconfirmedBanner = getUnconfirmedVersionBannerText(selected);
+                if (!unconfirmedBanner) return null;
+                return (
+                  <div className="notice-warn flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm">
+                    <span>{unconfirmedBanner}</span>
+                    <LoadingButton
+                      type="button"
+                      loading={creatingRevision}
+                      loadingLabel="Starting draft..."
+                      idleIcon={<Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                      disabled={requirementsLocked}
+                      title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+                      onClick={() => void handleCreateRevision()}
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                    >
+                      Start new draft
+                    </LoadingButton>
+                  </div>
+                );
+              })()}
+
               {editing ? (
                 <form onSubmit={saveDraftEdits} className="space-y-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1043,11 +1067,7 @@ export function RequirementsPage({
       <ConfirmDialog
         open={confirmApproveOpen}
         title={selected ? `Approve requirements v${selected.version}?` : 'Approve requirements?'}
-        description={
-          approvedVersion
-            ? `Approving this draft makes v${selected?.version} the active brief for your team. Version v${approvedVersion.version} will stay saved in history.`
-            : 'Approving this draft marks it as ready for your team to review together.'
-        }
+        description={buildApproveDialogDescription(selected, approvedVersion)}
         confirmLabel="Approve version"
         busy={approving}
         onConfirm={handleApprove}

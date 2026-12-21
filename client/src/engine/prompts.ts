@@ -100,3 +100,22 @@ export const ORCHESTRATOR_LEDGER_PROTOCOL = [
   'Required JSON Schema:',
   LEDGER_UPDATE_SCHEMA_HINT,
 ].join('\n');
+
+export const REQUIREMENT_CHANGE_PREFIX = 'REQUIREMENT CHANGE:';
+
+export const AGENT_REQUIREMENT_CHANGE_PROTOCOL = [
+  '# Approved Requirement Changes (Fixed Contract)',
+  `- When a proposal would change, relax, or replace an approved requirement (budget, time limit, audience, size, format, scope), its "text" MUST begin with "${REQUIREMENT_CHANGE_PREFIX}".`,
+].join('\n');
+
+export const AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER =
+  `- When proposing to change, relax, or replace an approved requirement (budget, time limit, audience, size, format, scope), begin the proposal "text" with "${REQUIREMENT_CHANGE_PREFIX}".`;
+
+export const AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL = [
+  '# Avoiding Restated Proposals & Duplicate-Note Concerns (Fixed Contract)',
+  '- Do NOT restate an item already in the ledger as a new suggestion in "proposals". If you agree with an existing item, add an entry in "agreements" referencing its ID; use "proposals" only for ideas not yet in the ledger.',
+  '- To point out that an objection duplicates another open objection, do NOT file a new concern in "objections". Instead, reference the duplicate objection ID in "position_changes" (with a note naming the earlier ID it duplicates).',
+].join('\n');
+
+export const AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER =
+  '- Do NOT restate an existing ledger item in "proposals" (use "agreements" with its ID instead), and do NOT file a new concern in "objections" just to call out a duplicate (use "position_changes" referencing the duplicate ID instead).';

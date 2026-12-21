@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronRight, Download } from 'lucide-react';
-import type { MessageRecord, RoundRecord } from '@/db/types';
+import type { LedgerItemRecord, MessageRecord, RoundRecord } from '@/db/types';
+import { getOpenAuthorObjectionIdsForRound } from '@/engine/ledger';
 import { groupDiscussionMessages } from '@/engine/runStore';
 import { LoadingBlock } from '@/components/Loading';
 import { MarkdownContent } from '@/components/MarkdownContent';
@@ -28,6 +29,8 @@ export interface AgentDiscussionTabProps {
   discussionAuthors: string[];
   groupedMessages: DiscussionMessageGroup[];
   roundOutputLookup: Map<string, RoundRecord['agent_outputs'][number]>;
+  rounds?: RoundRecord[];
+  ledger?: LedgerItemRecord[];
   expandedRawIds: Set<string>;
   onToggleRaw: (id: string) => void;
 }
@@ -44,9 +47,12 @@ export function AgentDiscussionTab({
   discussionAuthors,
   groupedMessages,
   roundOutputLookup,
+  rounds = [],
+  ledger = [],
   expandedRawIds,
   onToggleRaw,
 }: AgentDiscussionTabProps) {
+  const roundByNumber = new Map<number, RoundRecord>(rounds.map((r) => [r.number, r]));
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(new Set());
@@ -122,7 +128,10 @@ export function AgentDiscussionTab({
   const handleDownloadTxt = () => {
     if (!canDownload) return;
     const allGroups = groupDiscussionMessages(allMessages);
-    const text = formatDiscussionPlainText(projectName, allGroups, roundOutputLookup);
+    const text = formatDiscussionPlainText(projectName, allGroups, roundOutputLookup, new Date(), {
+      rounds,
+      ledger,
+    });
     if (!text) return;
     triggerTextDownload(buildTextDownloadFilename(projectName, 'discussion'), text);
   };
@@ -262,6 +271,13 @@ export function AgentDiscussionTab({
                         )}
                       </div>
                       <MarkdownContent text={msg.content} />
+                      {msg.event_kind === 'round_summary' &&
+                        msg.round !== null &&
+                        roundByNumber.get(msg.round)?.consistency_note?.trim() && (
+                          <p className="notice-warn mt-2 rounded-xl px-3 py-1.5 text-xs font-medium">
+                            Consistency note: {roundByNumber.get(msg.round)!.consistency_note!.trim()}
+                          </p>
+                        )}
                       {(msg.repair_info || (msg.token_breakdown && msg.token_breakdown.length > 0)) && (
                         <p className="mt-1.5 text-[11px] opacity-80">
                           {msg.repair_info && (
@@ -499,29 +515,46 @@ export function AgentDiscussionTab({
                           </div>
                         )}
 
-                        {structured.output.sign_off && (
-                          <div className="glass-inset flex flex-wrap items-baseline gap-2 rounded-xl px-3 py-2 text-xs">
-                            <span className="section-label-heading ui-text-muted font-semibold uppercase tracking-wide text-[10px]">
-                              Sign-off
-                            </span>
-                            <span
-                              className={`font-semibold ${
-                                structured.output.sign_off.verdict === 'approve'
-                                  ? 'text-[var(--ok-text)]'
-                                  : 'text-[var(--danger-text)]'
-                              }`}
-                            >
-                              {structured.output.sign_off.verdict === 'approve'
-                                ? 'Approve'
-                                : 'Object'}
-                            </span>
-                            {structured.output.sign_off.note && (
-                              <span className="ui-text-secondary">
-                                — <MarkdownContent inline text={structured.output.sign_off.note} />
+                        {structured.output.sign_off && (() => {
+                          const conflictIds =
+                            structured.output.sign_off.verdict === 'approve' &&
+                            msg.round !== null &&
+                            msg.author_agent_id
+                              ? getOpenAuthorObjectionIdsForRound(
+                                  ledger,
+                                  msg.author_agent_id,
+                                  msg.round
+                                )
+                              : [];
+                          return (
+                            <div className="glass-inset flex flex-wrap items-baseline gap-2 rounded-xl px-3 py-2 text-xs">
+                              <span className="section-label-heading ui-text-muted font-semibold uppercase tracking-wide text-[10px]">
+                                Sign-off
                               </span>
-                            )}
-                          </div>
-                        )}
+                              <span
+                                className={`font-semibold ${
+                                  structured.output.sign_off.verdict === 'approve'
+                                    ? 'text-[var(--ok-text)]'
+                                    : 'text-[var(--danger-text)]'
+                                }`}
+                              >
+                                {structured.output.sign_off.verdict === 'approve'
+                                  ? 'Approve'
+                                  : 'Object'}
+                              </span>
+                              {conflictIds.length > 0 && (
+                                <span className="font-medium text-[var(--warn-text)]">
+                                  (sign-off conflicts with own open objection {conflictIds.join(', ')})
+                                </span>
+                              )}
+                              {structured.output.sign_off.note && (
+                                <span className="ui-text-secondary">
+                                  — <MarkdownContent inline text={structured.output.sign_off.note} />
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     ) : (
                       <div className="ui-text-secondary text-sm">

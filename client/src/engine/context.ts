@@ -16,8 +16,12 @@ import { formatLedgerForContext } from './ledger';
 import {
   AGENT_COLLAB_PROTOCOL,
   AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER,
+  AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER,
   AGENT_CROSS_REVIEW_PROTOCOL,
+  AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER,
   AGENT_FACTUAL_OBJECTION_PROTOCOL,
+  AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL,
+  AGENT_REQUIREMENT_CHANGE_PROTOCOL,
   ORCHESTRATOR_LEDGER_PROTOCOL,
 } from './prompts';
 import { wrapUntrustedData } from './untrusted';
@@ -156,6 +160,7 @@ function collectReferencedIdsFromTurn(
 }
 
 export const MAX_AWAITING_RESPONSE_ITEMS = 8;
+export const MAX_OWN_RAISED_ITEMS = 8;
 
 const AWAITING_SEVERITY_RANK: Record<string, number> = {
   critical: 0,
@@ -163,6 +168,42 @@ const AWAITING_SEVERITY_RANK: Record<string, number> = {
   medium: 2,
   low: 3,
 };
+
+export function getOwnOpenRaisedItems(
+  agentId: string,
+  ledger: LedgerItemRecord[]
+): LedgerItemRecord[] {
+  const ownObjections = ledger
+    .filter(
+      (item) =>
+        item.author_agent === agentId &&
+        item.status === 'open' &&
+        item.type === 'objection'
+    )
+    .sort((a, b) => {
+      const sevA = AWAITING_SEVERITY_RANK[a.severity ?? ''] ?? 4;
+      const sevB = AWAITING_SEVERITY_RANK[b.severity ?? ''] ?? 4;
+      if (sevA !== sevB) return sevA - sevB;
+      if (a.round !== b.round) return a.round - b.round;
+      if (a.created_at !== b.created_at) return a.created_at - b.created_at;
+      return a.id.localeCompare(b.id);
+    });
+
+  const ownProposals = ledger
+    .filter(
+      (item) =>
+        item.author_agent === agentId &&
+        item.status === 'open' &&
+        item.type === 'proposal'
+    )
+    .sort((a, b) => {
+      if (a.round !== b.round) return a.round - b.round;
+      if (a.created_at !== b.created_at) return a.created_at - b.created_at;
+      return a.id.localeCompare(b.id);
+    });
+
+  return [...ownObjections, ...ownProposals];
+}
 
 export function getAwaitingResponseObjections(
   agentId: string,
@@ -279,8 +320,8 @@ export function buildAgentTurnContext(
   const isCrossReview = input.phase === 'cross_review';
   const baseSystem = buildSystemPrompt(input.agent, input.tagsById, input.agentRules);
   const systemPrompt = isCrossReview
-    ? `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}\n\n${AGENT_CROSS_REVIEW_PROTOCOL}\n${AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER}`
-    : `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}`;
+    ? `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}\n\n${AGENT_REQUIREMENT_CHANGE_PROTOCOL}\n\n${AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL}\n\n${AGENT_CROSS_REVIEW_PROTOCOL}\n${AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER}\n${AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER}\n${AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER}`
+    : `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}\n\n${AGENT_REQUIREMENT_CHANGE_PROTOCOL}\n\n${AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL}`;
 
   const handoff = input.handoff ?? null;
   const primaryTagName = input.agent.primary_tag
@@ -374,6 +415,28 @@ export function buildAgentTurnContext(
         )
       : null;
 
+  const ownRaisedItems = getOwnOpenRaisedItems(input.agent.id, input.ledger);
+  const visibleOwnRaisedItems = ownRaisedItems.slice(0, MAX_OWN_RAISED_ITEMS);
+  const omittedOwnRaisedCount = Math.max(0, ownRaisedItems.length - visibleOwnRaisedItems.length);
+  const ownRaisedInstruction =
+    "Refer to items only by the exact IDs shown; never use another item's ID for your own item.";
+
+  const ownRaisedBlock =
+    visibleOwnRaisedItems.length > 0
+      ? wrapUntrustedData(
+          'Items You Raised',
+          [
+            ownRaisedInstruction,
+            ...visibleOwnRaisedItems.map(
+              (item) => `- ${item.id}: ${getOneLineSnippet(item.text)}`
+            ),
+            ...(omittedOwnRaisedCount > 0
+              ? [`and ${omittedOwnRaisedCount} more open items you raised (see ledger)`]
+              : []),
+          ].join('\n')
+        )
+      : null;
+
   const round2Line =
     input.roundNumber >= 2
       ? ` ${awaitingInstruction}`
@@ -406,11 +469,14 @@ export function buildAgentTurnContext(
     if (handoffNotice) {
       sections.push(handoffNotice);
     }
+    sections.push(roundHeader);
     if (awaitingBlock) {
-      sections.push(roundHeader, awaitingBlock, reqBlock, ledgerBlock, summaryBlock);
-    } else {
-      sections.push(roundHeader, reqBlock, ledgerBlock, summaryBlock);
+      sections.push(awaitingBlock);
     }
+    if (ownRaisedBlock) {
+      sections.push(ownRaisedBlock);
+    }
+    sections.push(reqBlock, ledgerBlock, summaryBlock);
     if (isCrossReview) {
       sections.push(currentOutputsBlock);
     } else {

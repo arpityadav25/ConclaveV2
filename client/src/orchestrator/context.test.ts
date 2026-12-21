@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MessageRecord, ProjectFileRecord, RequirementRecord } from '@/db/types';
-import { buildOrchestratorContext, estimateTokens, STAGE2_INTERVIEW_RULES } from './context';
+import {
+  buildOrchestratorContext,
+  estimateTokens,
+  formatRequirementsStatusBlock,
+  STAGE2_INTERVIEW_RULES,
+} from './context';
 import {
   computeRequirementsCoverage,
   formatRequirementsCoverageForContext,
@@ -138,7 +143,7 @@ test('buildOrchestratorContext trims older messages first under tight budget whi
     files: [],
     messages: longHistory,
     latestUserQuery: 'Latest question',
-    contextWindow: 1_500,
+    contextWindow: 1_850,
     reserveOutputTokens: 300,
   });
 
@@ -166,7 +171,8 @@ test('buildOrchestratorContext injects interview rules and exact Draft permissio
     assert.ok(sys.includes(STAGE2_INTERVIEW_RULES));
     assert.ok(sys.includes(`Draft permission: ${perm}`));
     assert.ok(sys.includes('at most 3 short, specific questions'));
-    assert.ok(sys.includes('Approve button in the Requirements tab'));
+    assert.ok(sys.includes('Never claim that approval, confirmation, or locking was recorded'));
+    assert.ok(sys.includes('Start new draft, Edit draft, confirm Final Output and move or confirm assumptions, Save draft, Approve version'));
     assert.ok(sys.includes('READY_TO_DRAFT'));
   }
 });
@@ -219,7 +225,7 @@ test('REQUIREMENTS COVERAGE is dropped first under a tight budget while approved
     files: [],
     messages: longHistory,
     latestUserQuery: 'Latest',
-    contextWindow: 1_500,
+    contextWindow: 1_850,
     reserveOutputTokens: 300,
   });
 
@@ -254,3 +260,78 @@ test('READY_TO_DRAFT is stripped from assistant history turns only and preserved
   assert.equal(assistantTurn.content.includes('READY_TO_DRAFT'), false);
   assert.equal(assistantTurn.content, 'All set to draft.');
 });
+
+test('REQUIREMENTS STATUS block reports approved-no-draft, approved-with-draft, and no-approved states and is non-trimmable', () => {
+  const approvedV1 = makeRequirement(1, 'approved');
+  approvedV1.content.final_output = {
+    deliverable: 'Plan',
+    structure: 'Sections',
+    format: 'Markdown',
+    confirmed: false,
+  };
+  approvedV1.content.assumptions = ['Assumption 1', 'Assumption 2'];
+
+  const draftV2 = makeRequirement(2, 'draft');
+  draftV2.content.final_output = {
+    deliverable: 'Plan',
+    structure: 'Sections',
+    format: 'Markdown',
+    confirmed: true,
+  };
+  draftV2.content.assumptions = [];
+
+  // 1) Approved with no draft
+  const state1 = formatRequirementsStatusBlock({ approvedReq: approvedV1, draftReq: undefined });
+  assert.ok(state1.includes('Latest approved version: v1'));
+  assert.ok(state1.includes('Draft exists: no'));
+  assert.ok(state1.includes('Final Output confirmed (latest v1): no'));
+  assert.ok(state1.includes('Unconfirmed assumptions (latest v1): 2'));
+  assert.ok(
+    state1.includes('Start new draft, Edit draft, confirm Final Output and move or confirm assumptions, Save draft, Approve version.')
+  );
+
+  // 2) Approved with a draft
+  const state2 = formatRequirementsStatusBlock({ approvedReq: approvedV1, draftReq: draftV2 });
+  assert.ok(state2.includes('Latest approved version: v1'));
+  assert.ok(state2.includes('Draft exists: yes (v2)'));
+  assert.ok(state2.includes('Final Output confirmed (latest v2): yes'));
+  assert.ok(state2.includes('Unconfirmed assumptions (latest v2): 0'));
+  assert.ok(state2.includes('Edit draft if needed, then Approve version.'));
+
+  // 3) No approved version (neither approved nor draft, and draft-only)
+  const state3Empty = formatRequirementsStatusBlock({ approvedReq: undefined, draftReq: undefined });
+  assert.ok(state3Empty.includes('Latest approved version: none'));
+  assert.ok(state3Empty.includes('Draft exists: no'));
+  assert.ok(state3Empty.includes('Final Output confirmed: no'));
+  assert.ok(state3Empty.includes('Unconfirmed assumptions: 0'));
+
+  const draftV1Only = makeRequirement(1, 'draft');
+  const state3DraftOnly = formatRequirementsStatusBlock({ approvedReq: undefined, draftReq: draftV1Only });
+  assert.ok(state3DraftOnly.includes('Latest approved version: none'));
+  assert.ok(state3DraftOnly.includes('Draft exists: yes (v1)'));
+  assert.ok(state3DraftOnly.includes('Edit draft if needed, then Approve version.'));
+
+  // Non-trimmable under tight budget even when REQUIREMENTS COVERAGE is dropped
+  const longHistory = Array.from({ length: 6 }, (_, idx) =>
+    makeMessage(`m-${idx}`, idx % 2 === 0 ? 'user' : 'orchestrator', `Msg ${idx}: ${'word '.repeat(60)}`, idx * 1000)
+  );
+  const tight = buildOrchestratorContext({
+    orchestratorName: 'Lead Orchestrator',
+    orchestratorPrompt: 'System prompt.',
+    projectName: 'Demo Project',
+    agents: [],
+    tagsById: new Map(),
+    approvedReq: approvedV1,
+    files: [],
+    messages: longHistory,
+    latestUserQuery: 'what do I need to confirm?',
+    contextWindow: 1_850,
+    reserveOutputTokens: 300,
+  });
+  assert.equal(tight.stats.requirementsStatusIncluded, true);
+  assert.equal(tight.stats.draftCoverageIncluded, false);
+  assert.ok(tight.messages[1].content.includes('REQUIREMENTS STATUS'));
+  assert.ok(tight.messages[1].content.includes('Latest approved version: v1'));
+  assert.ok(tight.messages[1].content.includes('Unconfirmed assumptions (latest v1): 2'));
+});
+

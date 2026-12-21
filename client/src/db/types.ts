@@ -307,6 +307,11 @@ export interface LedgerItemRecord {
   position_changed_by_agent?: Record<string, boolean>;
   last_raised_round?: number;
   position_changed_since_last_raise?: boolean;
+  // Optional non-indexed fields for deterministic coverage tracking:
+  implicit_agreed_by?: string[];
+  paired_norm_texts?: string[];
+  // Optional non-indexed flag when a proposal would change an approved requirement
+  requires_user_approval?: boolean;
   // Set true on still-open items when a run ends
   unresolved?: boolean;
   history?: LedgerHistoryEntry[];
@@ -387,6 +392,7 @@ export interface RoundRecord {
   new_objection_severities?: LedgerSeverity[];
   exit_blocked_reason?: string | null;
   coverage_note?: string | null;
+  consistency_note?: string | null;
   started_at: number;
   completed_at: number | null;
 }

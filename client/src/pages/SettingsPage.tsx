@@ -355,6 +355,11 @@ export function SettingsPage({
       if (res.prunedOrphansCount > 0) {
         notes.push(`Cleaned up ${res.prunedOrphansCount} leftover item(s) from removed projects.`);
       }
+      if (res.skippedLedgerWithoutProjectId > 0) {
+        notes.push(
+          `Skipped ${res.skippedLedgerWithoutProjectId} ledger item(s) missing a project ID.`
+        );
+      }
       if (res.restoredFilesWithoutBinary > 0) {
         notes.push(
           `${res.restoredFilesWithoutBinary} large file(s) restored with their extracted text only.`

@@ -21,6 +21,45 @@ export function isFinalOutputConfirmed(
   return hasFinalOutputRequirement(content) && Boolean(content?.final_output?.confirmed);
 }
 
+export function getUnconfirmedVersionBannerText(
+  record: { status: string; content: RequirementsContent } | null | undefined
+): string | null {
+  if (!record || record.status === 'draft') return null;
+  const finalOutputUnconfirmed = !isFinalOutputConfirmed(record.content);
+  const assumptionsCount = record.content.assumptions.length;
+  if (!finalOutputUnconfirmed && assumptionsCount === 0) return null;
+  if (finalOutputUnconfirmed && assumptionsCount > 0) {
+    return `Final Output and ${assumptionsCount} assumption(s) are still unconfirmed. Start new draft to confirm them.`;
+  }
+  if (finalOutputUnconfirmed) {
+    return 'Final Output is still unconfirmed. Start new draft to confirm it.';
+  }
+  return `${assumptionsCount} assumption(s) are still unconfirmed. Start new draft to confirm them.`;
+}
+
+export function buildApproveDialogDescription(
+  selected: { version: number; content: RequirementsContent } | null | undefined,
+  approvedVersion: { version: number } | null | undefined
+): string {
+  const base = approvedVersion
+    ? `Approving this draft makes v${selected?.version} the active brief for your team. Version v${approvedVersion.version} will stay saved in history.`
+    : 'Approving this draft marks it as ready for your team to review together.';
+  if (!selected) return base;
+
+  const unconfirmedParts: string[] = [];
+  if (!isFinalOutputConfirmed(selected.content)) {
+    unconfirmedParts.push('Final Output');
+  }
+  const assumptionsCount = selected.content.assumptions.length;
+  if (assumptionsCount > 0) {
+    unconfirmedParts.push(`${assumptionsCount} assumption(s)`);
+  }
+  if (unconfirmedParts.length === 0) {
+    return base;
+  }
+  return `${base}\nUnconfirmed in this draft: ${unconfirmedParts.join(' and ')}. If you approve now, the final plan will carry an unconfirmed-requirements notice.`;
+}
+
 function toOptionalFinalOutput(
   value: unknown,
   errors: string[],

@@ -1658,6 +1658,8 @@ function CollaborationPageInner({
             discussionAuthors={discussionAuthors}
             groupedMessages={groupedMessages}
             roundOutputLookup={roundOutputLookup}
+            rounds={rounds}
+            ledger={ledger}
             expandedRawIds={expandedRawIds}
             onToggleRaw={toggleRaw}
           />

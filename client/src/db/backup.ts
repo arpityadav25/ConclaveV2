@@ -451,6 +451,7 @@ export async function importBackup(payload: BackupPayload): Promise<{
   restoredStage5: boolean;
   restoredFilesWithoutBinary: number;
   prunedOrphansCount: number;
+  skippedLedgerWithoutProjectId: number;
 }> {
   const inspection = inspectBackupSections(payload);
   const {
@@ -467,6 +468,7 @@ export async function importBackup(payload: BackupPayload): Promise<{
 
   let restoredFilesWithoutBinary = 0;
   let prunedOrphansCount = 0;
+  let skippedLedgerWithoutProjectId = 0;
 
   const decodedFiles: ProjectFileRecord[] = (payload.data.project_files ?? []).map((file) => {
     const { file_data_b64, binary_excluded_reason: _excluded, ...rest } = file;
@@ -608,13 +610,30 @@ export async function importBackup(payload: BackupPayload): Promise<{
         await db.rounds.clear();
 
         if (payload.data.ledger_items && payload.data.ledger_items.length > 0) {
-          await db.ledger_items.bulkPut(payload.data.ledger_items as LedgerItemRecord[]);
+          const validLedgerRows: LedgerItemRecord[] = [];
+          for (const row of payload.data.ledger_items as LedgerItemRecord[]) {
+            if (
+              row &&
+              typeof row.project_id === 'string' &&
+              row.project_id.trim().length > 0 &&
+              typeof row.id === 'string' &&
+              row.id.trim().length > 0
+            ) {
+              validLedgerRows.push(row);
+            } else {
+              skippedLedgerWithoutProjectId += 1;
+            }
+          }
+          if (validLedgerRows.length > 0) {
+            await db.ledger_items.bulkPut(validLedgerRows);
+          }
         }
         if (payload.data.rounds && payload.data.rounds.length > 0) {
           const normalizedRounds: RoundRecord[] = (payload.data.rounds as RoundRecord[]).map(
             (r) => ({
               ...r,
               coverage_note: typeof r.coverage_note === 'string' ? r.coverage_note : null,
+              consistency_note: typeof r.consistency_note === 'string' ? r.consistency_note : null,
             })
           );
           await db.rounds.bulkPut(normalizedRounds);
@@ -624,11 +643,13 @@ export async function importBackup(payload: BackupPayload): Promise<{
           db.ledger_items.toArray(),
           db.rounds.toArray(),
         ]);
-        const orphanLedger = pruneOrphanedProjectRecords(ledger, validProjectIds).prunedIds;
+        const orphanLedgerKeys: Array<[string, string]> = ledger
+          .filter((item) => !validProjectIds.has(item.project_id))
+          .map((item) => [item.project_id, item.id]);
         const orphanRounds = pruneOrphanedProjectRecords(rounds, validProjectIds).prunedIds;
-        if (orphanLedger.length > 0) await db.ledger_items.bulkDelete(orphanLedger);
+        if (orphanLedgerKeys.length > 0) await db.ledger_items.bulkDelete(orphanLedgerKeys);
         if (orphanRounds.length > 0) await db.rounds.bulkDelete(orphanRounds);
-        prunedOrphansCount += orphanLedger.length + orphanRounds.length;
+        prunedOrphansCount += orphanLedgerKeys.length + orphanRounds.length;
       }
 
       if (hasStage4) {
@@ -705,6 +726,7 @@ export async function importBackup(payload: BackupPayload): Promise<{
     restoredStage5: hasStage5,
     restoredFilesWithoutBinary,
     prunedOrphansCount,
+    skippedLedgerWithoutProjectId,
   };
 }
 

@@ -273,6 +273,22 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function normalizeDisplayTargetId(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'none' || lower === 'null' || lower === 'n/a') return null;
+  return trimmed;
+}
+
+function toSingleLine(raw: string | null | undefined, maxLen = 160): string {
+  const collapsed = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  if (collapsed.length <= maxLen) return collapsed;
+  return `${collapsed.slice(0, maxLen - 3).trimEnd()}...`;
+}
+
 function wrapUntrusted(label: string, content: string): string {
   return wrapUntrustedData(label, content);
 }
@@ -297,8 +313,9 @@ export function buildUnresolvedLedgerList(
     )
     .map((item) => {
       const competing: string[] = [];
-      if (item.target_id) {
-        const target = itemsById.get(item.target_id);
+      const normalizedTargetId = normalizeDisplayTargetId(item.target_id);
+      if (normalizedTargetId) {
+        const target = itemsById.get(normalizedTargetId);
         if (target) {
           competing.push(`${target.id} (${target.author_name}): ${target.text}`);
         }
@@ -315,7 +332,7 @@ export function buildUnresolvedLedgerList(
         round: item.round,
         updated_round: item.updated_round,
         text: item.text,
-        target_id: item.target_id ?? null,
+        target_id: normalizedTargetId,
         evidence: item.evidence ?? null,
         fix: item.fix ?? null,
         raise_count: item.raise_count ?? 1,
@@ -346,8 +363,9 @@ export function formatDeterministicUnresolvedList(
     lines.push(
       `- **${item.id}** (${item.type}${sevLabel}, status: ${item.status}, ${rounds}, author: ${item.author_name}): ${item.text}`
     );
-    if (item.target_id) {
-      lines.push(`  - Target: ${item.target_id}`);
+    const targetId = normalizeDisplayTargetId(item.target_id);
+    if (targetId) {
+      lines.push(`  - Target: ${targetId}`);
     }
     if (item.evidence) {
       lines.push(`  - Evidence: ${item.evidence}`);
@@ -493,6 +511,62 @@ function formatOpenHighCriticalConcerns(ledger: LedgerItemRecord[]): LedgerItemR
   );
 }
 
+function getOpenRequirementChangeProposals(ledger: LedgerItemRecord[]): LedgerItemRecord[] {
+  return ledger.filter(
+    (i) =>
+      i.type === 'proposal' &&
+      i.status === 'open' &&
+      i.requires_user_approval === true
+  );
+}
+
+function summarizeRequirementChangeProposal(item: LedgerItemRecord): string {
+  const stripped = item.text.replace(/^\s*requirement change:\s*/i, '').trim() || item.text.trim();
+  return `${item.id}: ${toSingleLine(stripped, 140)}`;
+}
+
+function selectResolvedConstraintObjections(ledger: LedgerItemRecord[]): LedgerItemRecord[] {
+  return ledger
+    .filter((i) => i.type === 'objection' && i.status === 'resolved')
+    .sort((a, b) => {
+      const updDiff = (b.updated_round ?? 0) - (a.updated_round ?? 0);
+      if (updDiff !== 0) return updDiff;
+      const roundDiff = (b.round ?? 0) - (a.round ?? 0);
+      if (roundDiff !== 0) return roundDiff;
+      const createdDiff = (b.created_at ?? 0) - (a.created_at ?? 0);
+      if (createdDiff !== 0) return createdDiff;
+      return b.id.localeCompare(a.id, undefined, { numeric: true });
+    })
+    .slice(0, 10);
+}
+
+function formatResolvedConstraintsSection(ledger: LedgerItemRecord[]): string {
+  const resolved = selectResolvedConstraintObjections(ledger);
+  if (resolved.length === 0) return 'No resolved objections recorded.';
+
+  const lines: string[] = [];
+  for (const item of resolved) {
+    const textLine = toSingleLine(item.text, 160);
+    const resolvedHistory = [...(item.history ?? [])]
+      .reverse()
+      .find((h) => h.status === 'resolved' && h.note?.trim());
+    const fallbackHistory = [...(item.history ?? [])]
+      .reverse()
+      .find((h) => h.note?.trim());
+    const resolutionNote = toSingleLine(
+      resolvedHistory?.note ?? fallbackHistory?.note ?? `Marked resolved in R${item.updated_round}`,
+      140
+    );
+    const suggestedFix = toSingleLine(item.fix, 140);
+
+    lines.push(`- ${item.id}: ${textLine}`);
+    lines.push(
+      `  Resolution: ${resolutionNote}${suggestedFix ? ` | Suggested fix: ${suggestedFix}` : ''}`
+    );
+  }
+  return lines.join('\n');
+}
+
 function formatResolvedLedgerSection(ledger: LedgerItemRecord[]): string {
   const closed = ledger.filter(
     (i) =>
@@ -528,10 +602,22 @@ function buildPartInstructions(
     qualityRetryReasons?: string[];
     acceptedProposalIds?: string[];
     openHighCriticalIds?: string[];
+    openRequirementChangeProposals?: Array<{ id: string; summary: string }>;
   } = {}
 ): string {
   const mode: FinalOutputMode = options.mode ?? 'software_build';
   const { missingIdsRetry, qualityRetryReasons } = options;
+  const reqChanges = options.openRequirementChangeProposals ?? [];
+  const hasReqChanges = reqChanges.length > 0;
+  const reqChangeIds = reqChanges.map((p) => p.id);
+  const reqChangeSummaries = reqChanges.map((p) => p.summary);
+
+  const part1ConsistencyRule =
+    'Before finishing, check silently that nothing in the output contradicts an accepted proposal or a resolved constraint; any list, total, or summary derived from the body (for example shopping lists, cost totals, schedules) must include every item the body uses and no item the body does not use.';
+
+  const keepApprovedReqRule = hasReqChanges
+    ? `Keep all approved requirements unchanged — do NOT apply any requirement-change proposal (${reqChangeIds.join(', ')}) because only the project owner can approve requirement changes.`
+    : '';
 
   const qualityRetryNote =
     qualityRetryReasons && qualityRetryReasons.length > 0
@@ -565,11 +651,15 @@ function buildPartInstructions(
     if (part === 'architecture') {
       const acceptedRule =
         options.acceptedProposalIds && options.acceptedProposalIds.length > 0
-          ? `Apply ALL accepted proposals from the review (${options.acceptedProposalIds.join(', ')}) directly in the deliverable.`
-          : 'Apply ALL accepted proposals from the review directly in the deliverable.';
-      const caveatRule =
-        options.openHighCriticalIds && options.openHighCriticalIds.length > 0
-          ? `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines mentioning these still-open high or critical concerns in plain words: ${options.openHighCriticalIds.join(', ')}.`
+          ? `Apply ALL accepted proposals from the review (${options.acceptedProposalIds.join(', ')}) directly in the deliverable, and respect all resolved constraints.`
+          : 'Apply ALL accepted proposals from the review directly in the deliverable, and respect all resolved constraints.';
+      const hasHighCritical = Boolean(options.openHighCriticalIds && options.openHighCriticalIds.length > 0);
+      const caveatRule = hasReqChanges
+        ? hasHighCritical
+          ? `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines total, in priority order — open high or critical concerns first (${options.openHighCriticalIds!.join(', ')}), then these unapproved requirement-change proposals worded as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).`
+          : `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines total (open high or critical concerns first if any, then requirement-change proposals), mentioning each requirement-change proposal as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).`
+        : hasHighCritical
+          ? `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines mentioning these still-open high or critical concerns in plain words: ${options.openHighCriticalIds!.join(', ')}.`
           : 'If any high or critical concern remains open, mention it in plain words in a short "Caveats" note of at most 3 lines at the end of the deliverable.';
       return [
         'You are writing Part 1 of 3 of the final Conclave output: **Final deliverable**.',
@@ -578,7 +668,9 @@ function buildPartInstructions(
         ...outputSpecLines,
         'Follow the requested sections, length, tone, and style cues (such as B-roll notes, stage directions, or executive callouts) from the requirements and active decisions (citing ledger D-### IDs only where helpful without breaking the flow of the deliverable).',
         acceptedRule,
+        keepApprovedReqRule,
         caveatRule,
+        part1ConsistencyRule,
         ...unconfirmedNoticeRule,
         ...honestyRules,
         qualityRetryNote,
@@ -637,18 +729,24 @@ function buildPartInstructions(
   if (part === 'architecture') {
     const acceptedRule =
       options.acceptedProposalIds && options.acceptedProposalIds.length > 0
-        ? `Apply ALL accepted proposals from the review (${options.acceptedProposalIds.join(', ')}) in the architecture and plan.`
-        : 'Apply ALL accepted proposals from the review in the architecture and plan.';
-    const openHighRule =
-      options.openHighCriticalIds && options.openHighCriticalIds.length > 0
-        ? `In the existing open-issues section, mention these still-open high or critical concerns in plain words: ${options.openHighCriticalIds.join(', ')}.`
+        ? `Apply ALL accepted proposals from the review (${options.acceptedProposalIds.join(', ')}) in the architecture and plan, and respect all resolved constraints.`
+        : 'Apply ALL accepted proposals from the review in the architecture and plan, and respect all resolved constraints.';
+    const hasHighCritical = Boolean(options.openHighCriticalIds && options.openHighCriticalIds.length > 0);
+    const openHighRule = hasReqChanges
+      ? hasHighCritical
+        ? `In the existing open-issues section, mention these still-open high or critical concerns in plain words first (${options.openHighCriticalIds!.join(', ')}), and also mention each requirement-change proposal as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).`
+        : `In the existing open-issues section, mention each requirement-change proposal as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).`
+      : hasHighCritical
+        ? `In the existing open-issues section, mention these still-open high or critical concerns in plain words: ${options.openHighCriticalIds!.join(', ')}.`
         : 'In the existing open-issues section, mention any still-open high or critical concern in plain words.';
     return [
       'You are writing Part 1 of 3 of the final Conclave result: **Architecture / Plan**.',
       `Collaboration run end reason: ${endReason ?? 'ended'}.`,
       'Produce a clear, cohesive final plan covering: executive summary, goals & constraints, agreed design/architecture decisions (citing ledger D-### IDs), module/component boundaries, data model concepts in prose or tables, key workflows, risks/mitigations, and implementation phases.',
       acceptedRule,
+      keepApprovedReqRule,
       openHighRule,
+      part1ConsistencyRule,
       'Do NOT invent agreement on unresolved items — note briefly where an item remains open and refer to the Unresolved Trade-offs section.',
       ...commonRules,
       qualityRetryNote,
@@ -742,6 +840,10 @@ export function buildFinalOutputPartContext(
     (i) => i.type === 'proposal' && i.status === 'accepted'
   );
   const openHighCritical = formatOpenHighCriticalConcerns(input.ledger);
+  const openRequirementChanges = getOpenRequirementChangeProposals(input.ledger).map((p) => ({
+    id: p.id,
+    summary: summarizeRequirementChangeProposal(p),
+  }));
 
   const mode: FinalOutputMode = input.mode ?? 'software_build';
   const labels = getFinalOutputPartLabels(mode);
@@ -753,6 +855,7 @@ export function buildFinalOutputPartContext(
     qualityRetryReasons: input.qualityRetryReasons,
     acceptedProposalIds: acceptedProposals.map((p) => p.id),
     openHighCriticalIds: openHighCritical.map((i) => i.id),
+    openRequirementChangeProposals: openRequirementChanges,
   });
   const systemPrompt = `${baseSystem}\n\n${partInstructions}`;
 
@@ -762,6 +865,7 @@ export function buildFinalOutputPartContext(
     : 'No approved requirements record found.';
   const decisionsText = formatDecisionsSection(input.ledger);
   const acceptedProposalsText = formatAcceptedProposalsSection(input.ledger);
+  const resolvedConstraintsText = formatResolvedConstraintsSection(input.ledger);
   const unresolvedText = formatDeterministicUnresolvedList(unresolvedItems);
   const resolvedText = formatResolvedLedgerSection(input.ledger);
   const fullSummaries = formatRoundSummariesSection(input.rounds);
@@ -805,6 +909,7 @@ export function buildFinalOutputPartContext(
       ),
       wrapUntrusted('Active Decisions (must be preserved)', decisionsText),
       wrapUntrusted('Accepted Proposals (must be applied)', acceptedProposalsText),
+      wrapUntrusted('Resolved constraints (must be respected)', resolvedConstraintsText),
       wrapUntrusted('Unresolved Ledger Items (must never be dropped)', unresolvedText)
     );
 
@@ -898,6 +1003,9 @@ export function buildFinalOutputPartContext(
 export function computeMinimumFinalOutputTokens(
   input: Omit<BuildFinalOutputPartContextInput, 'contextWindow'>
 ): number {
+  const topResolvedObjectionIds = new Set(
+    selectResolvedConstraintObjections(input.ledger).map((i) => i.id)
+  );
   const probe = buildFinalOutputPartContext({
     ...input,
     contextWindow: 10_000_000,
@@ -909,7 +1017,8 @@ export function computeMinimumFinalOutputTokens(
         i.status === 'open' ||
         i.status === 'active' ||
         i.unresolved === true ||
-        (i.type === 'proposal' && i.status === 'accepted')
+        (i.type === 'proposal' && i.status === 'accepted') ||
+        topResolvedObjectionIds.has(i.id)
     ),
   });
   return probe.ok ? probe.brief.estimated_tokens : probe.estimatedTokens;
@@ -1123,7 +1232,8 @@ export function generateTestFinalOutputPart(params: {
           `- **Author**: ${item.author_name}`,
           `- **Summary**: ${item.text}`,
         ];
-        if (item.target_id) lines.push(`- **Target**: ${item.target_id}`);
+        const targetId = normalizeDisplayTargetId(item.target_id);
+        if (targetId) lines.push(`- **Target**: ${targetId}`);
         if (item.evidence) lines.push(`- **Evidence**: ${item.evidence}`);
         if (item.fix) lines.push(`- **Proposed fix**: ${item.fix}`);
         if (item.raise_count > 1) {

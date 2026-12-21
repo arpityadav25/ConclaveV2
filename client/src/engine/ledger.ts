@@ -7,6 +7,20 @@ import type {
   RoundAgentOutputRecord,
   RoundRecord,
 } from '@/db/types';
+import { REQUIREMENT_CHANGE_PREFIX } from './prompts';
+
+export const NEEDS_USER_APPROVAL_HISTORY_NOTE =
+  'needs user approval: changes an approved requirement';
+
+export function hasRequirementChangePrefix(text: string): boolean {
+  return text.trimStart().toLowerCase().startsWith(REQUIREMENT_CHANGE_PREFIX.toLowerCase());
+}
+
+export function stripRequirementChangePrefix(text: string): string {
+  const trimmed = text.trimStart();
+  if (!hasRequirementChangePrefix(trimmed)) return trimmed.trim();
+  return trimmed.slice(REQUIREMENT_CHANGE_PREFIX.length).trim();
+}
 
 export const LEDGER_PREFIX_BY_TYPE: Record<LedgerItemType, string> = {
   decision: 'D',
@@ -229,7 +243,13 @@ export function applyLedgerOperations(
         continue;
       }
       const nextText = op.text && op.text.trim() ? op.text.trim() : item.text;
-      const changed = nextStatus !== item.status || nextText !== item.text;
+      const nextRequiresApproval =
+        item.type === 'proposal' &&
+        (item.requires_user_approval === true || hasRequirementChangePrefix(nextText));
+      const changed =
+        nextStatus !== item.status ||
+        nextText !== item.text ||
+        (nextRequiresApproval && !item.requires_user_approval);
       if (!changed) continue;
 
       const updated: LedgerItemRecord = {
@@ -238,6 +258,7 @@ export function applyLedgerOperations(
         text: nextText,
         updated_round: roundNumber,
         unresolved: nextStatus === 'open' ? item.unresolved : false,
+        ...(nextRequiresApproval ? { requires_user_approval: true } : {}),
         history: [
           ...(item.history ?? []),
           {
@@ -350,11 +371,15 @@ export function applyLedgerOperations(
         ? op.severity ?? 'medium'
         : null;
 
+    const trimmedOpText = op.text.trim();
+    const requiresUserApproval =
+      op.type === 'proposal' && hasRequirementChangePrefix(trimmedOpText);
+
     const record: LedgerItemRecord = {
       id: newId,
       project_id: projectId,
       type: op.type,
-      text: op.text.trim(),
+      text: trimmedOpText,
       author_agent: authorAgent,
       author_name: authorName,
       round: roundNumber,
@@ -362,6 +387,7 @@ export function applyLedgerOperations(
       status: defaultStatus,
       created_at: now,
       updated_round: roundNumber,
+      ...(requiresUserApproval ? { requires_user_approval: true } : {}),
       ...(op.type === 'objection'
         ? {
             target_id: op.target ?? null,
@@ -466,6 +492,64 @@ function hasStructuredRaiseInRound(
   );
 }
 
+function normalizeLedgerTarget(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim() || '';
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'none' || lower === 'null') return null;
+  return trimmed;
+}
+
+function targetsMatchWithWildcard(
+  opTarget: string | null,
+  objTarget: string | null
+): boolean {
+  // null counts as a wildcard ONLY when the other side has a target.
+  if (opTarget === null && objTarget === null) return false;
+  if (opTarget === null || objTarget === null) return true;
+  return opTarget === objTarget;
+}
+
+export const MAX_AUTO_PROPOSALS_PER_ROUND = 2;
+export const SUGGESTION_SIMILARITY_THRESHOLD = 0.5;
+
+const SUGGESTION_STOPWORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'can', 'could', 'do', 'does',
+  'for', 'from', 'has', 'have', 'if', 'in', 'into', 'is', 'it', 'its', 'may',
+  'might', 'more', 'must', 'no', 'not', 'of', 'on', 'or', 'our', 'should', 'so',
+  'some', 'such', 'than', 'that', 'the', 'their', 'them', 'then', 'there',
+  'these', 'this', 'those', 'to', 'use', 'using', 'via', 'we', 'when', 'where',
+  'which', 'while', 'who', 'will', 'with', 'would', 'you', 'your',
+]);
+
+function extractContentWords(text: string): Set<string> {
+  const cleaned = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const words = new Set<string>();
+  if (!cleaned) return words;
+  for (const token of cleaned.split(' ')) {
+    if (token && !SUGGESTION_STOPWORDS.has(token)) {
+      words.add(token);
+    }
+  }
+  return words;
+}
+
+export function computeSuggestionSimilarity(a: string, b: string): number {
+  const setA = extractContentWords(a);
+  const setB = extractContentWords(b);
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let intersection = 0;
+  for (const word of setA) {
+    if (setB.has(word)) intersection += 1;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
 /**
  * Deterministic safety net run after applyLedgerOperations and before
  * autoAcceptAgreedProposals:
@@ -499,7 +583,8 @@ export function ensureObjectionCoverage(
       op,
       author: op.author.trim() || 'orchestrator',
       normText: normalizeObjectionText(op.text),
-      target: op.target?.trim() || null,
+      target: normalizeLedgerTarget(op.target),
+      severity: op.severity ?? null,
       matches: op.matches?.trim() || null,
       consumed: false,
     }))
@@ -530,11 +615,8 @@ export function ensureObjectionCoverage(
       const trimmedText = obj.text?.trim();
       if (!trimmedText) continue;
       const normText = normalizeObjectionText(trimmedText);
-      const rawTarget = obj.target?.trim() || '';
-      const targetId =
-        rawTarget && rawTarget.toLowerCase() !== 'none' && rawTarget.toLowerCase() !== 'null'
-          ? rawTarget
-          : null;
+      const targetId = normalizeLedgerTarget(obj.target);
+      const objSeverity: LedgerSeverity = obj.severity ?? 'medium';
       const repeatsId = obj.repeats?.trim() || null;
 
       const dedupeKey = `${agentId}::${normText}`;
@@ -567,14 +649,14 @@ export function ensureObjectionCoverage(
       }
 
       // 2. Structured match against an existing ledger objection:
-      //    same agent + same normalized text regardless of target (prevents duplicates
-      //    when the Orchestrator created the item with no target). Backfill target_id
-      //    if the existing item has none and the new objection specifies one.
+      //    same agent + same normalized text (or previously paired normText for idempotency),
+      //    regardless of target. Backfill target_id if existing item has none and new one does.
       const existingExactIdx = working.findIndex(
         (item) =>
           item.type === 'objection' &&
           item.author_agent === agentId &&
-          normalizeObjectionText(item.text) === normText
+          (normalizeObjectionText(item.text) === normText ||
+            (item.paired_norm_texts?.includes(normText) ?? false))
       );
       if (existingExactIdx !== -1) {
         const existingItem = working[existingExactIdx];
@@ -585,7 +667,13 @@ export function ensureObjectionCoverage(
           };
         }
         const matchOp = availableOps.find(
-          (e) => !e.consumed && e.author === agentId && e.normText === normText
+          (e) =>
+            !e.consumed &&
+            e.author === agentId &&
+            (e.normText === normText ||
+              (e.matches === null &&
+                targetsMatchWithWildcard(e.target, targetId) &&
+                e.severity === objSeverity))
         );
         if (matchOp) matchOp.consumed = true;
         continue;
@@ -593,7 +681,9 @@ export function ensureObjectionCoverage(
 
       // 3. Structured match against an unconsumed create/merge op by the same author:
       //    (a) repeats === matches, (b) same normalized text (regardless of target),
-      //    or (c) an explicit merged repeat targeting the same item when the agent omitted repeats.
+      //    (c) an explicit merged repeat targeting the same item when the agent omitted repeats,
+      //    (d) reworded create op from this round with same author, same normalized target
+      //        (null acts as wildcard only when the other side has a target), and same severity.
       let matchedOp = repeatsId
         ? availableOps.find(
             (e) => !e.consumed && e.author === agentId && e.matches === repeatsId
@@ -614,14 +704,46 @@ export function ensureObjectionCoverage(
             e.target === targetId
         );
       }
+      let pairedByStructuredSlot = false;
+      if (!matchedOp) {
+        matchedOp = availableOps.find(
+          (e) =>
+            !e.consumed &&
+            e.matches === null &&
+            e.author === agentId &&
+            e.severity === objSeverity &&
+            targetsMatchWithWildcard(e.target, targetId)
+        );
+        if (matchedOp) pairedByStructuredSlot = true;
+      }
       if (matchedOp) {
         matchedOp.consumed = true;
+        if (pairedByStructuredSlot) {
+          const pairedIdx = working.findIndex(
+            (item) =>
+              item.type === 'objection' &&
+              item.round === roundNumber &&
+              item.author_agent === agentId &&
+              item.severity === objSeverity &&
+              normalizeObjectionText(item.text) === matchedOp!.normText
+          );
+          if (pairedIdx !== -1) {
+            const pairedItem = working[pairedIdx];
+            const prevPaired = pairedItem.paired_norm_texts ?? [];
+            if (!prevPaired.includes(normText)) {
+              working[pairedIdx] = {
+                ...pairedItem,
+                paired_norm_texts: [...prevPaired, normText],
+              };
+            }
+          }
+        }
         continue;
       }
 
       // 4. Missed by orchestrator: create deterministically from agent output.
       const newId = nextLedgerId(working, 'objection');
-      const severity: LedgerSeverity = obj.severity ?? 'medium';
+      const severity: LedgerSeverity = objSeverity;
       const record: LedgerItemRecord = {
         id: newId,
         project_id: projectId,
@@ -673,9 +795,199 @@ export function ensureObjectionCoverage(
   };
 }
 
+export interface EnsureProposalCoverageResult {
+  nextLedger: LedgerItemRecord[];
+  addedIds: string[];
+  note: string | null;
+}
+
+/**
+ * Deterministic proposal coverage safety net run after ensureObjectionCoverage
+ * and before autoAcceptAgreedProposals:
+ * Clusters suggestions from valid agent turns (first pass and cross-review) using
+ * stopword-filtered Jaccard similarity (>= 0.5). Any cluster endorsed by >= 2 distinct
+ * agents that is not similar (< 0.5) to any existing proposal (any status) creates an
+ * open proposal using the earliest suggestion's verbatim text and author, recording
+ * all clustered agents in `implicit_agreed_by`. Creates at most 2 per round and is
+ * idempotent on re-run.
+ */
+export function ensureProposalCoverage(
+  projectId: string,
+  roundNumber: number,
+  ledger: LedgerItemRecord[],
+  agentsById: Map<string, AgentRecord>,
+  roundAgentOutputs: RoundAgentOutputRecord[],
+  now = Date.now()
+): EnsureProposalCoverageResult {
+  const working: LedgerItemRecord[] = ledger.map((item) => ({
+    ...item,
+    history: item.history ? [...item.history] : [],
+    ...(item.implicit_agreed_by ? { implicit_agreed_by: [...item.implicit_agreed_by] } : {}),
+  }));
+
+  interface SuggestionCluster {
+    representativeText: string;
+    authorAgent: string;
+    authorName: string;
+    agentIds: string[];
+    agentNames: string[];
+    requiresUserApproval: boolean;
+  }
+
+  const clusters: SuggestionCluster[] = [];
+  for (const turn of roundAgentOutputs) {
+    if (turn.status !== 'valid' || !turn.output) continue;
+    const agentId = turn.agent_id;
+    const agentName = agentsById.get(agentId)?.name ?? turn.agent_name ?? agentId;
+
+    for (const prop of turn.output.proposals) {
+      const trimmedText = prop.text?.trim();
+      if (!trimmedText) continue;
+      if (extractContentWords(trimmedText).size === 0) continue;
+      const propRequiresApproval = hasRequirementChangePrefix(trimmedText);
+
+      const match = clusters.find(
+        (c) =>
+          computeSuggestionSimilarity(c.representativeText, trimmedText) >=
+          SUGGESTION_SIMILARITY_THRESHOLD
+      );
+      if (match) {
+        if (!match.agentIds.includes(agentId)) {
+          match.agentIds.push(agentId);
+          match.agentNames.push(agentName);
+        }
+        if (propRequiresApproval) {
+          match.requiresUserApproval = true;
+        }
+      } else {
+        clusters.push({
+          representativeText: trimmedText,
+          authorAgent: agentId,
+          authorName: agentName,
+          agentIds: [agentId],
+          agentNames: [agentName],
+          requiresUserApproval: propRequiresApproval,
+        });
+      }
+    }
+  }
+
+  const addedIds: string[] = [];
+  for (const cluster of clusters) {
+    if (addedIds.length >= MAX_AUTO_PROPOSALS_PER_ROUND) break;
+    if (cluster.agentIds.length < 2) continue;
+
+    const matchesExistingProposal = working.some(
+      (item) =>
+        item.type === 'proposal' &&
+        computeSuggestionSimilarity(item.text, cluster.representativeText) >=
+          SUGGESTION_SIMILARITY_THRESHOLD
+    );
+    if (matchesExistingProposal) continue;
+
+    const newId = nextLedgerId(working, 'proposal');
+    const record: LedgerItemRecord = {
+      id: newId,
+      project_id: projectId,
+      type: 'proposal',
+      text: cluster.representativeText,
+      author_agent: cluster.authorAgent,
+      author_name: cluster.authorName,
+      round: roundNumber,
+      severity: null,
+      status: 'open',
+      created_at: now,
+      updated_round: roundNumber,
+      target_id: null,
+      implicit_agreed_by: [...cluster.agentIds],
+      ...(cluster.requiresUserApproval ? { requires_user_approval: true } : {}),
+      history: [
+        {
+          round: roundNumber,
+          action: 'created',
+          status: 'open',
+          note: `Added automatically from consensus suggestion (agents: ${cluster.agentNames.join(', ')}) (round ${roundNumber})`,
+          at: now,
+        },
+      ],
+    };
+
+    working.push(record);
+    addedIds.push(newId);
+  }
+
+  const note =
+    addedIds.length > 0
+      ? `Proposal coverage added ${addedIds.length} consensus proposal(s): ${addedIds.join(', ')}.`
+      : null;
+
+  return {
+    nextLedger: working,
+    addedIds,
+    note,
+  };
+}
+
+export interface EnforceRequirementChangeFlagsResult {
+  nextLedger: LedgerItemRecord[];
+  flaggedIds: string[];
+}
+
+/**
+ * Safety net run after ledger operations (and consensus proposal creation) and before
+ * autoAcceptAgreedProposals:
+ * If a valid agent proposal this round starts with "REQUIREMENT CHANGE:" (case-insensitive)
+ * and a proposal created this round by the same author lacks requires_user_approval yet has
+ * content-word Jaccard similarity >= 0.5 with the stripped text, set requires_user_approval = true.
+ */
+export function enforceRequirementChangeApprovalFlags(
+  roundNumber: number,
+  ledger: LedgerItemRecord[],
+  roundAgentOutputs: RoundAgentOutputRecord[]
+): EnforceRequirementChangeFlagsResult {
+  const flaggedAgentProposals: Array<{ agentId: string; strippedText: string }> = [];
+  for (const turn of roundAgentOutputs) {
+    if (turn.status !== 'valid' || !turn.output) continue;
+    for (const prop of turn.output.proposals) {
+      const trimmed = prop.text?.trim();
+      if (!trimmed || !hasRequirementChangePrefix(trimmed)) continue;
+      const stripped = stripRequirementChangePrefix(trimmed);
+      if (!stripped) continue;
+      flaggedAgentProposals.push({ agentId: turn.agent_id, strippedText: stripped });
+    }
+  }
+
+  if (flaggedAgentProposals.length === 0) {
+    return { nextLedger: ledger, flaggedIds: [] };
+  }
+
+  const flaggedIds: string[] = [];
+  const nextLedger = ledger.map((item) => {
+    if (item.type !== 'proposal' || item.round !== roundNumber) return item;
+    if (item.requires_user_approval) return item;
+
+    const matched = flaggedAgentProposals.some(
+      (entry) =>
+        entry.agentId === item.author_agent &&
+        computeSuggestionSimilarity(item.text, entry.strippedText) >=
+          SUGGESTION_SIMILARITY_THRESHOLD
+    );
+    if (!matched) return item;
+
+    flaggedIds.push(item.id);
+    return {
+      ...item,
+      requires_user_approval: true,
+    };
+  });
+
+  return { nextLedger, flaggedIds };
+}
+
 export interface AutoAcceptProposalsResult {
   nextLedger: LedgerItemRecord[];
   acceptedProposalIds: string[];
+  needsUserApprovalIds: string[];
 }
 
 /**
@@ -751,14 +1063,43 @@ export function autoAcceptAgreedProposals(
   }
 
   if (validAgentIds.size < 2) {
-    return { nextLedger: ledger, acceptedProposalIds: [] };
+    return { nextLedger: ledger, acceptedProposalIds: [], needsUserApprovalIds: [] };
   }
 
   const acceptedProposalIds: string[] = [];
+  const needsUserApprovalIds: string[] = [];
   const nextLedger = ledger.map((item) => {
     if (item.type !== 'proposal' || item.status !== 'open') return item;
+
+    if (item.requires_user_approval || hasRequirementChangePrefix(item.text)) {
+      needsUserApprovalIds.push(item.id);
+      const alreadyNoted = (item.history ?? []).some(
+        (h) => h.note === NEEDS_USER_APPROVAL_HISTORY_NOTE
+      );
+      if (alreadyNoted && item.requires_user_approval) return item;
+      return {
+        ...item,
+        requires_user_approval: true,
+        ...(alreadyNoted
+          ? {}
+          : {
+              history: [
+                ...(item.history ?? []),
+                {
+                  round: roundNumber,
+                  action: 'updated' as const,
+                  status: item.status,
+                  note: NEEDS_USER_APPROVAL_HISTORY_NOTE,
+                  at: now,
+                },
+              ],
+            }),
+      };
+    }
+
     if (openObjectionTargets.has(item.id)) return item;
 
+    const implicitAgreed = new Set(item.implicit_agreed_by ?? []);
     let allAgreed = true;
     for (const agentId of validAgentIds) {
       const stance = latestStance.get(`${agentId}::${item.id}`);
@@ -768,7 +1109,7 @@ export function autoAcceptAgreedProposals(
         break;
       }
       if (agentId === item.author_agent) continue;
-      if (stance !== 'agree') {
+      if (stance !== 'agree' && !implicitAgreed.has(agentId)) {
         allAgreed = false;
         break;
       }
@@ -794,7 +1135,7 @@ export function autoAcceptAgreedProposals(
     };
   });
 
-  return { nextLedger, acceptedProposalIds };
+  return { nextLedger, acceptedProposalIds, needsUserApprovalIds };
 }
 
 /**
@@ -821,12 +1162,13 @@ export function formatLedgerForContext(
     lines.push('Open & Active Items (full detail):');
     for (const item of openItems) {
       const sev = item.severity ? ` [${item.severity.toUpperCase()}]` : '';
+      const approvalTag = item.requires_user_approval ? ' [NEEDS YOUR DECISION]' : '';
       const raises =
         item.type === 'objection' && (item.raise_count ?? 1) > 1
           ? ` (raised ${item.raise_count}x, last R${item.last_raised_round ?? item.round}, position_changed=${item.position_changed_since_last_raise ? 'true' : 'false'})`
           : '';
       const target = item.target_id ? ` -> target ${item.target_id}` : '';
-      lines.push(`- ${item.id} (${item.type}, ${item.status})${sev}${target}${raises} by ${item.author_name}: ${item.text}`);
+      lines.push(`- ${item.id} (${item.type}, ${item.status})${sev}${approvalTag}${target}${raises} by ${item.author_name}: ${item.text}`);
       if (item.type === 'objection') {
         if (item.evidence) lines.push(`  Evidence: ${item.evidence}`);
         if (item.fix) lines.push(`  Proposed Fix: ${item.fix}`);
@@ -845,4 +1187,80 @@ export function formatLedgerForContext(
   }
 
   return lines.join('\n');
+}
+
+const SUMMARY_CLOSING_WORD_RE =
+  /\b(resolved|withdrawn|closed|accepted|rejected|merged|superseded)\b/i;
+const SUMMARY_LEDGER_ID_RE = /\b([DIPO]-\d{3})\b/g;
+
+/**
+ * Pure consistency check run after round ledger updates:
+ * Scans the Orchestrator summary sentence by sentence for ledger IDs ([DIPO]-\d{3})
+ * appearing in a sentence with a closing word. Any such ID whose ledger status is
+ * still open (or active for a decision) is flagged without modifying any status.
+ */
+export function checkSummaryLedgerConsistency(
+  summary: string,
+  ledger: LedgerItemRecord[]
+): string | null {
+  const trimmed = summary.trim();
+  if (!trimmed || ledger.length === 0) return null;
+
+  const byId = new Map(ledger.map((item) => [item.id, item]));
+  const sentences = trimmed
+    .split(/(?<=[.!?])(?:\s+|$)|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const entries: string[] = [];
+  const seenIds = new Set<string>();
+
+  for (const sentence of sentences) {
+    const closingMatch = sentence.match(SUMMARY_CLOSING_WORD_RE);
+    if (!closingMatch) continue;
+    const closingWord = closingMatch[1].toLowerCase();
+
+    for (const match of sentence.matchAll(SUMMARY_LEDGER_ID_RE)) {
+      const id = match[1];
+      if (seenIds.has(id)) continue;
+      const item = byId.get(id);
+      if (!item) continue;
+      const isStillOpen =
+        item.status === 'open' || (item.type === 'decision' && item.status === 'active');
+      if (!isStillOpen) continue;
+      seenIds.add(id);
+      entries.push(`Summary says ${id} ${closingWord} but ledger shows ${item.status}`);
+    }
+  }
+
+  return entries.length > 0 ? entries.join('; ') : null;
+}
+
+export function isObjectionOpenAtEndOfRound(
+  item: LedgerItemRecord,
+  roundNumber: number
+): boolean {
+  if (item.type !== 'objection') return false;
+  if (item.round > roundNumber) return false;
+
+  const relevantHistory = (item.history ?? []).filter((h) => h.round <= roundNumber);
+  if (relevantHistory.length > 0) {
+    return relevantHistory[relevantHistory.length - 1].status === 'open';
+  }
+
+  if (item.status === 'open') return true;
+  return item.updated_round > roundNumber;
+}
+
+export function getOpenAuthorObjectionIdsForRound(
+  ledger: LedgerItemRecord[],
+  agentId: string,
+  roundNumber: number
+): string[] {
+  return ledger
+    .filter(
+      (item) =>
+        item.author_agent === agentId && isObjectionOpenAtEndOfRound(item, roundNumber)
+    )
+    .map((item) => item.id);
 }

@@ -28,8 +28,15 @@ export class AgentCouncilDB extends Dexie {
   requirements!: Table<RequirementRecord, string>;
   project_files!: Table<ProjectFileRecord, string>;
   project_summaries!: Table<ProjectSummaryRecord, string>;
-  ledger_items!: Table<LedgerItemRecord, string>;
   rounds!: Table<RoundRecord, string>;
+
+  /**
+   * Public alias pointing to the v9 `ledger_items_v2` store (primary key `[project_id+id]`).
+   * Implemented as a prototype getter so Dexie's per-version table API rebuild never deletes it.
+   */
+  get ledger_items(): Table<LedgerItemRecord, [string, string]> {
+    return this.table<LedgerItemRecord, [string, string]>('ledger_items_v2');
+  }
   model_swaps!: Table<ModelSwapRecord, string>;
   final_outputs!: Table<FinalOutputRecord, string>;
   team_presets!: Table<TeamPresetRecord, string>;
@@ -207,6 +214,47 @@ export class AgentCouncilDB extends Dexie {
               rec.mode = 'software_build';
             }
           });
+      });
+
+    // Compound-key migration for ledger_items: IndexedDB/Dexie cannot alter a primary key
+    // in place, so create `ledger_items_v2` with primary key `[project_id+id]` and the same
+    // secondary indexes, copy all valid rows from the legacy `ledger_items` store inside
+    // upgrade() (Dexie keeps deleted stores readable until after upgrade() completes), then
+    // drop the old `ledger_items` store automatically by setting it to null.
+    this.version(9)
+      .stores({
+        projects: 'id, name, updated_at',
+        models: 'id, provider_type, status, display_name',
+        agents: 'id, project_id, kind, model_id, position',
+        tags: 'id, category, name',
+        settings: 'key',
+        vault_entries: 'id',
+        messages: 'id, project_id, channel, created_at, [project_id+channel], [project_id+channel+created_at]',
+        requirements: 'id, project_id, version, status, [project_id+version]',
+        project_files: 'id, project_id, scope, created_at',
+        project_summaries: 'project_id',
+        ledger_items: null,
+        ledger_items_v2: '[project_id+id], project_id, type, status, round, [project_id+type], [project_id+status], [project_id+round]',
+        rounds: 'id, project_id, number, [project_id+number]',
+        model_swaps: 'id, project_id, at, [project_id+agent_id], [project_id+at]',
+        final_outputs: 'id, project_id, [project_id+version]',
+        team_presets: 'id, name',
+      })
+      .upgrade(async (tx) => {
+        const oldTable = tx.table('ledger_items');
+        const newTable = tx.table('ledger_items_v2');
+        const rows = (await oldTable.toArray()) as LedgerItemRecord[];
+        const validRows = rows.filter(
+          (row) =>
+            row &&
+            typeof row.project_id === 'string' &&
+            row.project_id.trim().length > 0 &&
+            typeof row.id === 'string' &&
+            row.id.trim().length > 0
+        );
+        if (validRows.length > 0) {
+          await newTable.bulkPut(validRows);
+        }
       });
   }
 }

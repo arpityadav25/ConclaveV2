@@ -14,15 +14,22 @@ import {
   buildOrchestratorUpdateContext,
   computeMinimumHandoffTokens,
   MAX_AWAITING_RESPONSE_ITEMS,
+  MAX_OWN_RAISED_ITEMS,
   computeRepairRawCharLimit,
   getAwaitingResponseItems,
   getAwaitingResponseObjections,
+  getOwnOpenRaisedItems,
   resolveContextWindow,
 } from './context';
 import {
   AGENT_COLLAB_PROTOCOL,
   AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER,
+  AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER,
+  AGENT_CROSS_REVIEW_PROTOCOL,
+  AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER,
   AGENT_FACTUAL_OBJECTION_PROTOCOL,
+  AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL,
+  AGENT_REQUIREMENT_CHANGE_PROTOCOL,
 } from './prompts';
 
 const baseAgent: AgentRecord = {
@@ -219,7 +226,7 @@ test('buildAgentTurnContext trims in strict order: previous outputs, resolved le
     currentRoundOutputs: [],
     roundNumber: 2,
     maxRounds: 10,
-    contextWindow: 1_800,
+    contextWindow: 2_100,
   });
 
   assert.equal(res.ok, true);
@@ -648,11 +655,14 @@ test('awaiting-response section lists only unreferenced open objections by other
   assert.equal(r2Tight.ok, true);
   if (r2Tight.ok) {
     const usr = r2Tight.messages[1].content;
-    assert.ok(usr.includes('Items Awaiting Your Response'));
-    assert.ok(usr.includes('O-002: Unanswered cost objection raised by Critic.'));
-    assert.ok(usr.includes('either accept it and propose a concrete fix, or rebut it with evidence'));
-    assert.equal(usr.includes('O-003: Already referenced'), false);
-    assert.equal(usr.includes('O-004: Own objection'), false);
+    const awaitingBlock = usr.match(/Items Awaiting Your Response[\s\S]*?<\/untrusted_data[^>]*>/)?.[0] ?? '';
+    assert.ok(awaitingBlock.includes('Items Awaiting Your Response'));
+    assert.ok(awaitingBlock.includes('O-002: Unanswered cost objection raised by Critic.'));
+    assert.ok(awaitingBlock.includes('either accept it and propose a concrete fix, or rebut it with evidence'));
+    assert.equal(awaitingBlock.includes('O-003: Already referenced'), false);
+    assert.equal(awaitingBlock.includes('O-004: Own objection'), false);
+    assert.ok(usr.includes('Items You Raised'));
+    assert.ok(usr.includes('O-004: Own objection'));
   }
 });
 
@@ -703,6 +713,16 @@ test('factual-objection protocol constants are appended without changing AGENT_C
   assert.equal(cross.ok, true);
   if (cross.ok) {
     assert.ok(cross.messages[0].content.includes(AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER));
+    assert.ok(cross.messages[0].content.includes(AGENT_REQUIREMENT_CHANGE_PROTOCOL));
+    assert.ok(cross.messages[0].content.includes(AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER));
+  }
+  assert.equal(
+    AGENT_COLLAB_PROTOCOL.includes('REQUIREMENT CHANGE:'),
+    false,
+    'Existing AGENT_COLLAB_PROTOCOL text must remain unchanged'
+  );
+  if (initial.ok) {
+    assert.ok(initial.messages[0].content.includes(AGENT_REQUIREMENT_CHANGE_PROTOCOL));
   }
 });
 
@@ -987,6 +1007,245 @@ test('awaiting section includes other agents open proposals without a stance, sh
     minR2Unanswered > minR1,
     `Expected Round 2 minimum handoff tokens with unanswered proposals (${minR2Unanswered}) > Round 1 (${minR1})`
   );
+});
+
+test('no-restate/duplicate protocol constants are appended without changing existing protocol text', () => {
+  assert.equal(
+    AGENT_COLLAB_PROTOCOL.includes('Avoiding Restated Proposals'),
+    false,
+    'Existing AGENT_COLLAB_PROTOCOL text must remain unchanged'
+  );
+  assert.equal(
+    AGENT_CROSS_REVIEW_PROTOCOL.includes('call out a duplicate'),
+    false,
+    'Existing AGENT_CROSS_REVIEW_PROTOCOL text must remain unchanged'
+  );
+  assert.ok(AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL.includes('Do NOT restate an item already in the ledger'));
+  assert.ok(AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL.includes('add an entry in "agreements" referencing its ID'));
+  assert.ok(AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL.includes('use "proposals" only for ideas not yet in the ledger'));
+  assert.ok(AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL.includes('do NOT file a new concern in "objections"'));
+  assert.ok(AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL.includes('reference the duplicate objection ID in "position_changes"'));
+  assert.ok(AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER.includes('Do NOT restate an existing ledger item'));
+  assert.ok(AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER.includes('"position_changes"'));
+
+  const initial = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: [],
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 1,
+    maxRounds: 5,
+    contextWindow: 16_000,
+    phase: 'agent_turn',
+  });
+  assert.equal(initial.ok, true);
+  if (initial.ok) {
+    assert.ok(initial.messages[0].content.includes(AGENT_COLLAB_PROTOCOL));
+    assert.ok(initial.messages[0].content.includes(AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL));
+    assert.equal(
+      initial.messages[0].content.includes(AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER),
+      false
+    );
+  }
+
+  const cross = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: [],
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+    contextWindow: 16_000,
+    phase: 'cross_review',
+  });
+  assert.equal(cross.ok, true);
+  if (cross.ok) {
+    assert.ok(cross.messages[0].content.includes(AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL));
+    assert.ok(cross.messages[0].content.includes(AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER));
+  }
+});
+
+test('Items You Raised lists only agent own open objections and proposals, respects cap and order, omits when empty, and counts in handoff tokens', () => {
+  assert.equal(MAX_OWN_RAISED_ITEMS, 8);
+
+  const makeItem = (
+    id: string,
+    type: 'objection' | 'proposal' | 'open_issue' | 'decision',
+    authorAgent: string,
+    status: LedgerItemRecord['status'],
+    round: number,
+    createdAt: number,
+    severity: LedgerItemRecord['severity'] = type === 'objection' ? 'medium' : null
+  ): LedgerItemRecord => ({
+    id,
+    project_id: 'p1',
+    type,
+    text: `Item ${id} (${type}, ${status})`,
+    author_agent: authorAgent,
+    author_name: authorAgent === 'a1' ? 'Architect' : 'Critic',
+    round,
+    severity,
+    status,
+    created_at: createdAt,
+    updated_round: round,
+  });
+
+  // 1) Does not appear when agent has no own open objections/proposals
+  const emptyForAgentLedger: LedgerItemRecord[] = [
+    makeItem('O-001', 'objection', 'a2', 'open', 1, 100, 'high'), // other agent
+    makeItem('P-001', 'proposal', 'a2', 'open', 1, 101), // other agent
+    makeItem('O-002', 'objection', 'a1', 'resolved', 1, 102, 'high'), // own but resolved
+    makeItem('P-002', 'proposal', 'a1', 'accepted', 1, 103), // own but accepted
+    makeItem('I-001', 'open_issue', 'a1', 'open', 1, 104, 'medium'), // open_issue excluded
+    makeItem('D-001', 'decision', 'a1', 'active', 1, 105), // decision excluded
+  ];
+
+  assert.deepEqual(getOwnOpenRaisedItems('a1', emptyForAgentLedger), []);
+  const noOwnBuilt = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: emptyForAgentLedger,
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+    contextWindow: 16_000,
+  });
+  assert.equal(noOwnBuilt.ok, true);
+  if (noOwnBuilt.ok) {
+    assert.equal(noOwnBuilt.messages[1].content.includes('Items You Raised'), false);
+    assert.equal(
+      noOwnBuilt.messages[1].content.includes("never use another item's ID for your own item"),
+      false
+    );
+  }
+
+  // 2) Respects order (own open objections by severity then oldest, then own open proposals oldest first) and cap of 8
+  const mixedLedger: LedgerItemRecord[] = [
+    ...emptyForAgentLedger,
+    makeItem('P-015', 'proposal', 'a1', 'open', 3, 500),
+    makeItem('P-014', 'proposal', 'a1', 'open', 2, 400),
+    makeItem('P-013', 'proposal', 'a1', 'open', 1, 300),
+    makeItem('P-012', 'proposal', 'a1', 'open', 1, 200),
+    makeItem('P-011', 'proposal', 'a1', 'open', 1, 150),
+    makeItem('O-015', 'objection', 'a1', 'open', 2, 260, 'low'),
+    makeItem('O-014', 'objection', 'a1', 'open', 1, 240, 'medium'),
+    makeItem('O-013', 'objection', 'a1', 'open', 2, 220, 'high'),
+    makeItem('O-012', 'objection', 'a1', 'open', 1, 210, 'high'),
+    makeItem('O-011', 'objection', 'a1', 'open', 1, 205, 'critical'),
+  ];
+
+  const ordered = getOwnOpenRaisedItems('a1', mixedLedger);
+  assert.deepEqual(
+    ordered.map((i) => i.id),
+    ['O-011', 'O-012', 'O-013', 'O-014', 'O-015', 'P-011', 'P-012', 'P-013', 'P-014', 'P-015']
+  );
+
+  // Appears in Round 1 as well as Round 2+ and survives trimming
+  const r1Own = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: mixedLedger,
+    latestSummary: 'Long summary detail '.repeat(60),
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 1,
+    maxRounds: 5,
+    contextWindow: 16_000,
+  });
+  assert.equal(r1Own.ok, true);
+  if (r1Own.ok) {
+    const usr = r1Own.messages[1].content;
+    const match = usr.match(/Items You Raised[\s\S]*?<\/untrusted_data[^>]*>/);
+    assert.ok(match, 'Items You Raised block must appear in Round 1 when agent has own open items');
+    const block = match[0];
+    assert.ok(
+      block.includes("Refer to items only by the exact IDs shown; never use another item's ID for your own item.")
+    );
+    const listedIds = [...block.matchAll(/^- ([OP]-\d+):/gm)].map((m) => m[1]);
+    assert.deepEqual(listedIds, [
+      'O-011',
+      'O-012',
+      'O-013',
+      'O-014',
+      'O-015',
+      'P-011',
+      'P-012',
+      'P-013',
+    ]);
+    assert.ok(block.includes('and 2 more open items you raised (see ledger)'));
+    // Must not include other agents' items, closed items, or omitted items beyond 8
+    assert.equal(block.includes('O-001:'), false);
+    assert.equal(block.includes('P-001:'), false);
+    assert.equal(block.includes('O-002:'), false);
+    assert.equal(block.includes('P-002:'), false);
+    assert.equal(block.includes('P-014:'), false);
+    assert.equal(block.includes('P-015:'), false);
+  }
+
+  // 3) Counted in computeMinimumHandoffTokens and preserved under tight trim budget
+  const minWithoutOwn = computeMinimumHandoffTokens({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: [],
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 1,
+    maxRounds: 5,
+  });
+  const minWithOwn = computeMinimumHandoffTokens({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: mixedLedger,
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 1,
+    maxRounds: 5,
+  });
+  assert.ok(
+    minWithOwn > minWithoutOwn,
+    `Expected minimum handoff tokens with Items You Raised (${minWithOwn}) > empty (${minWithoutOwn})`
+  );
+
+  const tightOwn = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: mixedLedger,
+    latestSummary: 'Long summary detail '.repeat(80),
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 1,
+    maxRounds: 5,
+    contextWindow: Math.ceil((minWithOwn + 40) / 0.8),
+    handoff: { previousModelName: 'Old Model', step: 'agent_turn' },
+  });
+  assert.equal(tightOwn.ok, true);
+  if (tightOwn.ok) {
+    assert.equal(tightOwn.trim.trimmedSummary, true);
+    assert.ok(tightOwn.messages[1].content.includes('Items You Raised'));
+    assert.ok(tightOwn.messages[1].content.includes('- O-011:'));
+  }
 });
 
 

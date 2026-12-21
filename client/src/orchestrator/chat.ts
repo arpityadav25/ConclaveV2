@@ -30,6 +30,7 @@ import {
 import {
   buildOrchestratorContext,
   estimateTokens,
+  getRequirementsApprovalSteps,
   type ContextBuildStats,
 } from './context';
 import { getDraftPermission } from './draftPermission';
@@ -49,6 +50,62 @@ import {
 
 const DRAFT_LOCKED_MESSAGE = 'Draft not created because a review is running';
 const activeProposalClaims = new Set<string>();
+
+export const REQUIREMENTS_APPROVAL_GUARD_PREFIX =
+  'Note: nothing was changed. Requirements are approved only by you in the Requirements tab.';
+
+const REPLY_GUARD_NEGATION_RE =
+  /\b(?:cannot|can't|can not|won't|will not|do not|don't|did not|didn't|never|unable to|not able to|nothing (?:was|has been)|neither|not (?:recorded|saved|locked|approved|confirmed|updated)|haven't|hasn't|wasn't|weren't)\b/i;
+
+const REPLY_GUARD_FIRST_PERSON_RE =
+  /\b(?:i(?:'ve|'d|\s+have|\s+just|\s+already|\s+now)?|we(?:'ve|\s+have|\s+just|\s+already|\s+now)?)\s+(?:also\s+)?(?:(?:recorded|saved|approved|confirmed|updated)\b[^.!?;\n]*?\b(?:approval|confirmation|requirements?|draft|final\s+output|lock(?:-?in)?)\b|locked(?:\s+in)?\b)/i;
+
+const REPLY_GUARD_PASSIVE_NOW_RE =
+  /\b(?:your\s+|the\s+|these\s+)?(?:approval|confirmation|requirements?|draft|final\s+output)\s+(?:(?:has|have)\s+been|(?:is|are)\s+(?:now|already|officially|formally))\s+(?:recorded|saved|locked(?:\s+in)?|approved|confirmed|updated)\b/i;
+
+const REPLY_GUARD_PASSIVE_PLAIN_RE =
+  /\b(?:your\s+|the\s+)?(?:approval|confirmation|requirements?|draft|final\s+output)\s+(?:is|are)\s+(?:recorded|saved|locked(?:\s+in)?|approved|confirmed|updated)\b(?!\s+(?:only\s+)?(?:by\s+(?:you|the\s+user)|in\s+the\s+Requirements\s+tab|when\s+you|once\s+you))/i;
+
+const REPLY_GUARD_CONDITIONAL_START_RE = /^(?:if|when|once)\s+you\b/i;
+
+export function claimsRequirementsApprovalAction(text: string): boolean {
+  const cleaned = text.trim();
+  if (!cleaned) return false;
+  const sentences = cleaned
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const sentence of sentences) {
+    if (sentence.startsWith(REQUIREMENTS_APPROVAL_GUARD_PREFIX)) continue;
+    if (REPLY_GUARD_NEGATION_RE.test(sentence)) continue;
+    if (
+      REPLY_GUARD_FIRST_PERSON_RE.test(sentence) ||
+      REPLY_GUARD_PASSIVE_NOW_RE.test(sentence) ||
+      (!REPLY_GUARD_CONDITIONAL_START_RE.test(sentence) &&
+        REPLY_GUARD_PASSIVE_PLAIN_RE.test(sentence))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function applyRequirementsApprovalReplyGuard(
+  replyText: string,
+  state: { approvedReq?: RequirementRecord; draftReq?: RequirementRecord }
+): string {
+  if (!claimsRequirementsApprovalAction(replyText)) {
+    return replyText;
+  }
+  if (replyText.includes(REQUIREMENTS_APPROVAL_GUARD_PREFIX)) {
+    return replyText;
+  }
+  const steps = getRequirementsApprovalSteps(state);
+  const guardLine = `${REQUIREMENTS_APPROVAL_GUARD_PREFIX} ${steps}`;
+  const trimmed = replyText.trimEnd();
+  return trimmed ? `${trimmed}\n\n${guardLine}` : guardLine;
+}
 
 async function isProjectRunLocked(projectId: string): Promise<boolean> {
   const rec = await db.settings.get(collabRunSettingKey(projectId));
@@ -287,6 +344,12 @@ async function executeOrchestratorTurn(
 
   const sanitizedText = sanitizeModelOutput(callRes.result.text);
   const { cleanText, hasMarker } = detectAndStripReadyToDraftMarker(sanitizedText);
+  const guardedText = claimsRequirementsApprovalAction(cleanText)
+    ? applyRequirementsApprovalReplyGuard(cleanText, {
+        approvedReq: await getLatestApprovedRequirements(projectId),
+        draftReq: await getLatestDraftRequirements(projectId),
+      })
+    : cleanText;
   const currentPermission = await getDraftPermission(projectId);
   const shouldPropose = hasMarker && currentPermission !== 'off';
 
@@ -295,7 +358,7 @@ async function executeOrchestratorTurn(
     project_id: projectId,
     channel: 'orchestrator',
     author: 'orchestrator',
-    content: cleanText,
+    content: guardedText,
     round: null,
     model_used: callRes.result.modelDisplayName,
     tokens_in: callRes.result.usage.inputTokens,
