@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { LedgerItemRecord, RoundRecord } from '../db/types';
 import { DEADLOCK_REPEAT_THRESHOLD, evaluateExit } from './exit';
+import { DEPTH_PRESETS } from './depth';
 
 function makeObjection(overrides: Partial<LedgerItemRecord> = {}): LedgerItemRecord {
   return {
@@ -591,3 +592,79 @@ test('repeated unchanged objection triggers deadlock when another agent responde
   assert.equal(res.reason, 'deadlock');
   assert.deepEqual(res.deadlockedObjectionIds, ['O-002']);
 });
+
+test('current-round open proposal does not block early_exit in Quick depth, but does block in Standard and Deep', () => {
+  const makeProposal = (id: string, round: number): LedgerItemRecord => ({
+    id,
+    project_id: 'proj-1',
+    type: 'proposal',
+    text: `Proposal ${id}`,
+    author_agent: 'agent-1',
+    author_name: 'Architect',
+    target_id: null,
+    round,
+    severity: null,
+    status: 'open',
+    created_at: round * 1000,
+    updated_round: round,
+  });
+
+  // Quick depth (blockOnOpenItems: false) -> new proposal in current round does NOT block early_exit
+  const quickPreset = DEPTH_PRESETS.quick;
+  const quickRound = makeRound({ number: quickPreset.minRounds, new_objection_severities: [] });
+  const quickRes = evaluateExit(
+    [makeProposal('P-001', quickRound.number)],
+    [quickRound],
+    quickRound.number,
+    quickPreset.maxRounds,
+    {
+      minRounds: quickPreset.minRounds,
+      blockOnOpenItems: quickPreset.blockOnOpenItems,
+      requireCrossReviewSignOff: false,
+    }
+  );
+  assert.equal(quickRes.end, true);
+  assert.equal(quickRes.reason, 'early_exit');
+
+  // Standard and Deep depths (blockOnOpenItems: true) -> new proposal in current round DOES block early_exit
+  for (const preset of [DEPTH_PRESETS.standard, DEPTH_PRESETS.deep]) {
+    const round = makeRound({
+      number: preset.minRounds,
+      new_objection_severities: [],
+      cross_review_outputs: [
+        makeCrossOutput('agent-1', 'Architect', 'valid', { verdict: 'approve', note: 'OK' }),
+        makeCrossOutput('agent-2', 'Critic', 'valid', { verdict: 'approve', note: 'OK' }),
+      ],
+    });
+    const blocked = evaluateExit(
+      [makeProposal('P-002', round.number)],
+      [round],
+      round.number,
+      preset.maxRounds,
+      {
+        minRounds: preset.minRounds,
+        blockOnOpenItems: preset.blockOnOpenItems,
+        requireCrossReviewSignOff: true,
+      }
+    );
+    assert.equal(blocked.end, false, `${preset.label} must block early_exit on new open proposal`);
+    assert.equal(blocked.reason, null);
+    assert.match(blocked.blockedReason ?? '', /1 new proposal awaiting response/);
+
+    // Old open proposal from earlier round does NOT block early_exit
+    const allowed = evaluateExit(
+      [makeProposal('P-001', round.number - 1)],
+      [round],
+      round.number,
+      preset.maxRounds,
+      {
+        minRounds: preset.minRounds,
+        blockOnOpenItems: preset.blockOnOpenItems,
+        requireCrossReviewSignOff: true,
+      }
+    );
+    assert.equal(allowed.end, true, `${preset.label} must allow early_exit when only old open proposals exist`);
+    assert.equal(allowed.reason, 'early_exit');
+  }
+});
+

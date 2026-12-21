@@ -154,16 +154,16 @@ export function evaluateExit(
           blockParts.push(openCounts.summary);
           openItemCount = openCounts.total;
         }
-      }
 
-      const newOpenProposals = ledger.filter(
-        (item) => item.type === 'proposal' && item.status === 'open' && item.round === roundNumber
-      );
-      if (newOpenProposals.length > 0) {
-        blockParts.push(
-          `${newOpenProposals.length} new proposal${newOpenProposals.length === 1 ? '' : 's'} awaiting response`
+        const newOpenProposals = ledger.filter(
+          (item) => item.type === 'proposal' && item.status === 'open' && item.round === roundNumber
         );
-        openItemCount += newOpenProposals.length;
+        if (newOpenProposals.length > 0) {
+          blockParts.push(
+            `${newOpenProposals.length} new proposal${newOpenProposals.length === 1 ? '' : 's'} awaiting response`
+          );
+          openItemCount += newOpenProposals.length;
+        }
       }
 
       if (requireCrossReviewSignOff) {
