@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   AgentRecord,
   ModelRecord,
@@ -70,7 +72,14 @@ const {
   resumeCollaborationRun,
   startCollaborationRun,
 } = await import('./runner');
-const { getProjectRunSnapshot, resetAllRunSnapshotsForTests } = await import('./runStore');
+const {
+  getProjectRunSnapshot,
+  groupDiscussionMessages,
+  resetAllRunSnapshotsForTests,
+} = await import('./runStore');
+const { formatDiscussionPlainText } = await import('../utils/textExportFormatters');
+const { AgentDiscussionTab } = await import('../pages/collaboration/AgentDiscussionTab');
+const { loadKeyStore, setModelKey } = await import('../vault');
 
 function makeModel(id: string): ModelRecord {
   return {
@@ -400,7 +409,7 @@ test('pause/resume and crash recovery mid cross_review never repeat completed cr
   );
 });
 
-test('AgentDiscussionTab renders Cross-review label, lookup key, and sign-off', () => {
+test('AgentDiscussionTab renders First pass and Cross-review labels, lookup key, and sign-off', () => {
   const src = fs.readFileSync(
     path.resolve('client/src/pages/collaboration/AgentDiscussionTab.tsx'),
     'utf8'
@@ -408,6 +417,573 @@ test('AgentDiscussionTab renders Cross-review label, lookup key, and sign-off', 
   assert.match(src, /isCrossReviewMsg = msg\.turn_phase === 'cross_review'/);
   assert.match(src, /:cross_review/);
   assert.match(src, /Cross-review/);
+  assert.match(src, /first pass/);
   assert.match(src, /structured\.output\.sign_off/);
   assert.match(src, /Sign-off/);
 });
+
+function buildRoundOutputLookup(rounds: RoundRecord[]) {
+  const map = new Map<string, RoundRecord['agent_outputs'][number]>();
+  for (const r of rounds) {
+    for (const out of r.agent_outputs) {
+      map.set(`${r.number}:${out.agent_id}`, out);
+    }
+    for (const out of r.cross_review_outputs ?? []) {
+      map.set(`${r.number}:${out.agent_id}:cross_review`, out);
+    }
+  }
+  return map;
+}
+
+async function seedLiveProject(projectId: string, modelId = `local-${projectId}`) {
+  resetAllRunSnapshotsForTests();
+  const now = Date.now();
+  const project: ProjectRecord = {
+    id: projectId,
+    name: `Live CrossReview ${projectId}`,
+    created_at: now,
+    updated_at: now,
+  };
+  const req: RequirementRecord = {
+    id: `req-${projectId}-v1`,
+    project_id: projectId,
+    version: 1,
+    status: 'approved',
+    content: {
+      project_overview: {
+        project_name: project.name,
+        objective: 'Confirm cross-review makes separate calls and exports distinctly.',
+        problem: 'Export showed first-pass content under cross-review messages.',
+        intended_outcome: 'Each phase is called, stored, displayed, and exported independently.',
+      },
+      functional_requirements: ['Run separate first-pass and cross-review turns.'],
+      non_functional_requirements: [],
+      constraints: ['Theory only.'],
+      assumptions: [],
+      open_questions: [],
+      important_decisions: [],
+    },
+    created_at: now,
+    updated_at: now,
+    approved_at: now,
+  };
+
+  await db.models.put({
+    ...makeModel(modelId),
+    base_url: 'http://127.0.0.1:11434/v1',
+    has_key: true,
+  });
+  await loadKeyStore();
+  await setModelKey(modelId, 'test-local-key');
+  await db.projects.put(project);
+  await db.requirements.put(req);
+  await db.agents.bulkPut([
+    {
+      ...makeAgent(`orch-${projectId}`, projectId, 'orchestrator', 0, modelId, null),
+      name: 'Orchestrator',
+    },
+    {
+      ...makeAgent(`a1-${projectId}`, projectId, 'agent', 1, modelId, 'system-architect'),
+      name: 'Analyst',
+    },
+    {
+      ...makeAgent(`a2-${projectId}`, projectId, 'agent', 2, modelId, 'system-architect'),
+      name: 'Researcher',
+    },
+  ]);
+  await db.settings.put({
+    key: SETTING_KEYS.COLLAB_TEST_MODE,
+    value: 'false',
+    updated_at: now,
+  });
+}
+
+function makeOpenAiJsonResponse(content: string, promptTokens: number, completionTokens: number) {
+  return new Response(
+    JSON.stringify({
+      id: 'chatcmpl-test',
+      object: 'chat.completion',
+      choices: [
+        {
+          index: 0,
+          message: { role: 'assistant', content },
+          finish_reason: 'stop',
+        },
+      ],
+      usage: {
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        total_tokens: promptTokens + completionTokens,
+      },
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } }
+  );
+}
+
+test('live runner makes separate first-pass and cross-review calls, includes peer outputs, stores/exports distinctly with phase labels and tokens', async () => {
+  const projectId = 'proj-cr-live-distinct';
+  await seedLiveProject(projectId);
+
+  const origFetch = globalThis.fetch;
+  const recordedCalls: Array<{ system: string; user: string; phase: string; agent: string }> = [];
+
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages?: Array<{ role: string; content: string }>;
+    };
+    const system = body.messages?.[0]?.content ?? '';
+    const user = body.messages?.[1]?.content ?? '';
+
+    if (system.includes('# Orchestrator Ledger-Update Protocol')) {
+      recordedCalls.push({ system, user, phase: 'orchestrator', agent: 'Orchestrator' });
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          ledger_operations: [],
+          rolling_summary: 'Round 1 complete with separate initial and cross-review outputs.',
+        }),
+        400,
+        90
+      );
+    }
+
+    const isCross = user.includes('Cross-Review Phase');
+    const isAnalyst = user.includes('(Analyst)');
+    const agent = isAnalyst ? 'Analyst' : 'Researcher';
+    recordedCalls.push({ system, user, phase: isCross ? 'cross_review' : 'initial', agent });
+
+    if (!isCross) {
+      const payload = isAnalyst
+        ? {
+            agreements: [],
+            objections: [],
+            proposals: [
+              {
+                text: 'FIRST_PASS_ANALYST_PROPOSAL',
+                rationale: 'Analyst initial rationale',
+                revises: null,
+              },
+            ],
+            position_changes: [],
+          }
+        : {
+            agreements: [],
+            objections: [],
+            proposals: [
+              {
+                text: 'FIRST_PASS_RESEARCHER_PROPOSAL',
+                rationale: 'Researcher initial rationale',
+                revises: null,
+              },
+            ],
+            position_changes: [],
+          };
+      return makeOpenAiJsonResponse(JSON.stringify(payload), isAnalyst ? 111 : 122, isAnalyst ? 41 : 42);
+    }
+
+    const payload = isAnalyst
+      ? {
+          agreements: [{ ref: 'P-001', note: 'CROSS_REVIEW_ANALYST_RESPONDS_TO_RESEARCHER' }],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          sign_off: { verdict: 'approve', note: 'Analyst approves after reading Researcher.' },
+        }
+      : {
+          agreements: [{ ref: 'P-001', note: 'CROSS_REVIEW_RESEARCHER_RESPONDS_TO_ANALYST' }],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          sign_off: { verdict: 'object', note: 'Researcher wants one follow-up on Analyst point.' },
+        };
+    return makeOpenAiJsonResponse(JSON.stringify(payload), isAnalyst ? 211 : 222, isAnalyst ? 51 : 52);
+  }) as typeof fetch;
+
+  try {
+    const result = await startCollaborationRun(projectId, {
+      depth: 'standard',
+      minRounds: 1,
+      maxRounds: 1,
+      tokenBudget: 200_000,
+    });
+    assert.equal(
+      result.status,
+      ENGINE_RUN_STATUS.ENDED,
+      `Expected ended, got ${result.status}: ${result.paused_error?.message ?? ''}`
+    );
+    assert.equal(result.end_reason, 'cap_reached');
+
+    // 2 initial + 2 cross-review + 1 orchestrator = 5 separate model calls
+    assert.equal(recordedCalls.length, 5);
+    assert.deepEqual(
+      recordedCalls.map((c) => `${c.phase}:${c.agent}`),
+      [
+        'initial:Analyst',
+        'initial:Researcher',
+        'cross_review:Analyst',
+        'cross_review:Researcher',
+        'orchestrator:Orchestrator',
+      ]
+    );
+
+    // Cross-review prompts contain ALL agents' first-pass outputs from the same round
+    const crAnalyst = recordedCalls.find((c) => c.phase === 'cross_review' && c.agent === 'Analyst')!;
+    assert.ok(crAnalyst.user.includes('4. All Agent Outputs This Round'));
+    assert.ok(crAnalyst.user.includes('FIRST_PASS_ANALYST_PROPOSAL'));
+    assert.ok(crAnalyst.user.includes('FIRST_PASS_RESEARCHER_PROPOSAL'));
+
+    const crResearcher = recordedCalls.find(
+      (c) => c.phase === 'cross_review' && c.agent === 'Researcher'
+    )!;
+    assert.ok(crResearcher.user.includes('FIRST_PASS_ANALYST_PROPOSAL'));
+    assert.ok(crResearcher.user.includes('FIRST_PASS_RESEARCHER_PROPOSAL'));
+
+    // Two different stored outputs per agent
+    const rounds = await listRounds(projectId);
+    assert.equal(rounds.length, 1);
+    const round = rounds[0];
+    assert.equal(round.agent_outputs.length, 2);
+    assert.equal(round.cross_review_outputs?.length, 2);
+    assert.notEqual(round.agent_outputs[0].raw_response, round.cross_review_outputs![0].raw_response);
+    assert.equal(round.agent_outputs[0].tokens_in, 111);
+    assert.equal(round.cross_review_outputs![0].tokens_in, 211);
+    assert.equal(round.cross_review_outputs![0].output?.sign_off?.verdict, 'approve');
+    assert.equal(round.cross_review_outputs![1].output?.sign_off?.verdict, 'object');
+
+    // Two different Discussion messages with correct phase labels and tokens
+    const msgs = await listDiscussionMessages(projectId);
+    const initMsgs = msgs.filter((m) => m.author === 'agent' && m.turn_phase === 'initial');
+    const crMsgs = msgs.filter((m) => m.author === 'agent' && m.turn_phase === 'cross_review');
+    assert.equal(initMsgs.length, 2);
+    assert.equal(crMsgs.length, 2);
+    assert.ok(initMsgs[0].content.includes('FIRST_PASS_ANALYST_PROPOSAL'));
+    assert.ok(crMsgs[0].content.includes('CROSS_REVIEW_ANALYST_RESPONDS_TO_RESEARCHER'));
+    assert.ok(!crMsgs[0].content.includes('FIRST_PASS_ANALYST_PROPOSAL'));
+    assert.equal(initMsgs[0].tokens_in, 111);
+    assert.equal(crMsgs[0].tokens_in, 211);
+
+    // Exported Discussion .txt contains distinct cross-review content, phase labels, tokens, and sign-off
+    const lookup = buildRoundOutputLookup(rounds);
+    const groups = groupDiscussionMessages(msgs);
+    const txt = formatDiscussionPlainText('Live CrossReview', groups, lookup, '2026-12-21');
+    assert.ok(txt.includes('Tokens by phase: first pass: 233 in / 83 out | cross-review: 433 in / 103 out | orchestrator: 400 in / 90 out'));
+    assert.ok(txt.includes('Round 1, first pass'));
+    assert.ok(txt.includes('Round 1, cross-review'));
+    assert.ok(txt.includes('tokens 111 in / 41 out'));
+    assert.ok(txt.includes('tokens 211 in / 51 out'));
+    assert.ok(txt.includes('tokens 222 in / 52 out'));
+    assert.ok(txt.includes('Sign-off: Approve - Analyst approves after reading Researcher.'));
+    assert.ok(txt.includes('Sign-off: Object - Researcher wants one follow-up on Analyst point.'));
+    assert.equal(txt.split('FIRST_PASS_ANALYST_PROPOSAL').length - 1, 1);
+    assert.equal(txt.split('FIRST_PASS_RESEARCHER_PROPOSAL').length - 1, 1);
+    assert.equal(txt.split('CROSS_REVIEW_ANALYST_RESPONDS_TO_RESEARCHER').length - 1, 1);
+    assert.equal(txt.split('CROSS_REVIEW_RESEARCHER_RESPONDS_TO_ANALYST').length - 1, 1);
+
+    // Discussion tab SSR renders both phase labels and sign-off
+    const html = renderToStaticMarkup(
+      React.createElement(AgentDiscussionTab, {
+        projectName: 'Live CrossReview',
+        allMessages: msgs,
+        loading: false,
+        discRoundFilter: '1',
+        onRoundFilterChange: () => undefined,
+        discAgentFilter: 'all',
+        onAgentFilterChange: () => undefined,
+        roundNumbers: [1],
+        discussionAuthors: ['Analyst', 'Researcher'],
+        groupedMessages: groups,
+        roundOutputLookup: lookup,
+        expandedRawIds: new Set<string>(),
+        onToggleRaw: () => undefined,
+      })
+    );
+    assert.ok(html.includes('Round 1, first pass'));
+    assert.ok(html.includes('Round 1, Cross-review'));
+    assert.ok(html.includes('CROSS_REVIEW_ANALYST_RESPONDS_TO_RESEARCHER'));
+    assert.ok(html.includes('Sign-off'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('cross-review output identical to first-pass triggers repair retry with peer context and rejects still-identical copy as invalid', async () => {
+  const projectId = 'proj-cr-duplicate-copy';
+  await seedLiveProject(projectId);
+
+  const origFetch = globalThis.fetch;
+  const analystFirstPass = JSON.stringify({
+    agreements: [],
+    objections: [],
+    proposals: [{ text: 'ANALYST_FP_UNIQUE', rationale: 'Initial', revises: null }],
+    position_changes: [],
+  });
+  const researcherFirstPass = JSON.stringify({
+    agreements: [],
+    objections: [],
+    proposals: [{ text: 'RESEARCHER_FP_UNIQUE', rationale: 'Initial', revises: null }],
+    position_changes: [],
+  });
+  const researcherRepaired = JSON.stringify({
+    agreements: [{ ref: 'P-001', note: 'REPAIRED_PEER_RESPONSE' }],
+    objections: [],
+    proposals: [],
+    position_changes: [],
+    sign_off: { verdict: 'approve', note: 'Repaired after peer review.' },
+  });
+
+  const repairPrompts: string[] = [];
+  let analystCrossAttempts = 0;
+  let researcherCrossAttempts = 0;
+
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages?: Array<{ role: string; content: string }>;
+    };
+    const system = body.messages?.[0]?.content ?? '';
+    const user = body.messages?.[1]?.content ?? '';
+
+    if (system.includes('# Orchestrator Ledger-Update Protocol')) {
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          ledger_operations: [],
+          rolling_summary: 'Round 1 complete with one invalid duplicate cross-review and one repaired.',
+        }),
+        300,
+        60
+      );
+    }
+
+    const isAnalyst = user.includes('(Analyst)');
+    const isRepair = user.includes('JSON Schema Validation Errors');
+    const isCross = user.includes('Cross-Review Phase') || isRepair;
+
+    if (!isCross) {
+      return makeOpenAiJsonResponse(isAnalyst ? analystFirstPass : researcherFirstPass, 100, 30);
+    }
+
+    if (isRepair) {
+      repairPrompts.push(user);
+    }
+
+    if (isAnalyst) {
+      analystCrossAttempts += 1;
+      // Always echo first-pass verbatim (initial + repair) -> must end up invalid
+      return makeOpenAiJsonResponse(analystFirstPass, 150, 30);
+    }
+
+    researcherCrossAttempts += 1;
+    if (researcherCrossAttempts === 1) {
+      // Echo first-pass verbatim on initial cross-review
+      return makeOpenAiJsonResponse(researcherFirstPass, 160, 30);
+    }
+    // Repair retry succeeds with genuine cross-review
+    return makeOpenAiJsonResponse(researcherRepaired, 170, 40);
+  }) as typeof fetch;
+
+  try {
+    const result = await startCollaborationRun(projectId, {
+      depth: 'standard',
+      minRounds: 1,
+      maxRounds: 1,
+      tokenBudget: 200_000,
+    });
+    assert.equal(
+      result.status,
+      ENGINE_RUN_STATUS.ENDED,
+      `Expected ended, got ${result.status}: ${result.paused_error?.message ?? ''}`
+    );
+    assert.equal(analystCrossAttempts, 2); // 1 initial + 1 repair retry
+    assert.equal(researcherCrossAttempts, 2); // 1 initial + 1 repair retry
+
+    // Both repair prompts instruct responding to other agents and include peer outputs
+    assert.equal(repairPrompts.length, 2);
+    for (const p of repairPrompts) {
+      assert.match(p, /OTHER agents/i);
+      assert.ok(p.includes('ANALYST_FP_UNIQUE'));
+      assert.ok(p.includes('RESEARCHER_FP_UNIQUE'));
+    }
+
+    const rounds = await listRounds(projectId);
+    const crOutputs = rounds[0].cross_review_outputs ?? [];
+    assert.equal(crOutputs.length, 2);
+
+    // Analyst copy stayed identical after repair -> invalid, output null, no sign-off
+    assert.equal(crOutputs[0].status, 'invalid');
+    assert.equal(crOutputs[0].output, null);
+    assert.match(crOutputs[0].validation_error ?? '', /identical to your first-pass/i);
+    assert.equal(crOutputs[0].tokens_in, 300); // 150 + 150 accumulated
+
+    // Researcher repaired -> valid with sign_off and accumulated tokens
+    assert.equal(crOutputs[1].status, 'valid');
+    assert.equal(crOutputs[1].output?.sign_off?.verdict, 'approve');
+    assert.equal(crOutputs[1].tokens_in, 330); // 160 + 170 accumulated
+
+    const msgs = await listDiscussionMessages(projectId);
+    const crMsgs = msgs.filter((m) => m.turn_phase === 'cross_review');
+    assert.equal(crMsgs[0].invalid_turn, true);
+    assert.equal(crMsgs[1].invalid_turn, false);
+    assert.ok(crMsgs[1].content.includes('REPAIRED_PEER_RESPONSE'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('live runner runs coverage check before auto-accept so a missed objection keeps P-001 open', async () => {
+  const projectId = 'proj-coverage-before-accept';
+  await seedLiveProject(projectId);
+
+  // Add a third agent (Skeptic) who also agrees to P-001
+  const skepticId = `a3-${projectId}`;
+  await db.agents.put({
+    ...makeAgent(skepticId, projectId, 'agent', 3, `local-${projectId}`, 'system-architect'),
+    name: 'Skeptic',
+  });
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages?: Array<{ role: string; content: string }>;
+    };
+    const system = body.messages?.[0]?.content ?? '';
+    const user = body.messages?.[1]?.content ?? '';
+
+    if (system.includes('# Orchestrator Ledger-Update Protocol')) {
+      const isRound1 = user.includes('End of Round 1 of');
+      if (isRound1) {
+        return makeOpenAiJsonResponse(
+          JSON.stringify({
+            ledger_operations: [
+              {
+                op: 'create',
+                type: 'proposal',
+                text: 'Ship daily batch summaries instead of real-time updates.',
+                severity: null,
+                author: `a2-${projectId}`,
+                target: null,
+                evidence: null,
+                fix: null,
+                matches: null,
+              },
+            ],
+            rolling_summary: 'Round 1 created proposal P-001.',
+          }),
+          200,
+          40
+        );
+      }
+      // Round 2: Orchestrator intentionally OMITS Analyst's objection against P-001
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          ledger_operations: [],
+          rolling_summary: 'Round 2 complete; omitted objection from Analyst.',
+        }),
+        200,
+        40
+      );
+    }
+
+    const isRound1 = user.includes('Round 1 of');
+    const isCross = user.includes('Cross-Review Phase');
+    const isAnalyst = user.includes('(Analyst)');
+    const isResearcher = user.includes('(Researcher)');
+
+    if (isRound1) {
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          agreements: [],
+          objections: [],
+          proposals: isResearcher && !isCross
+            ? [
+                {
+                  text: 'Ship daily batch summaries instead of real-time updates.',
+                  rationale: 'Lower operating complexity.',
+                  revises: null,
+                },
+              ]
+            : [],
+          position_changes: [],
+          ...(isCross
+            ? { sign_off: { verdict: 'approve', note: 'Ready for round 2.' } }
+            : {}),
+        }),
+        100,
+        35
+      );
+    }
+
+    if (isAnalyst) {
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          agreements: [],
+          objections: [
+            {
+              target: 'P-001',
+              text: 'Daily batching hides urgent safety alerts for 24 hours.',
+              severity: 'high',
+              evidence: 'Operators miss critical incidents until next day.',
+              fix: 'Route critical alerts immediately and batch low-priority ones.',
+              repeats: null,
+            },
+          ],
+          proposals: [],
+          position_changes: [],
+          ...(isCross
+            ? { sign_off: { verdict: 'object', note: 'Urgent alerts cannot be batched.' } }
+            : {}),
+        }),
+        120,
+        50
+      );
+    }
+
+    return makeOpenAiJsonResponse(
+      JSON.stringify({
+        agreements: [
+          {
+            ref: 'P-001',
+            note: isResearcher
+              ? (isCross ? 'Still support batching on review.' : 'Support batching.')
+              : (isCross ? 'Agree on review.' : 'Agree with P-001.'),
+          },
+        ],
+        objections: [],
+        proposals: [],
+        position_changes: [],
+        ...(isCross
+          ? { sign_off: { verdict: 'approve', note: 'Agree with P-001.' } }
+          : {}),
+      }),
+      120,
+      40
+    );
+  }) as typeof globalThis.fetch;
+
+  try {
+    const result = await startCollaborationRun(projectId, {
+      minRounds: 2,
+      maxRounds: 2,
+      tokenBudget: 200_000,
+    });
+    assert.equal(result.status, ENGINE_RUN_STATUS.ENDED);
+
+    const ledgerItems = await db.ledger_items.where('project_id').equals(projectId).toArray();
+    const p1 = ledgerItems.find((i) => i.id === 'P-001');
+    assert.equal(p1?.status, 'open', 'P-001 must stay open when Analyst objected even though others agreed');
+
+    const addedObj = ledgerItems.find(
+      (i) =>
+        i.type === 'objection' &&
+        i.target_id === 'P-001' &&
+        i.author_agent === `a1-${projectId}`
+    );
+    assert.ok(addedObj, 'Missed objection must be added deterministically to the ledger');
+    assert.equal(addedObj.status, 'open');
+    assert.equal(addedObj.severity, 'high');
+
+    const rounds = await listRounds(projectId);
+    const round2 = rounds.find((r) => r.number === 2);
+    assert.ok(round2?.coverage_note?.includes(addedObj.id));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+

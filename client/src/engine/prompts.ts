@@ -38,6 +38,11 @@ export const AGENT_COLLAB_PROTOCOL = [
   AGENT_OUTPUT_SCHEMA_HINT,
 ].join('\n');
 
+export const AGENT_FACTUAL_OBJECTION_PROTOCOL = [
+  '# Factual & Numeric Objections (Fixed Contract)',
+  '- When an objection questions a factual or numeric claim (cost, time, size, quantity), you must put forward a concrete estimate with its assumptions and its uncertainty in the same turn, as a proposal containing the numbers, instead of only proposing to check it later. Agents have no web access, so label all figures as estimates.',
+].join('\n');
+
 export const AGENT_CROSS_REVIEW_PROTOCOL = [
   '# Cross-Review Protocol (Fixed Contract — appended for cross-review turns only)',
   '- You are now seeing EVERY agent\'s turn for this round in full.',
@@ -47,6 +52,9 @@ export const AGENT_CROSS_REVIEW_PROTOCOL = [
   '- Raise an objection in "objections" ONLY if it is genuinely new (with concrete "evidence" and "fix").',
   '- Include the optional top-level "sign_off" key on the JSON object above: { "verdict": "approve" | "object", "note": "brief reason" }. Use "approve" only if no substantive concerns remain for your role; otherwise use "object" with a concise note.',
 ].join('\n');
+
+export const AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER =
+  '- When responding to a factual or numeric objection (cost, time, size, quantity), include a concrete estimate labeled as an estimate with its assumptions and uncertainty as a proposal instead of deferring to check it later (no web access).';
 
 export const LEDGER_UPDATE_SCHEMA_HINT = `{
   "ledger_operations": [

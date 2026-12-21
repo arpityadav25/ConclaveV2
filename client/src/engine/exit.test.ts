@@ -63,7 +63,47 @@ function makeRound(overrides: Partial<RoundRecord> = {}): RoundRecord {
   };
 }
 
-test('deadlock triggers when raise_count >= threshold and position did not change', () => {
+function makeResponseTurn(
+  agentId: string,
+  agentName: string,
+  opts: { targetObjectionId?: string; positionChangeRef?: string }
+) {
+  return {
+    agent_id: agentId,
+    agent_name: agentName,
+    primary_tag: 'Architecture',
+    model_used: 'Model 2',
+    position: 1,
+    status: 'valid' as const,
+    output: {
+      agreements: [],
+      objections: opts.targetObjectionId
+        ? [
+            {
+              target: opts.targetObjectionId,
+              text: 'Disagree with this objection.',
+              severity: 'medium' as const,
+              evidence: 'Bounded inputs make this safe.',
+              fix: 'Keep current design.',
+              repeats: null,
+            },
+          ]
+        : [],
+      proposals: [],
+      position_changes: opts.positionChangeRef
+        ? [{ ref: opts.positionChangeRef, change: 'maintained' as const, note: 'Holding firm.' }]
+        : [],
+    },
+    raw_response: '{}',
+    validation_error: null,
+    tokens_in: 10,
+    tokens_out: 10,
+    latency_ms: 50,
+    created_at: 1001,
+  };
+}
+
+test('deadlock triggers when raise_count >= threshold, position did not change, and another agent responded', () => {
   const ledger = [
     makeObjection({
       id: 'O-001',
@@ -71,7 +111,14 @@ test('deadlock triggers when raise_count >= threshold and position did not chang
       position_changed_since_last_raise: false,
     }),
   ];
-  const res = evaluateExit(ledger, [makeRound({ number: 2 })], 2, 10);
+  const round = makeRound({
+    number: 2,
+    agent_outputs: [
+      ...makeRound({ number: 2 }).agent_outputs,
+      makeResponseTurn('agent-2', 'Architect', { positionChangeRef: 'O-001' }),
+    ],
+  });
+  const res = evaluateExit(ledger, [round], 2, 10);
   assert.equal(res.end, true);
   assert.equal(res.reason, 'deadlock');
   assert.deepEqual(res.deadlockedObjectionIds, ['O-001']);
@@ -183,7 +230,7 @@ test('deadlock does NOT trigger when another agent echoes an objection once each
   assert.equal(res.reason, null);
 });
 
-test('deadlock triggers when the same agent raises unchanged even after another agent echoed', () => {
+test('deadlock triggers when the same agent raises unchanged after another agent responded', () => {
   const ledger = [
     makeObjection({
       id: 'O-001',
@@ -194,7 +241,14 @@ test('deadlock triggers when the same agent raises unchanged even after another 
       position_changed_since_last_raise: true,
     }),
   ];
-  const res = evaluateExit(ledger, [makeRound({ number: 3 })], 3, 10);
+  const round = makeRound({
+    number: 3,
+    agent_outputs: [
+      ...makeRound({ number: 3 }).agent_outputs,
+      makeResponseTurn('agent-2', 'Architect', { targetObjectionId: 'O-001' }),
+    ],
+  });
+  const res = evaluateExit(ledger, [round], 3, 10);
   assert.equal(res.end, true);
   assert.equal(res.reason, 'deadlock');
   assert.deepEqual(res.deadlockedObjectionIds, ['O-001']);
@@ -331,9 +385,17 @@ test('deadlock still exits even when minRounds and blockOnOpenItems are set', ()
       position_changed_since_last_raise: false,
     }),
   ];
+  const round = makeRound({
+    number: 2,
+    new_objection_severities: [],
+    agent_outputs: [
+      ...makeRound({ number: 2 }).agent_outputs,
+      makeResponseTurn('agent-2', 'Architect', { positionChangeRef: 'O-001' }),
+    ],
+  });
   const res = evaluateExit(
     ledger,
-    [makeRound({ number: 2, new_objection_severities: [] })],
+    [round],
     2,
     8,
     { minRounds: 4, blockOnOpenItems: true }
@@ -483,3 +545,49 @@ test('requireCrossReviewSignOff excludes skipped failed-model agents, blocks on 
   assert.equal(capRes.reason, 'cap_reached');
 });
 
+test('unanswered repeated objection does NOT trigger deadlock even when unchanged', () => {
+  const ledger = [
+    makeObjection({
+      id: 'O-002',
+      author_agent: 'agent-1',
+      raise_count: 3,
+      raises_by_agent: { 'agent-1': 3 },
+      position_changed_by_agent: { 'agent-1': false },
+      position_changed_since_last_raise: false,
+    }),
+  ];
+  // Only agent-1 references O-002; nobody else responds
+  const round = makeRound({
+    number: 3,
+    new_objection_severities: ['medium'],
+    agent_outputs: [makeResponseTurn('agent-1', 'Critic', { positionChangeRef: 'O-002' })],
+  });
+  const res = evaluateExit(ledger, [round], 3, 5);
+  assert.equal(res.end, false);
+  assert.equal(res.reason, null);
+  assert.deepEqual(res.deadlockedObjectionIds, []);
+});
+
+test('repeated unchanged objection triggers deadlock when another agent responded in cross_review_outputs', () => {
+  const ledger = [
+    makeObjection({
+      id: 'O-002',
+      author_agent: 'agent-1',
+      raise_count: 2,
+      raises_by_agent: { 'agent-1': 2 },
+      position_changed_by_agent: { 'agent-1': false },
+      position_changed_since_last_raise: false,
+    }),
+  ];
+  const round = makeRound({
+    number: 3,
+    new_objection_severities: [],
+    cross_review_outputs: [
+      makeResponseTurn('agent-2', 'Architect', { targetObjectionId: 'O-002' }),
+    ],
+  });
+  const res = evaluateExit(ledger, [round], 3, 5);
+  assert.equal(res.end, true);
+  assert.equal(res.reason, 'deadlock');
+  assert.deepEqual(res.deadlockedObjectionIds, ['O-002']);
+});

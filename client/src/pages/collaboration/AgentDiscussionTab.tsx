@@ -327,9 +327,15 @@ export function AgentDiscussionTab({
                         {msg.author_primary_tag && (
                           <span className="ui-text-muted">{msg.author_primary_tag}</span>
                         )}
-                        {isCrossReviewMsg && (
+                        {isCrossReviewMsg ? (
                           <span className="notice-info rounded-md px-1.5 py-0.5 font-medium">
-                            Cross-review
+                            {msg.round !== null
+                              ? `Round ${msg.round}, Cross-review`
+                              : 'Cross-review'}
+                          </span>
+                        ) : (
+                          <span className="glass-inset ui-text-muted rounded-md px-1.5 py-0.5 font-medium">
+                            {msg.round !== null ? `Round ${msg.round}, first pass` : 'First pass'}
                           </span>
                         )}
                         {msg.invalid_turn && (

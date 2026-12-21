@@ -476,9 +476,30 @@ function formatDecisionsSection(ledger: LedgerItemRecord[]): string {
     .join('\n');
 }
 
+function formatAcceptedProposalsSection(ledger: LedgerItemRecord[]): string {
+  const accepted = ledger.filter((i) => i.type === 'proposal' && i.status === 'accepted');
+  if (accepted.length === 0) return 'No accepted proposals recorded.';
+  return accepted
+    .map((p) => `- ${p.id} (R${p.updated_round}, ${p.author_name}): ${p.text}`)
+    .join('\n');
+}
+
+function formatOpenHighCriticalConcerns(ledger: LedgerItemRecord[]): LedgerItemRecord[] {
+  return ledger.filter(
+    (i) =>
+      (i.type === 'objection' || i.type === 'open_issue') &&
+      (i.status === 'open' || i.unresolved === true) &&
+      (i.severity === 'high' || i.severity === 'critical')
+  );
+}
+
 function formatResolvedLedgerSection(ledger: LedgerItemRecord[]): string {
   const closed = ledger.filter(
-    (i) => i.status !== 'open' && i.status !== 'active' && !i.unresolved
+    (i) =>
+      i.status !== 'open' &&
+      i.status !== 'active' &&
+      !i.unresolved &&
+      !(i.type === 'proposal' && i.status === 'accepted')
   );
   if (closed.length === 0) return 'None.';
   return closed
@@ -505,6 +526,8 @@ function buildPartInstructions(
     approvedReq?: RequirementRecord | null;
     missingIdsRetry?: string[];
     qualityRetryReasons?: string[];
+    acceptedProposalIds?: string[];
+    openHighCriticalIds?: string[];
   } = {}
 ): string {
   const mode: FinalOutputMode = options.mode ?? 'software_build';
@@ -540,12 +563,22 @@ function buildPartInstructions(
       : [];
 
     if (part === 'architecture') {
+      const acceptedRule =
+        options.acceptedProposalIds && options.acceptedProposalIds.length > 0
+          ? `Apply ALL accepted proposals from the review (${options.acceptedProposalIds.join(', ')}) directly in the deliverable.`
+          : 'Apply ALL accepted proposals from the review directly in the deliverable.';
+      const caveatRule =
+        options.openHighCriticalIds && options.openHighCriticalIds.length > 0
+          ? `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines mentioning these still-open high or critical concerns in plain words: ${options.openHighCriticalIds.join(', ')}.`
+          : 'If any high or critical concern remains open, mention it in plain words in a short "Caveats" note of at most 3 lines at the end of the deliverable.';
       return [
         'You are writing Part 1 of 3 of the final Conclave output: **Final deliverable**.',
         `Collaboration run end reason: ${endReason ?? 'ended'}.`,
         'Write the ACTUAL deliverable requested by the project owner (for example, the full video script, report, guide, essay, or memo) — NOT a software architecture plan and NOT a build prompt.',
         ...outputSpecLines,
         'Follow the requested sections, length, tone, and style cues (such as B-roll notes, stage directions, or executive callouts) from the requirements and active decisions (citing ledger D-### IDs only where helpful without breaking the flow of the deliverable).',
+        acceptedRule,
+        caveatRule,
         ...unconfirmedNoticeRule,
         ...honestyRules,
         qualityRetryNote,
@@ -602,10 +635,20 @@ function buildPartInstructions(
   ];
 
   if (part === 'architecture') {
+    const acceptedRule =
+      options.acceptedProposalIds && options.acceptedProposalIds.length > 0
+        ? `Apply ALL accepted proposals from the review (${options.acceptedProposalIds.join(', ')}) in the architecture and plan.`
+        : 'Apply ALL accepted proposals from the review in the architecture and plan.';
+    const openHighRule =
+      options.openHighCriticalIds && options.openHighCriticalIds.length > 0
+        ? `In the existing open-issues section, mention these still-open high or critical concerns in plain words: ${options.openHighCriticalIds.join(', ')}.`
+        : 'In the existing open-issues section, mention any still-open high or critical concern in plain words.';
     return [
       'You are writing Part 1 of 3 of the final Conclave result: **Architecture / Plan**.',
       `Collaboration run end reason: ${endReason ?? 'ended'}.`,
       'Produce a clear, cohesive final plan covering: executive summary, goals & constraints, agreed design/architecture decisions (citing ledger D-### IDs), module/component boundaries, data model concepts in prose or tables, key workflows, risks/mitigations, and implementation phases.',
+      acceptedRule,
+      openHighRule,
       'Do NOT invent agreement on unresolved items — note briefly where an item remains open and refer to the Unresolved Trade-offs section.',
       ...commonRules,
       qualityRetryNote,
@@ -695,6 +738,11 @@ export function buildFinalOutputPartContext(
       : 16_000;
   const budgetTokens = Math.floor(safeWindow * 0.8);
 
+  const acceptedProposals = input.ledger.filter(
+    (i) => i.type === 'proposal' && i.status === 'accepted'
+  );
+  const openHighCritical = formatOpenHighCriticalConcerns(input.ledger);
+
   const mode: FinalOutputMode = input.mode ?? 'software_build';
   const labels = getFinalOutputPartLabels(mode);
   const baseSystem = buildSystemPrompt(input.orchestrator, {}, '', input.orchestratorPrompt);
@@ -703,6 +751,8 @@ export function buildFinalOutputPartContext(
     approvedReq: input.approvedReq,
     missingIdsRetry: input.missingIdsRetry,
     qualityRetryReasons: input.qualityRetryReasons,
+    acceptedProposalIds: acceptedProposals.map((p) => p.id),
+    openHighCriticalIds: openHighCritical.map((i) => i.id),
   });
   const systemPrompt = `${baseSystem}\n\n${partInstructions}`;
 
@@ -711,6 +761,7 @@ export function buildFinalOutputPartContext(
     ? formatRequirementsForContext(input.approvedReq.content)
     : 'No approved requirements record found.';
   const decisionsText = formatDecisionsSection(input.ledger);
+  const acceptedProposalsText = formatAcceptedProposalsSection(input.ledger);
   const unresolvedText = formatDeterministicUnresolvedList(unresolvedItems);
   const resolvedText = formatResolvedLedgerSection(input.ledger);
   const fullSummaries = formatRoundSummariesSection(input.rounds);
@@ -753,6 +804,7 @@ export function buildFinalOutputPartContext(
         reqText
       ),
       wrapUntrusted('Active Decisions (must be preserved)', decisionsText),
+      wrapUntrusted('Accepted Proposals (must be applied)', acceptedProposalsText),
       wrapUntrusted('Unresolved Ledger Items (must never be dropped)', unresolvedText)
     );
 
@@ -853,7 +905,11 @@ export function computeMinimumFinalOutputTokens(
     unresolvedDraft: undefined,
     rounds: [],
     ledger: input.ledger.filter(
-      (i) => i.status === 'open' || i.status === 'active' || i.unresolved === true
+      (i) =>
+        i.status === 'open' ||
+        i.status === 'active' ||
+        i.unresolved === true ||
+        (i.type === 'proposal' && i.status === 'accepted')
     ),
   });
   return probe.ok ? probe.brief.estimated_tokens : probe.estimatedTokens;

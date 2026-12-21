@@ -440,3 +440,18 @@ export function renderAgentTurnTranscript(output: AgentStructuredOutput): string
 
   return parts.length > 0 ? parts.join('\n') : 'No agreements, objections, proposals, or position changes recorded.';
 }
+
+/**
+ * Detects whether a cross-review raw response is an identical copy of the same
+ * agent's valid first-pass output in the same round (ignoring outer whitespace).
+ */
+export function isIdenticalCrossReviewCopy(
+  rawText: string,
+  firstPass: { status: 'valid' | 'invalid'; raw_response?: string | null } | null | undefined
+): boolean {
+  if (!firstPass || firstPass.status !== 'valid') return false;
+  const candidate = rawText.trim();
+  const original = (firstPass.raw_response ?? '').trim();
+  if (!candidate || !original) return false;
+  return candidate === original;
+}

@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { AgentRecord, LedgerItemRecord, RoundAgentOutputRecord } from '../db/types';
+import type { AgentRecord, LedgerItemRecord, RoundAgentOutputRecord, RoundRecord } from '../db/types';
 import {
   applyLedgerOperations,
+  autoAcceptAgreedProposals,
+  ensureObjectionCoverage,
   getRaisesByAgent,
   markUnresolvedItemsOnRunEnd,
   nextLedgerId,
@@ -437,3 +439,483 @@ test('false-deadlock guard counts repeated objection at most once per agent per 
   assert.equal(o?.raise_count, 3);
   assert.deepEqual(o?.raises_by_agent, { a2: 2, a1: 1 });
 });
+
+function makeTurn(
+  agentId: string,
+  agentName: string,
+  output: NonNullable<RoundAgentOutputRecord['output']>,
+  status: 'valid' | 'invalid' = 'valid'
+): RoundAgentOutputRecord {
+  return {
+    agent_id: agentId,
+    agent_name: agentName,
+    primary_tag: 'Tag',
+    position: 0,
+    model_used: 'M1',
+    tokens_in: 1,
+    tokens_out: 1,
+    latency_ms: 1,
+    status,
+    validation_error: status === 'invalid' ? 'bad json' : null,
+    raw_response: '{}',
+    output: status === 'valid' ? output : null,
+    created_at: 1000,
+  };
+}
+
+function makeRoundRecord(
+  number: number,
+  agentOutputs: RoundAgentOutputRecord[],
+  crossReviewOutputs: RoundAgentOutputRecord[] = []
+): RoundRecord {
+  return {
+    id: `p1:r${number}`,
+    project_id: 'p1',
+    number,
+    summary: '',
+    outcome: null,
+    status: 'complete',
+    step: 'complete',
+    end_reason: null,
+    max_rounds: 5,
+    skipped_agents: [],
+    next_agent_position: agentOutputs.length,
+    agent_outputs: agentOutputs,
+    cross_review_outputs: crossReviewOutputs,
+    started_at: 1000,
+    completed_at: 2000,
+  };
+}
+
+test('autoAcceptAgreedProposals accepts unanimously agreed proposals and leaves partial/blocked/objections untouched', () => {
+  const baseLedger: LedgerItemRecord[] = [
+    {
+      id: 'P-001',
+      project_id: 'p1',
+      type: 'proposal',
+      text: 'All agree across rounds.',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 1,
+      severity: null,
+      status: 'open',
+      created_at: 100,
+      updated_round: 1,
+      history: [],
+    },
+    {
+      id: 'P-002',
+      project_id: 'p1',
+      type: 'proposal',
+      text: 'Partial agreement only.',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 1,
+      severity: null,
+      status: 'open',
+      created_at: 101,
+      updated_round: 1,
+      history: [],
+    },
+    {
+      id: 'P-003',
+      project_id: 'p1',
+      type: 'proposal',
+      text: 'Agreed earlier but blocked by open objection.',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 1,
+      severity: null,
+      status: 'open',
+      created_at: 102,
+      updated_round: 1,
+      history: [],
+    },
+    {
+      id: 'P-004',
+      project_id: 'p1',
+      type: 'proposal',
+      text: 'Agent a2 agreed in R1 then revised position in R2.',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 1,
+      severity: null,
+      status: 'open',
+      created_at: 103,
+      updated_round: 1,
+      history: [],
+    },
+    {
+      id: 'O-001',
+      project_id: 'p1',
+      type: 'objection',
+      text: 'Blocks P-003.',
+      author_agent: 'a2',
+      author_name: 'Critic',
+      round: 2,
+      severity: 'high',
+      status: 'open',
+      target_id: 'P-003',
+      created_at: 104,
+      updated_round: 2,
+      history: [],
+    },
+  ];
+
+  const r1 = makeRoundRecord(1, [
+    makeTurn('a1', 'Architect', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+    makeTurn('a2', 'Critic', {
+      agreements: [
+        { ref: 'P-001', note: 'Agree R1' },
+        { ref: 'P-002', note: 'Agree R1' },
+        { ref: 'P-003', note: 'Agree R1' },
+        { ref: 'P-004', note: 'Agree R1' },
+      ],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    }),
+    makeTurn('a3', 'Researcher', {
+      agreements: [
+        { ref: 'P-003', note: 'Agree R1' },
+        { ref: 'P-004', note: 'Agree R1' },
+      ],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    }),
+  ]);
+
+  const r2Turns = [
+    makeTurn('a1', 'Architect', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [],
+      proposals: [],
+      position_changes: [{ ref: 'P-004', change: 'revised', note: 'Need tweak' }],
+    }),
+    makeTurn('a3', 'Researcher', {
+      agreements: [{ ref: 'P-001', note: 'Agree R2' }],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  const res = autoAcceptAgreedProposals(baseLedger, 2, [r1], r2Turns, 5000);
+  assert.deepEqual(res.acceptedProposalIds, ['P-001']);
+  const p1 = res.nextLedger.find((i) => i.id === 'P-001');
+  assert.equal(p1?.status, 'accepted');
+  assert.equal(p1?.updated_round, 2);
+  assert.ok(p1?.history?.some((h) => h.note === 'accepted: all agents agreed (round 2)'));
+  assert.equal(res.nextLedger.find((i) => i.id === 'P-002')?.status, 'open');
+  assert.equal(res.nextLedger.find((i) => i.id === 'P-003')?.status, 'open');
+  assert.equal(res.nextLedger.find((i) => i.id === 'P-004')?.status, 'open');
+  assert.equal(res.nextLedger.find((i) => i.id === 'O-001')?.status, 'open');
+});
+
+test('ensureObjectionCoverage creates a missed objection once and skips merged or already-created ones', () => {
+  const existingObj: LedgerItemRecord = {
+    id: 'O-001',
+    project_id: 'p1',
+    type: 'objection',
+    text: 'Existing timeout objection',
+    author_agent: 'a2',
+    author_name: 'Critic',
+    round: 1,
+    severity: 'high',
+    status: 'open',
+    target_id: 'P-001',
+    raise_count: 2,
+    raises_by_agent: { a2: 2 },
+    position_changed_by_agent: { a2: false },
+    last_raised_round: 2,
+    created_at: 100,
+    updated_round: 2,
+    history: [],
+  };
+
+  const turns: RoundAgentOutputRecord[] = [
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [
+        // Covered by merge into O-001
+        {
+          target: 'P-001',
+          text: 'Existing timeout objection',
+          severity: 'high',
+          evidence: 'Still open',
+          fix: 'Add 30s timeout',
+          repeats: 'O-001',
+        },
+        // Missed by orchestrator (repeated identically in cross-review below!)
+        {
+          target: 'P-002',
+          text: 'Researcher cost gap missing baseline estimate',
+          severity: 'medium',
+          evidence: 'No figure provided',
+          fix: 'Add estimated weekly range',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+    // Duplicate of same missed objection in cross-review phase
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [
+        {
+          target: 'P-002',
+          text: 'Researcher cost gap missing baseline estimate',
+          severity: 'medium',
+          evidence: 'No figure provided',
+          fix: 'Add estimated weekly range',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  const cov = ensureObjectionCoverage(
+    'p1',
+    2,
+    [existingObj],
+    [],
+    agentsMap,
+    turns,
+    { mergedObjections: ['O-001'], appliedCreates: [] },
+    9999
+  );
+  assert.deepEqual(cov.addedIds, ['O-002']);
+  assert.equal(cov.addedObjections.length, 1);
+  assert.equal(cov.addedObjections[0].severity, 'medium');
+  assert.ok(cov.note?.includes('O-002'));
+  const created = cov.nextLedger.find((i) => i.id === 'O-002');
+  assert.equal(created?.author_agent, 'a2');
+  assert.equal(created?.target_id, 'P-002');
+  assert.equal(created?.evidence, 'No figure provided');
+  assert.equal(created?.fix, 'Add estimated weekly range');
+  assert.equal(cov.nextLedger.length, 2);
+});
+
+test('autoAcceptAgreedProposals handles invalid current-round turns, silent agents, and objection stance with no ledger item', () => {
+  const proposals: LedgerItemRecord[] = [
+    {
+      id: 'P-001',
+      project_id: 'p1',
+      type: 'proposal',
+      text: 'All valid agents agreed (a2 valid in R1, invalid in R2).',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 1,
+      severity: null,
+      status: 'open',
+      created_at: 100,
+      updated_round: 1,
+      history: [],
+    },
+    {
+      id: 'P-002',
+      project_id: 'p1',
+      type: 'proposal',
+      text: 'Agent a2 valid in R1 objected without ledger item, invalid in R2.',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 1,
+      severity: null,
+      status: 'open',
+      created_at: 101,
+      updated_round: 1,
+      history: [],
+    },
+    {
+      id: 'P-003',
+      project_id: 'p1',
+      type: 'proposal',
+      text: 'Agent a3 remained silent.',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 1,
+      severity: null,
+      status: 'open',
+      created_at: 102,
+      updated_round: 1,
+      history: [],
+    },
+  ];
+
+  const r1 = makeRoundRecord(1, [
+    makeTurn('a1', 'Architect', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+    makeTurn('a2', 'Critic', {
+      agreements: [
+        { ref: 'P-001', note: 'Agree R1' },
+        { ref: 'P-003', note: 'Agree R1' },
+      ],
+      objections: [
+        {
+          target: 'P-002',
+          text: 'Unrecorded objection stance.',
+          severity: 'high',
+          evidence: 'Gap.',
+          fix: 'Fix.',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+    makeTurn('a3', 'Researcher', {
+      agreements: [
+        { ref: 'P-001', note: 'Agree R1' },
+        { ref: 'P-002', note: 'Agree R1' },
+      ],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    }),
+  ]);
+
+  const r2Turns = [
+    makeTurn('a1', 'Architect', { agreements: [], objections: [], proposals: [], position_changes: [] }),
+    // a2 is invalid in R2 -> keeps latest valid stance from R1!
+    makeTurn('a2', 'Critic', { agreements: [], objections: [], proposals: [], position_changes: [] }, 'invalid'),
+    makeTurn('a3', 'Researcher', {
+      agreements: [{ ref: 'P-001', note: 'Re-agree R2' }],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  const res = autoAcceptAgreedProposals(proposals, 2, [r1], r2Turns, 5000);
+  assert.deepEqual(res.acceptedProposalIds, ['P-001']);
+  assert.equal(res.nextLedger.find((i) => i.id === 'P-001')?.status, 'accepted');
+  assert.equal(
+    res.nextLedger.find((i) => i.id === 'P-002')?.status,
+    'open',
+    'Unrecorded objection stance from R1 must block acceptance even when a2 turn is invalid in R2'
+  );
+  assert.equal(
+    res.nextLedger.find((i) => i.id === 'P-003')?.status,
+    'open',
+    'Silent agent a3 must keep P-003 open'
+  );
+});
+
+test('ensureObjectionCoverage is idempotent, skips merged repeats, and keeps distinct same-target objections', () => {
+  const existingObj: LedgerItemRecord = {
+    id: 'O-001',
+    project_id: 'p1',
+    type: 'objection',
+    text: 'Timeout missing',
+    author_agent: 'a2',
+    author_name: 'Critic',
+    round: 1,
+    severity: 'high',
+    status: 'open',
+    target_id: 'P-001',
+    raise_count: 2,
+    raises_by_agent: { a2: 2 },
+    position_changed_by_agent: { a2: false },
+    last_raised_round: 2,
+    created_at: 100,
+    updated_round: 2,
+    history: [
+      {
+        round: 2,
+        action: 'merged_raise',
+        status: 'open',
+        note: 'Re-raised by Critic (agent raise #2, total #2, position changed: no)',
+        at: 200,
+      },
+    ],
+  };
+
+  const turns: RoundAgentOutputRecord[] = [
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [
+        // Already merged into O-001 (structured raise recorded in R2)
+        {
+          target: 'P-001',
+          text: 'Timeout missing still',
+          severity: 'high',
+          evidence: 'Unchanged.',
+          fix: 'Add 30s timeout.',
+          repeats: 'O-001',
+        },
+        // Distinct objection #1 on P-001 (covered by orchestrator op below)
+        {
+          target: 'P-001',
+          text: 'Retry backoff is unbounded',
+          severity: 'medium',
+          evidence: 'Could spike load.',
+          fix: 'Add exponential backoff cap.',
+          repeats: null,
+        },
+        // Distinct objection #2 on P-001 (missed by orchestrator — must NOT be swallowed by #1!)
+        {
+          target: 'P-001',
+          text: 'Circuit breaker threshold is undefined',
+          severity: 'high',
+          evidence: 'Cascading failures possible.',
+          fix: 'Trip after 5 consecutive failures.',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  const ops = [
+    {
+      op: 'create' as const,
+      type: 'objection' as const,
+      text: 'Retry backoff is unbounded',
+      severity: 'medium' as const,
+      author: 'a2',
+      target: 'P-001',
+      evidence: 'Could spike load.',
+      fix: 'Add exponential backoff cap.',
+      matches: null,
+    },
+  ];
+
+  const applied = applyLedgerOperations('p1', 2, [existingObj], ops, agentsMap, turns, 300);
+  const firstRun = ensureObjectionCoverage(
+    'p1',
+    2,
+    applied.nextLedger,
+    ops,
+    agentsMap,
+    turns,
+    applied,
+    301
+  );
+  assert.deepEqual(firstRun.addedIds, ['O-003']);
+  assert.equal(
+    firstRun.nextLedger.find((i) => i.id === 'O-003')?.text,
+    'Circuit breaker threshold is undefined'
+  );
+
+  // Running a SECOND time on the exact same round with empty appliedResult creates NOTHING new (idempotent)
+  const secondRun = ensureObjectionCoverage(
+    'p1',
+    2,
+    firstRun.nextLedger,
+    [],
+    agentsMap,
+    turns,
+    { mergedObjections: [], appliedCreates: [] },
+    302
+  );
+  assert.deepEqual(secondRun.addedIds, []);
+  assert.equal(secondRun.note, null);
+  assert.equal(secondRun.nextLedger.length, firstRun.nextLedger.length);
+});
+
+

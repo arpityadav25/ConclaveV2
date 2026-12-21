@@ -486,3 +486,61 @@ test('centralized project-scoped setting prefixes cover collab_run_, tag_suggest
     ['collab_run_keep', 'req_draft_permission_keep', 'tag_suggestions_keep']
   );
 });
+
+test('backup export and import round-trip RoundRecord.coverage_note and normalize missing values to null', async () => {
+  await db.open();
+  await db.projects.clear();
+  await db.rounds.clear();
+  await db.projects.put(makeProject('p-keep', 'Kept Project'));
+  await db.rounds.put({
+    id: 'r-cov-present',
+    project_id: 'p-keep',
+    number: 2,
+    summary: 'Coverage test round',
+    outcome: null,
+    status: 'complete',
+    step: 'complete',
+    end_reason: null,
+    max_rounds: 5,
+    skipped_agents: [],
+    next_agent_position: 2,
+    agent_outputs: [],
+    coverage_note: 'Coverage check added 1 missed objection(s): O-003.',
+    started_at: 1000,
+    completed_at: 2000,
+  });
+  await db.rounds.put({
+    id: 'r-cov-missing',
+    project_id: 'p-keep',
+    number: 3,
+    summary: 'Round without coverage note',
+    outcome: null,
+    status: 'complete',
+    step: 'complete',
+    end_reason: null,
+    max_rounds: 5,
+    skipped_agents: [],
+    next_agent_position: 2,
+    agent_outputs: [],
+    started_at: 2000,
+    completed_at: 3000,
+  });
+
+  const exported = await exportBackup(false);
+  const expPresent = exported.payload.data.rounds?.find((r) => r.id === 'r-cov-present');
+  assert.equal(expPresent?.coverage_note, 'Coverage check added 1 missed objection(s): O-003.');
+
+  const validated = validateBackupJson(exported.json);
+  assert.equal(validated.ok, true);
+  if (!validated.ok) return;
+
+  await db.projects.clear();
+  await db.rounds.clear();
+  await importBackup(validated.payload);
+
+  const impPresent = await db.rounds.get('r-cov-present');
+  const impMissing = await db.rounds.get('r-cov-missing');
+  assert.equal(impPresent?.coverage_note, 'Coverage check added 1 missed objection(s): O-003.');
+  assert.equal(impMissing?.coverage_note, null);
+});
+

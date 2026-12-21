@@ -386,6 +386,7 @@ export interface RoundRecord {
   cross_review_outputs?: RoundAgentOutputRecord[];
   new_objection_severities?: LedgerSeverity[];
   exit_blocked_reason?: string | null;
+  coverage_note?: string | null;
   started_at: number;
   completed_at: number | null;
 }

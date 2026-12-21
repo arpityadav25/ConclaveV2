@@ -15,6 +15,7 @@ import { hasFinalOutputRequirement } from '@/orchestrator/requirementsLogic';
 import type { DiscussionMessageGroup } from '@/engine/runStore';
 import { sanitizeModelOutput } from '@/engine/untrusted';
 import { stripReadyToDraftMarker } from '@/orchestrator/draftProposal';
+import { formatTokenUsageSummary } from '@/providers/adapters';
 import {
   formatDownloadDate,
   formatPlainTextHeading,
@@ -70,12 +71,49 @@ export function formatDiscussionPlainText(
   const totalMessages = groups.reduce((sum, g) => sum + g.items.length, 0);
   if (totalMessages === 0) return '';
 
+  const phaseTotals = {
+    firstPass: { in: 0, out: 0, thinking: 0 },
+    crossReview: { in: 0, out: 0, thinking: 0 },
+    orchestrator: { in: 0, out: 0, thinking: 0 },
+  };
+  for (const group of groups) {
+    for (const msg of group.items) {
+      const target =
+        msg.author === 'orchestrator'
+          ? phaseTotals.orchestrator
+          : msg.turn_phase === 'cross_review'
+            ? phaseTotals.crossReview
+            : phaseTotals.firstPass;
+      target.in += msg.tokens_in || 0;
+      target.out += msg.tokens_out || 0;
+      target.thinking += msg.tokens_thinking || 0;
+    }
+  }
+  const phaseTotalParts: string[] = [];
+  const pushPhaseTotal = (label: string, t: { in: number; out: number; thinking: number }) => {
+    if (t.in > 0 || t.out > 0 || t.thinking > 0) {
+      phaseTotalParts.push(
+        `${label}: ${formatTokenUsageSummary({
+          tokensIn: t.in,
+          tokensOut: t.out,
+          tokensThinking: t.thinking,
+        })}`
+      );
+    }
+  };
+  pushPhaseTotal('first pass', phaseTotals.firstPass);
+  pushPhaseTotal('cross-review', phaseTotals.crossReview);
+  pushPhaseTotal('orchestrator', phaseTotals.orchestrator);
+
   const lines: string[] = [
     heading(`${projectName} - Discussion`, 1),
     '',
     `Exported: ${formatDownloadDate(date)}`,
     `Messages: ${totalMessages}`,
   ];
+  if (phaseTotalParts.length > 0) {
+    lines.push(`Tokens by phase: ${phaseTotalParts.join(' | ')}`);
+  }
 
   for (const group of groups) {
     if (group.items.length === 0) continue;
@@ -83,6 +121,16 @@ export function formatDiscussionPlainText(
 
     for (const msg of group.items) {
       const isOrchestrator = msg.author === 'orchestrator';
+      const isCrossReviewMsg = !isOrchestrator && msg.turn_phase === 'cross_review';
+      const structured =
+        !isOrchestrator && msg.round !== null && msg.author_agent_id
+          ? roundOutputLookup.get(
+              isCrossReviewMsg
+                ? `${msg.round}:${msg.author_agent_id}:cross_review`
+                : `${msg.round}:${msg.author_agent_id}`
+            )
+          : undefined;
+
       const speaker = isOrchestrator
         ? 'Orchestrator'
         : msg.author_name ?? 'Team member';
@@ -90,19 +138,30 @@ export function formatDiscussionPlainText(
       if (!isOrchestrator && msg.author_primary_tag) {
         metaParts.push(msg.author_primary_tag);
       }
+      if (!isOrchestrator) {
+        const phaseText = isCrossReviewMsg ? 'cross-review' : 'first pass';
+        metaParts.push(msg.round !== null ? `Round ${msg.round}, ${phaseText}` : phaseText);
+      }
       if (isOrchestrator && msg.event_kind) {
         metaParts.push(msg.event_kind.replace(/_/g, ' '));
       }
       if (msg.model_used) metaParts.push(msg.model_used);
+      const tokensIn = msg.tokens_in || 0;
+      const tokensOut = msg.tokens_out || 0;
+      const tokensThinking = msg.tokens_thinking ?? structured?.tokens_thinking ?? 0;
+      if (tokensIn > 0 || tokensOut > 0 || tokensThinking > 0) {
+        metaParts.push(
+          `tokens ${formatTokenUsageSummary({
+            tokensIn,
+            tokensOut,
+            tokensThinking,
+          })}`
+        );
+      }
       if (msg.created_at) metaParts.push(formatTimestamp(msg.created_at));
       if (msg.invalid_turn) metaParts.push('invalid output (skipped)');
 
       lines.push('', `[${metaParts.join(' | ')}]`);
-
-      const structured =
-        msg.round !== null && msg.author_agent_id
-          ? roundOutputLookup.get(`${msg.round}:${msg.author_agent_id}`)
-          : undefined;
 
       if (structured?.output) {
         const out = structured.output;
@@ -134,6 +193,11 @@ export function formatDiscussionPlainText(
             const note = sanitizeModelOutput(pc.note);
             lines.push(`- [${pc.ref}] ${pc.change}${note ? ` - ${note}` : ''}`);
           }
+        }
+        if (out.sign_off) {
+          const verdictLabel = out.sign_off.verdict === 'approve' ? 'Approve' : 'Object';
+          const note = sanitizeModelOutput(out.sign_off.note);
+          lines.push(`Sign-off: ${verdictLabel}${note ? ` - ${note}` : ''}`);
         }
       } else {
         const body = markdownToPlainText(msg.content).trimEnd();

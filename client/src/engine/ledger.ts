@@ -5,6 +5,7 @@ import type {
   LedgerItemType,
   LedgerSeverity,
   RoundAgentOutputRecord,
+  RoundRecord,
 } from '@/db/types';
 
 export const LEDGER_PREFIX_BY_TYPE: Record<LedgerItemType, string> = {
@@ -384,6 +385,355 @@ export function markUnresolvedItemsOnRunEnd(
     };
   });
   return { nextLedger, unresolvedIds };
+}
+
+function normalizeObjectionText(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export interface EnsureObjectionCoverageResult {
+  nextLedger: LedgerItemRecord[];
+  addedIds: string[];
+  addedObjections: Array<{ id: string; severity: LedgerSeverity }>;
+  note: string | null;
+}
+
+function hasStructuredRaiseInRound(
+  item: LedgerItemRecord,
+  agentId: string,
+  agentName: string,
+  roundNumber: number
+): boolean {
+  if (item.type !== 'objection') return false;
+  if (item.round === roundNumber && item.author_agent === agentId) return true;
+  const raisedPrefix = `Re-raised by ${agentName} (`;
+  const referencedPrefix = `Re-referenced by ${agentName} in same round`;
+  return (item.history ?? []).some(
+    (h) =>
+      h.round === roundNumber &&
+      h.action === 'merged_raise' &&
+      (h.note.startsWith(raisedPrefix) || h.note.startsWith(referencedPrefix))
+  );
+}
+
+/**
+ * Deterministic safety net run after applyLedgerOperations and before
+ * autoAcceptAgreedProposals:
+ * Every objection present in a valid agent turn this round must end up either
+ * as a new ledger item or as a merged repeat of an existing objection.
+ * Matching is strictly structured (never fuzzy text similarity) and idempotent:
+ * running this check twice on the same round creates nothing new.
+ */
+export function ensureObjectionCoverage(
+  projectId: string,
+  roundNumber: number,
+  ledger: LedgerItemRecord[],
+  operations: LedgerOperation[],
+  agentsById: Map<string, AgentRecord>,
+  roundAgentOutputs: RoundAgentOutputRecord[],
+  appliedResult: Pick<ApplyLedgerResult, 'mergedObjections' | 'appliedCreates'>,
+  now = Date.now()
+): EnsureObjectionCoverageResult {
+  const working: LedgerItemRecord[] = ledger.map((item) => ({
+    ...item,
+    history: item.history ? [...item.history] : [],
+  }));
+
+  const mergedIdSet = new Set(appliedResult.mergedObjections);
+  const createdIdSet = new Set(appliedResult.appliedCreates);
+
+  // Build list of successful/matched objection create operations from this round
+  const availableOps = operations
+    .filter((op): op is CreateLedgerOperation => op.op === 'create' && op.type === 'objection')
+    .map((op) => ({
+      op,
+      author: op.author.trim() || 'orchestrator',
+      normText: normalizeObjectionText(op.text),
+      target: op.target?.trim() || null,
+      matches: op.matches?.trim() || null,
+      consumed: false,
+    }))
+    // Ignore ops whose explicit matches ID does not exist and wasn't created
+    .filter((entry) => {
+      if (entry.matches) {
+        return (
+          mergedIdSet.has(entry.matches) ||
+          working.some((i) => i.id === entry.matches && i.type === 'objection')
+        );
+      }
+      return createdIdSet.size > 0;
+    });
+
+  // Deduplicate identical objections from the same agent + target within the same round
+  // (for example, repeated between initial turn and cross-review).
+  const seenAgentObjectionKeys = new Set<string>();
+  const addedIds: string[] = [];
+  const addedObjections: Array<{ id: string; severity: LedgerSeverity }> = [];
+
+  for (const turn of roundAgentOutputs) {
+    if (turn.status !== 'valid' || !turn.output) continue;
+    const agentId = turn.agent_id;
+    const agentName = agentsById.get(agentId)?.name ?? turn.agent_name ?? agentId;
+
+    for (const obj of turn.output.objections) {
+      const trimmedText = obj.text?.trim();
+      if (!trimmedText) continue;
+      const normText = normalizeObjectionText(trimmedText);
+      const targetId = obj.target?.trim() || null;
+      const repeatsId = obj.repeats?.trim() || null;
+
+      const dedupeKey = `${agentId}::${targetId ?? ''}::${normText}`;
+      if (seenAgentObjectionKeys.has(dedupeKey)) continue;
+      seenAgentObjectionKeys.add(dedupeKey);
+
+      // 1. Structured repeat match: if repeatsId already exists in ledger and was
+      //    merged this round (or already records a raise by this agent in this round).
+      if (repeatsId) {
+        const repeatItem = working.find(
+          (item) => item.type === 'objection' && item.id === repeatsId
+        );
+        if (
+          mergedIdSet.has(repeatsId) ||
+          (repeatItem && hasStructuredRaiseInRound(repeatItem, agentId, agentName, roundNumber))
+        ) {
+          const matchOp = availableOps.find(
+            (e) => !e.consumed && e.author === agentId && e.matches === repeatsId
+          );
+          if (matchOp) matchOp.consumed = true;
+          continue;
+        }
+      }
+
+      // 2. Structured match against an existing ledger objection:
+      //    same agent + same target ID + same normalized text (ensures idempotency
+      //    and prevents duplicating already-created/raised items).
+      const alreadyInLedgerExact = working.some(
+        (item) =>
+          item.type === 'objection' &&
+          item.author_agent === agentId &&
+          (item.target_id ?? null) === targetId &&
+          normalizeObjectionText(item.text) === normText
+      );
+      if (alreadyInLedgerExact) {
+        const matchOp = availableOps.find(
+          (e) =>
+            !e.consumed &&
+            e.author === agentId &&
+            e.target === targetId &&
+            e.normText === normText
+        );
+        if (matchOp) matchOp.consumed = true;
+        continue;
+      }
+
+      // 3. Structured match against an unconsumed create/merge op by the same author:
+      //    (a) repeats === matches, (b) same target ID + same normalized text,
+      //    or (c) an explicit merged repeat targeting the same item when the agent omitted repeats.
+      let matchedOp = repeatsId
+        ? availableOps.find(
+            (e) => !e.consumed && e.author === agentId && e.matches === repeatsId
+          )
+        : undefined;
+      if (!matchedOp) {
+        matchedOp = availableOps.find(
+          (e) =>
+            !e.consumed &&
+            e.author === agentId &&
+            e.target === targetId &&
+            e.normText === normText
+        );
+      }
+      if (!matchedOp && !repeatsId) {
+        matchedOp = availableOps.find(
+          (e) =>
+            !e.consumed &&
+            e.author === agentId &&
+            e.matches !== null &&
+            mergedIdSet.has(e.matches) &&
+            e.target === targetId
+        );
+      }
+      if (matchedOp) {
+        matchedOp.consumed = true;
+        continue;
+      }
+
+      // 4. Missed by orchestrator: create deterministically from agent output.
+      const newId = nextLedgerId(working, 'objection');
+      const severity: LedgerSeverity = obj.severity ?? 'medium';
+      const record: LedgerItemRecord = {
+        id: newId,
+        project_id: projectId,
+        type: 'objection',
+        text: trimmedText,
+        author_agent: agentId,
+        author_name: agentName,
+        round: roundNumber,
+        severity,
+        status: 'open',
+        created_at: now,
+        updated_round: roundNumber,
+        target_id: targetId,
+        evidence: obj.evidence?.trim() || null,
+        fix: obj.fix?.trim() || null,
+        raise_count: 1,
+        raises_by_agent: { [agentId]: 1 },
+        position_changed_by_agent: { [agentId]: false },
+        last_raised_round: roundNumber,
+        position_changed_since_last_raise: false,
+        history: [
+          {
+            round: roundNumber,
+            action: 'created',
+            status: 'open',
+            note: `Added automatically from ${agentName}'s output (missed by round ${roundNumber} ledger update).`,
+            at: now,
+          },
+        ],
+      };
+
+      working.push(record);
+      createdIdSet.add(newId);
+      addedIds.push(newId);
+      addedObjections.push({ id: newId, severity });
+    }
+  }
+
+  const note =
+    addedIds.length > 0
+      ? `Coverage check added ${addedIds.length} missed objection(s): ${addedIds.join(', ')}.`
+      : null;
+
+  return {
+    nextLedger: working,
+    addedIds,
+    addedObjections,
+    note,
+  };
+}
+
+export interface AutoAcceptProposalsResult {
+  nextLedger: LedgerItemRecord[];
+  acceptedProposalIds: string[];
+}
+
+/**
+ * Automatically accepts open proposals when:
+ * - Only agents with at least one valid turn anywhere in the review are considered,
+ *   and each such agent's latest explicit stance from any valid turn is used
+ *   (so an agent whose current-round turn is invalid still participates via its
+ *   latest valid stance from earlier rounds).
+ * - Every considered agent has either authored the proposal or has its latest
+ *   explicit stance on that proposal ID as agreement ('agree').
+ * - No open ledger objection targets the proposal AND no considered agent's latest
+ *   explicit stance on the proposal is 'object' (even if no ledger objection item
+ *   exists yet).
+ * Never touches objections or non-open statuses.
+ */
+export function autoAcceptAgreedProposals(
+  ledger: LedgerItemRecord[],
+  roundNumber: number,
+  previousRounds: RoundRecord[],
+  currentRoundOutputs: RoundAgentOutputRecord[],
+  now = Date.now()
+): AutoAcceptProposalsResult {
+  const objectionTargetById = new Map<string, string>();
+  const openObjectionTargets = new Set<string>();
+  for (const item of ledger) {
+    if (item.type === 'objection' && item.target_id) {
+      objectionTargetById.set(item.id, item.target_id);
+      if (item.status === 'open') {
+        openObjectionTargets.add(item.target_id);
+      }
+    }
+  }
+
+  const validAgentIds = new Set<string>();
+  const latestStance = new Map<string, 'agree' | 'object' | 'position_change'>();
+
+  const recordTurn = (turn: RoundAgentOutputRecord) => {
+    if (turn.status !== 'valid' || !turn.output) return;
+    const agentId = turn.agent_id;
+    validAgentIds.add(agentId);
+
+    for (const a of turn.output.agreements) {
+      const ref = a.ref?.trim();
+      if (ref) latestStance.set(`${agentId}::${ref}`, 'agree');
+    }
+    for (const p of turn.output.position_changes) {
+      const ref = p.ref?.trim();
+      if (ref) latestStance.set(`${agentId}::${ref}`, 'position_change');
+    }
+    for (const o of turn.output.objections) {
+      const target = o.target?.trim();
+      if (target) latestStance.set(`${agentId}::${target}`, 'object');
+      const repeats = o.repeats?.trim();
+      if (repeats && objectionTargetById.has(repeats)) {
+        latestStance.set(`${agentId}::${objectionTargetById.get(repeats)!}`, 'object');
+      }
+    }
+  };
+
+  const orderedPrev = [...previousRounds]
+    .filter((r) => r.number < roundNumber)
+    .sort((a, b) => a.number - b.number);
+  for (const round of orderedPrev) {
+    for (const turn of round.agent_outputs) {
+      recordTurn(turn);
+    }
+    for (const turn of round.cross_review_outputs ?? []) {
+      recordTurn(turn);
+    }
+  }
+  for (const turn of currentRoundOutputs) {
+    recordTurn(turn);
+  }
+
+  if (validAgentIds.size < 2) {
+    return { nextLedger: ledger, acceptedProposalIds: [] };
+  }
+
+  const acceptedProposalIds: string[] = [];
+  const nextLedger = ledger.map((item) => {
+    if (item.type !== 'proposal' || item.status !== 'open') return item;
+    if (openObjectionTargets.has(item.id)) return item;
+
+    let allAgreed = true;
+    for (const agentId of validAgentIds) {
+      const stance = latestStance.get(`${agentId}::${item.id}`);
+      // Any agent's latest explicit objection stance blocks acceptance even if no ledger objection item exists yet.
+      if (stance === 'object') {
+        allAgreed = false;
+        break;
+      }
+      if (agentId === item.author_agent) continue;
+      if (stance !== 'agree') {
+        allAgreed = false;
+        break;
+      }
+    }
+    if (!allAgreed) return item;
+
+    acceptedProposalIds.push(item.id);
+    return {
+      ...item,
+      status: 'accepted' as const,
+      updated_round: roundNumber,
+      unresolved: false,
+      history: [
+        ...(item.history ?? []),
+        {
+          round: roundNumber,
+          action: 'updated' as const,
+          status: 'accepted' as const,
+          note: `accepted: all agents agreed (round ${roundNumber})`,
+          at: now,
+        },
+      ],
+    };
+  });
+
+  return { nextLedger, acceptedProposalIds };
 }
 
 /**

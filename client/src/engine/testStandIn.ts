@@ -284,12 +284,12 @@ export function generateTestAgentResponse(input: {
         });
       }
     } else {
-      // Round 3: Repeat the exact same objection unchanged while target stays unchanged -> deadlock!
+      // Round 3: Repeat the exact same objection unchanged after agent 0 responds without resolving it -> deadlock!
       if (agentIndex === 0) {
         output.position_changes.push({
-          ref: firstPropId,
+          ref: firstObjId ?? firstPropId,
           change: 'maintained',
-          note: 'Still keeping synchronous validation unchanged.',
+          note: 'Still keeping synchronous validation unchanged despite the objection.',
         });
       } else if (agentIndex === 1 && firstObjId) {
         output.objections.push({

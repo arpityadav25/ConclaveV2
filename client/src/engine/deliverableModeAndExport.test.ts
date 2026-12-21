@@ -442,6 +442,79 @@ test('document-mode prompts enforce honesty rules and unconfirmed-requirements n
   assert.match(standIn, /Needs verification/i);
 });
 
+test('final plan prompts include accepted proposals and high/critical caveat rules in document and software modes', () => {
+  const baseLedger = makeLedger('proj-plan');
+  const acceptedProposal = {
+    id: 'P-009',
+    project_id: 'proj-plan',
+    type: 'proposal' as const,
+    text: 'Include weekly grocery cost estimates labeled as estimates.',
+    author_agent: 'agent-1',
+    author_name: 'Analyst',
+    round: 2,
+    severity: null,
+    status: 'accepted' as const,
+    created_at: 100,
+    updated_round: 3,
+  };
+  const openHighObjection = {
+    id: 'O-009',
+    project_id: 'proj-plan',
+    type: 'objection' as const,
+    text: 'Allergen cross-check still lacks formal verification.',
+    author_agent: 'agent-2',
+    author_name: 'Skeptic',
+    round: 2,
+    severity: 'high' as const,
+    status: 'open' as const,
+    created_at: 101,
+    updated_round: 2,
+  };
+  const ledger = [...baseLedger, acceptedProposal, openHighObjection];
+
+  const docCtx = buildFinalOutputPartContext({
+    part: 'architecture',
+    mode: 'document',
+    orchestrator: makeOrchestrator('proj-plan'),
+    orchestratorPrompt: 'Base',
+    projectName: 'Meal Plan',
+    approvedReq: makeVideoScriptRequirements(true),
+    ledger,
+    rounds: makeRounds('proj-plan'),
+    runState: makeRunState('proj-plan'),
+    contextWindow: 32_000,
+  });
+  assert.equal(docCtx.ok, true);
+  if (docCtx.ok) {
+    assert.match(docCtx.messages[0].content, /Apply ALL accepted proposals.*P-009/i);
+    assert.match(docCtx.messages[0].content, /"Caveats" note of at most 3 lines.*O-009/i);
+    assert.match(docCtx.messages[1].content, /Accepted Proposals \(must be applied\)/);
+    assert.match(docCtx.messages[1].content, /P-009/);
+    assert.match(docCtx.messages[1].content, /weekly grocery cost estimates/i);
+  }
+
+  const swCtx = buildFinalOutputPartContext({
+    part: 'architecture',
+    mode: 'software_build',
+    orchestrator: makeOrchestrator('proj-plan'),
+    orchestratorPrompt: 'Base',
+    projectName: 'Meal Plan App',
+    approvedReq: makeVideoScriptRequirements(true),
+    ledger,
+    rounds: makeRounds('proj-plan'),
+    runState: makeRunState('proj-plan'),
+    contextWindow: 32_000,
+  });
+  assert.equal(swCtx.ok, true);
+  if (swCtx.ok) {
+    assert.match(swCtx.messages[0].content, /Apply ALL accepted proposals.*P-009/i);
+    assert.match(swCtx.messages[0].content, /existing open-issues section.*O-009/i);
+    assert.match(swCtx.messages[1].content, /Accepted Proposals \(must be applied\)/);
+    assert.match(swCtx.messages[1].content, /P-009/);
+  }
+});
+
+
 test('generateFinalOutput supports document mode default and explicit override, keeping retry/legacy compatible', async () => {
   const projectId = 'proj-eva-gen';
   await seedProject(projectId, makeVideoScriptRequirements(false));

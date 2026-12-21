@@ -60,7 +60,12 @@ import {
   totalRunTokens,
 } from './depth';
 import { evaluateExit, type EvaluateExitOptions } from './exit';
-import { applyLedgerOperations, markUnresolvedItemsOnRunEnd } from './ledger';
+import {
+  applyLedgerOperations,
+  autoAcceptAgreedProposals,
+  ensureObjectionCoverage,
+  markUnresolvedItemsOnRunEnd,
+} from './ledger';
 import {
   FAILOVER_TEST_FALLBACK1_ID,
   FAILOVER_TEST_FALLBACK2_ID,
@@ -70,6 +75,7 @@ import {
   isFailoverTestScenario,
 } from './testStandIn';
 import {
+  isIdenticalCrossReviewCopy,
   parseAndValidateAgentTurn,
   parseAndValidateOrchestratorUpdate,
   renderAgentTurnTranscript,
@@ -690,6 +696,7 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
     ledger,
     latestSummary: prevRound?.summary ?? '',
     previousRoundOutputs: prevRound?.agent_outputs ?? [],
+    previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
     currentRoundOutputs: activeRound?.agent_outputs ?? [],
     roundNumber,
     maxRounds: state.max_rounds || 10,
@@ -2158,6 +2165,7 @@ async function executeCollaborationLoopInner(
               ledger,
               latestSummary: prevRound?.summary ?? '',
               previousRoundOutputs: prevRound?.agent_outputs ?? [],
+              previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
               currentRoundOutputs: round!.agent_outputs,
               roundNumber: round!.number,
               maxRounds: state.max_rounds,
@@ -2305,6 +2313,7 @@ async function executeCollaborationLoopInner(
                   ledger,
                   latestSummary: prevRound?.summary ?? '',
                   previousRoundOutputs: prevRound?.agent_outputs ?? [],
+                  previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
                   currentRoundOutputs: round!.agent_outputs,
                   roundNumber: round!.number,
                   maxRounds: state.max_rounds,
@@ -2393,8 +2402,19 @@ async function executeCollaborationLoopInner(
               return getRunState(projectId);
             }
 
+            const firstPassTurn = isCrossReview
+              ? round.agent_outputs.find((o) => o.agent_id === agent.id) ?? null
+              : null;
+            const duplicateCopyError =
+              'Cross-review output is identical to your first-pass output for this round. You must independently respond to the other agents\' points from this round (referencing specific ledger IDs or agent names/IDs) and include your "sign_off" verdict ("approve" | "object").';
+
             // Strict validation + ONE controlled repair retry (never run JSON repair on truncated/thought-only replies)
+            let isDuplicateCopy =
+              isCrossReview && isIdenticalCrossReviewCopy(rawText, firstPassTurn);
             let validation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
+            if (validation.ok && isDuplicateCopy) {
+              validation = { ok: false, errors: [duplicateCopyError] };
+            }
             if (!validation.ok && !state.test_mode && activeModel && !wasTruncated && !thoughtOnly) {
               const originalModelLabel = modelUsedLabel;
               await emitStatusAndTicker(
@@ -2414,7 +2434,9 @@ async function executeCollaborationLoopInner(
                 wrapUntrustedData('JSON Schema Validation Errors', `- ${validation.errors.join('\n- ')}`),
                 '',
                 isCrossReview
-                  ? 'Return ONLY corrected valid JSON matching the Collaboration Protocol and Cross-Review Protocol schema (including optional "sign_off": { "verdict": "approve" | "object", "note": "..." }; no prose, no markdown fences).'
+                  ? isDuplicateCopy
+                    ? 'Your previous cross-review output copied your first-pass output verbatim. Respond directly to the OTHER agents\' points in this round (referencing specific ledger IDs or agent names/IDs), include your "sign_off": { "verdict": "approve" | "object", "note": "..." }, and return ONLY valid JSON (no prose, no markdown fences).'
+                    : 'Return ONLY corrected valid JSON matching the Collaboration Protocol and Cross-Review Protocol schema (including optional "sign_off": { "verdict": "approve" | "object", "note": "..." }; no prose, no markdown fences).'
                   : 'Return ONLY corrected valid JSON matching the Collaboration Protocol schema (no prose, no markdown fences).',
                 '',
               ].join('\n');
@@ -2445,10 +2467,15 @@ async function executeCollaborationLoopInner(
                 buildRequest: (targetModel, handoff) => {
                   const win = resolveContextWindow(targetModel, false);
                   const sys = activeMessages[0]?.content ?? '';
-                  const maxRawChars = computeRepairRawCharLimit(win, sys, repairHeader);
                   const handoffPrefix = handoff
                     ? `Handoff notice: taking over ${activeAgent.name} from ${handoff.fromModelName} to repair round ${round!.number} output.\n\n`
                     : '';
+                  const peerContextSuffix =
+                    isDuplicateCopy && activeMessages[1]?.content
+                      ? `${activeMessages[1].content}\n\n`
+                      : '';
+                  const fixedPrefix = `${handoffPrefix}${repairHeader}${peerContextSuffix}`;
+                  const maxRawChars = computeRepairRawCharLimit(win, sys, fixedPrefix);
                   const wrappedRaw = wrapUntrustedData('Previous Output', rawText.slice(0, maxRawChars));
                   return {
                     ok: true as const,
@@ -2456,18 +2483,24 @@ async function executeCollaborationLoopInner(
                       activeMessages[0],
                       {
                         role: 'user',
-                        content: `${handoffPrefix}${repairHeader}${wrappedRaw}`,
+                        content: `${fixedPrefix}${wrappedRaw}`,
                       },
                     ],
                     brief: {
-                      estimated_tokens: Math.ceil((sys.length + repairHeader.length + wrappedRaw.length) / 4),
+                      estimated_tokens: Math.ceil((sys.length + fixedPrefix.length + wrappedRaw.length) / 4),
                       context_window: win,
                       trimmed_sections: rawText.length > maxRawChars ? ['truncated raw output quote'] : [],
                     },
                   };
                 },
                 getMinimumContextTokens: () =>
-                  Math.ceil(((activeMessages[0]?.content ?? '').length + repairHeader.length + 256) / 4),
+                  Math.ceil(
+                    ((activeMessages[0]?.content ?? '').length +
+                      repairHeader.length +
+                      (isDuplicateCopy ? (activeMessages[1]?.content ?? '').length : 0) +
+                      256) /
+                      4
+                  ),
                 canSwapGuard: async () => {
                   if (signal.aborted || stopRequests.has(projectId)) return false;
                   const fresh = await getRunState(projectId);
@@ -2530,7 +2563,12 @@ async function executeCollaborationLoopInner(
                 repThinking
               );
               activeContextWindow = resolveContextWindow(repairRes.model, false);
+              isDuplicateCopy =
+                isCrossReview && isIdenticalCrossReviewCopy(rawText, firstPassTurn);
               validation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
+              if (validation.ok && isDuplicateCopy) {
+                validation = { ok: false, errors: [duplicateCopyError] };
+              }
             }
             void activeContextWindow;
 
@@ -2655,7 +2693,22 @@ async function executeCollaborationLoopInner(
             return getRunState(projectId);
           }
 
-          const testValidation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
+          const firstPassTurn = isCrossReview
+            ? round.agent_outputs.find((o) => o.agent_id === agent.id) ?? null
+            : null;
+          let testValidation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
+          if (
+            testValidation.ok &&
+            isCrossReview &&
+            isIdenticalCrossReviewCopy(rawText, firstPassTurn)
+          ) {
+            testValidation = {
+              ok: false,
+              errors: [
+                'Cross-review output is identical to your first-pass output for this round. You must independently respond to the other agents\' points from this round (referencing specific ledger IDs or agent names/IDs) and include your "sign_off" verdict ("approve" | "object").',
+              ],
+            };
+          }
           const primaryTagName = agent.primary_tag
             ? tagsById.get(agent.primary_tag)?.name ?? agent.primary_tag
             : null;
@@ -3357,21 +3410,50 @@ async function executeCollaborationLoopInner(
           return state;
         }
 
+        const combinedRoundOutputs = [
+          ...round.agent_outputs,
+          ...(round.cross_review_outputs ?? []),
+        ];
         const applied = applyLedgerOperations(
           projectId,
           round.number,
           ledger,
           validation.operations,
           agentsById,
-          [...round.agent_outputs, ...(round.cross_review_outputs ?? [])]
+          combinedRoundOutputs
         );
+
+        const coverage = ensureObjectionCoverage(
+          projectId,
+          round.number,
+          applied.nextLedger,
+          validation.operations,
+          agentsById,
+          combinedRoundOutputs,
+          applied
+        );
+
+        const autoAccepted = autoAcceptAgreedProposals(
+          coverage.nextLedger,
+          round.number,
+          allRounds,
+          combinedRoundOutputs
+        );
+
+        const finalLedger = autoAccepted.nextLedger;
+        const allAppliedCreates = [...applied.appliedCreates, ...coverage.addedIds];
+        const allNewObjections = [
+          ...applied.newObjections,
+          ...coverage.addedObjections,
+        ];
 
         const updatedRound: RoundRecord = {
           ...round,
           summary: validation.rollingSummary,
           status: ENGINE_ROUND_STATUS.COMPLETE,
           step: 'complete',
-          new_objection_severities: applied.newObjections.map((o) => o.severity),
+          new_objection_severities: allNewObjections.map((o) => o.severity),
+          ...(coverage.note ? { coverage_note: coverage.note } : {}),
           completed_at: Date.now(),
         };
 
@@ -3381,7 +3463,7 @@ async function executeCollaborationLoopInner(
         ].sort((a, b) => a.number - b.number);
 
         const exitEval = evaluateExit(
-          applied.nextLedger,
+          finalLedger,
           roundsForExit,
           updatedRound.number,
           state.max_rounds,
@@ -3459,7 +3541,11 @@ async function executeCollaborationLoopInner(
           `Round ${updatedRound.number} Summary`,
           validation.rollingSummary,
           '',
-          `Ledger changes: ${applied.appliedCreates.length} created${applied.appliedCreates.length > 0 ? ` (${applied.appliedCreates.join(', ')})` : ''} · ${applied.appliedUpdates.length} updated · ${applied.mergedObjections.length} repeated objection(s) merged.`,
+          `Ledger changes: ${allAppliedCreates.length} created${allAppliedCreates.length > 0 ? ` (${allAppliedCreates.join(', ')})` : ''} · ${applied.appliedUpdates.length + autoAccepted.acceptedProposalIds.length} updated · ${applied.mergedObjections.length} repeated objection(s) merged.`,
+          ...(autoAccepted.acceptedProposalIds.length > 0
+            ? [`Accepted (all agents agreed): ${autoAccepted.acceptedProposalIds.join(', ')}.`]
+            : []),
+          ...(coverage.note ? [coverage.note] : []),
           ...(applied.rejectedOps.length > 0
             ? [`Rejected operations: ${applied.rejectedOps.join(' ')}`]
             : []),
@@ -3493,8 +3579,8 @@ async function executeCollaborationLoopInner(
               orchDiscarded = fresh ?? createIdleRunState(projectId);
               return;
             }
-            if (applied.nextLedger.length > 0) {
-              await db.ledger_items.bulkPut(applied.nextLedger);
+            if (finalLedger.length > 0) {
+              await db.ledger_items.bulkPut(finalLedger);
             }
             await db.rounds.put(updatedRound);
             await putDiscussionMessageInTx(projectId, summaryMsg);

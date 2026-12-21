@@ -15,7 +15,9 @@ import { formatHandoffNotice } from './failover';
 import { formatLedgerForContext } from './ledger';
 import {
   AGENT_COLLAB_PROTOCOL,
+  AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER,
   AGENT_CROSS_REVIEW_PROTOCOL,
+  AGENT_FACTUAL_OBJECTION_PROTOCOL,
   ORCHESTRATOR_LEDGER_PROTOCOL,
 } from './prompts';
 import { wrapUntrustedData } from './untrusted';
@@ -115,12 +117,82 @@ export interface BuildAgentTurnContextInput {
   ledger: LedgerItemRecord[];
   latestSummary: string;
   previousRoundOutputs: RoundAgentOutputRecord[];
+  previousRoundCrossReviewOutputs?: RoundAgentOutputRecord[];
   currentRoundOutputs: RoundAgentOutputRecord[];
   roundNumber: number;
   maxRounds: number;
   contextWindow: number;
   phase?: 'agent_turn' | 'cross_review';
   handoff?: HandoffContextInput | null;
+}
+
+function getOneLineSnippet(text: string, maxLen = 120): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 3).trimEnd()}...`;
+}
+
+function collectReferencedIdsFromTurn(
+  turn: RoundAgentOutputRecord | undefined,
+  target: Set<string>
+): void {
+  if (!turn || turn.status !== 'valid' || !turn.output) return;
+  for (const a of turn.output.agreements) {
+    if (a.ref?.trim()) target.add(a.ref.trim());
+  }
+  for (const o of turn.output.objections) {
+    if (o.target?.trim()) target.add(o.target.trim());
+    if (o.repeats?.trim()) target.add(o.repeats.trim());
+  }
+  for (const p of turn.output.position_changes) {
+    if (p.ref?.trim()) target.add(p.ref.trim());
+  }
+}
+
+export const MAX_AWAITING_RESPONSE_ITEMS = 8;
+
+const AWAITING_SEVERITY_RANK: Record<string, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+export function getAwaitingResponseObjections(
+  agentId: string,
+  ledger: LedgerItemRecord[],
+  previousRoundOutputs: RoundAgentOutputRecord[],
+  previousRoundCrossReviewOutputs?: RoundAgentOutputRecord[]
+): LedgerItemRecord[] {
+  const referenced = new Set<string>();
+  for (const turn of previousRoundOutputs) {
+    if (turn.agent_id === agentId) {
+      collectReferencedIdsFromTurn(turn, referenced);
+    }
+  }
+  if (previousRoundCrossReviewOutputs) {
+    for (const turn of previousRoundCrossReviewOutputs) {
+      if (turn.agent_id === agentId) {
+        collectReferencedIdsFromTurn(turn, referenced);
+      }
+    }
+  }
+  return ledger
+    .filter(
+      (item) =>
+        item.type === 'objection' &&
+        item.status === 'open' &&
+        item.author_agent !== agentId &&
+        !referenced.has(item.id)
+    )
+    .sort((a, b) => {
+      const sevA = AWAITING_SEVERITY_RANK[a.severity ?? ''] ?? 4;
+      const sevB = AWAITING_SEVERITY_RANK[b.severity ?? ''] ?? 4;
+      if (sevA !== sevB) return sevA - sevB;
+      if (a.round !== b.round) return a.round - b.round;
+      if (a.created_at !== b.created_at) return a.created_at - b.created_at;
+      return a.id.localeCompare(b.id);
+    });
 }
 
 /**
@@ -154,8 +226,8 @@ export function buildAgentTurnContext(
   const isCrossReview = input.phase === 'cross_review';
   const baseSystem = buildSystemPrompt(input.agent, input.tagsById, input.agentRules);
   const systemPrompt = isCrossReview
-    ? `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_CROSS_REVIEW_PROTOCOL}`
-    : `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}`;
+    ? `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}\n\n${AGENT_CROSS_REVIEW_PROTOCOL}\n${AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER}`
+    : `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}`;
 
   const handoff = input.handoff ?? null;
   const primaryTagName = input.agent.primary_tag
@@ -206,9 +278,46 @@ export function buildAgentTurnContext(
         formatStructuredOutputs(input.currentRoundOutputs, 'Earlier Agent Outputs')
       );
 
+  const awaitingItems =
+    input.roundNumber >= 2
+      ? getAwaitingResponseObjections(
+          input.agent.id,
+          input.ledger,
+          input.previousRoundOutputs,
+          input.previousRoundCrossReviewOutputs
+        )
+      : [];
+
+  const visibleAwaitingItems = awaitingItems.slice(0, MAX_AWAITING_RESPONSE_ITEMS);
+  const omittedAwaitingCount = Math.max(0, awaitingItems.length - visibleAwaitingItems.length);
+
+  const awaitingInstruction =
+    'For every item listed, either accept it and propose a concrete fix, or rebut it with evidence.';
+
+  const awaitingBlock =
+    visibleAwaitingItems.length > 0
+      ? wrapUntrustedData(
+          'Items Awaiting Your Response',
+          [
+            awaitingInstruction,
+            ...visibleAwaitingItems.map(
+              (item) => `- ${item.id}: ${getOneLineSnippet(item.text)}`
+            ),
+            ...(omittedAwaitingCount > 0
+              ? [`and ${omittedAwaitingCount} more open objections (see ledger)`]
+              : []),
+          ].join('\n')
+        )
+      : null;
+
+  const round2Line =
+    input.roundNumber >= 2
+      ? ` ${awaitingInstruction}`
+      : '';
+
   const roundHeader = isCrossReview
-    ? `Round ${input.roundNumber} of ${input.maxRounds} — Cross-Review Phase. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol and Cross-Review Protocol strictly and return ONLY JSON.`
-    : `Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol strictly and return ONLY JSON.`;
+    ? `Round ${input.roundNumber} of ${input.maxRounds} — Cross-Review Phase. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol and Cross-Review Protocol strictly and return ONLY JSON.${round2Line}`
+    : `Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol strictly and return ONLY JSON.${round2Line}`;
 
   let includeOtherPrevOutputs = true;
   let includeResolvedLedger = true;
@@ -233,8 +342,13 @@ export function buildAgentTurnContext(
     if (handoffNotice) {
       sections.push(handoffNotice);
     }
+    if (awaitingBlock) {
+      sections.push(roundHeader, awaitingBlock, reqBlock, ledgerBlock, summaryBlock);
+    } else {
+      sections.push(roundHeader, reqBlock, ledgerBlock, summaryBlock);
+    }
     if (isCrossReview) {
-      sections.push(roundHeader, reqBlock, ledgerBlock, summaryBlock, currentOutputsBlock);
+      sections.push(currentOutputsBlock);
     } else {
       const prevLabel = handoff
         ? "4. Other Agents' Previous Round Structured Outputs"
@@ -242,7 +356,7 @@ export function buildAgentTurnContext(
       const prevBlock = includeOtherPrevOutputs
         ? wrapUntrustedData(prevLabel, formatStructuredOutputs(otherPrevOutputs, prevLabel))
         : `# ${prevLabel}\n[Omitted for context budget]`;
-      sections.push(roundHeader, reqBlock, ledgerBlock, summaryBlock, prevBlock, currentOutputsBlock);
+      sections.push(prevBlock, currentOutputsBlock);
     }
 
     const ownRecentNum = isCrossReview ? 5 : 6;
@@ -371,6 +485,9 @@ export function computeMinimumHandoffTokens(
     previousRoundOutputs: input.handoff
       ? input.previousRoundOutputs.filter((t) => t.agent_id === input.agent.id)
       : [],
+    previousRoundCrossReviewOutputs: input.handoff
+      ? input.previousRoundCrossReviewOutputs?.filter((t) => t.agent_id === input.agent.id)
+      : undefined,
     ledger: input.ledger.filter((i) => i.status === 'open' || i.status === 'active'),
     handoff: input.handoff
       ? {

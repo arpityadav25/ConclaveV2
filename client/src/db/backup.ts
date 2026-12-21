@@ -611,7 +611,13 @@ export async function importBackup(payload: BackupPayload): Promise<{
           await db.ledger_items.bulkPut(payload.data.ledger_items as LedgerItemRecord[]);
         }
         if (payload.data.rounds && payload.data.rounds.length > 0) {
-          await db.rounds.bulkPut(payload.data.rounds as RoundRecord[]);
+          const normalizedRounds: RoundRecord[] = (payload.data.rounds as RoundRecord[]).map(
+            (r) => ({
+              ...r,
+              coverage_note: typeof r.coverage_note === 'string' ? r.coverage_note : null,
+            })
+          );
+          await db.rounds.bulkPut(normalizedRounds);
         }
       } else {
         const [ledger, rounds] = await Promise.all([

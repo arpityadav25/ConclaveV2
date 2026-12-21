@@ -43,7 +43,33 @@ function getOpenBlockingItemCounts(ledger: LedgerItemRecord[]): {
   return { openObjections, openIssues, total, summary };
 }
 
-function isObjectionDeadlocked(item: LedgerItemRecord): boolean {
+function hasOtherAgentRespondedToObjection(
+  objectionId: string,
+  raisingAgentId: string,
+  rounds: RoundRecord[]
+): boolean {
+  for (const round of rounds) {
+    const turns = [...round.agent_outputs, ...(round.cross_review_outputs ?? [])];
+    for (const turn of turns) {
+      if (turn.status !== 'valid' || !turn.output) continue;
+      if (turn.agent_id === raisingAgentId) continue;
+      const targetedByObjection = turn.output.objections.some(
+        (obj) => obj.target?.trim() === objectionId
+      );
+      if (targetedByObjection) return true;
+      const referencedByPositionChange = turn.output.position_changes.some(
+        (pc) => pc.ref?.trim() === objectionId
+      );
+      if (referencedByPositionChange) return true;
+    }
+  }
+  return false;
+}
+
+function isObjectionDeadlocked(
+  item: LedgerItemRecord,
+  rounds: RoundRecord[]
+): boolean {
   if (item.type !== 'objection' || item.status !== 'open') return false;
   const raisesByAgent = getRaisesByAgent(item);
   for (const [agentId, count] of Object.entries(raisesByAgent)) {
@@ -53,7 +79,9 @@ function isObjectionDeadlocked(item: LedgerItemRecord): boolean {
       Object.prototype.hasOwnProperty.call(item.position_changed_by_agent, agentId)
         ? item.position_changed_by_agent[agentId]
         : item.position_changed_since_last_raise;
-    if (posChanged === false) return true;
+    if (posChanged === false && hasOtherAgentRespondedToObjection(item.id, agentId, rounds)) {
+      return true;
+    }
   }
   return false;
 }
@@ -62,7 +90,10 @@ function isObjectionDeadlocked(item: LedgerItemRecord): boolean {
  * Pure, code-driven exit evaluation executed at the end of every round.
  * Evaluated strictly in order:
  * 1. Deadlock: same agent raised same open objection >= DEADLOCK_REPEAT_THRESHOLD times
- *    with position_changed_since_last_raise === false for that agent's last raise.
+ *    with position_changed_since_last_raise === false for that agent's last raise
+ *    AND at least one OTHER agent has responded to it (an objection targeting its ID
+ *    or a position_change referencing it) without it being resolved.
+ *    An objection that nobody else has answered is "unanswered", not deadlocked.
  * 2. Early exit: allowed ONLY from round max(2, minRounds) onwards, when the round
  *    created NO new objections of severity medium|high|critical, NO turn in the round
  *    was invalid, and (when blockOnOpenItems is true) zero objections and open_issues
@@ -78,7 +109,7 @@ export function evaluateExit(
 ): ExitEvaluation {
   // 1. Deadlock check
   const deadlockedObjectionIds = ledger
-    .filter(isObjectionDeadlocked)
+    .filter((item) => isObjectionDeadlocked(item, rounds))
     .map((item) => item.id);
 
   if (deadlockedObjectionIds.length > 0) {
@@ -86,7 +117,7 @@ export function evaluateExit(
       end: true,
       reason: 'deadlock',
       deadlockedObjectionIds,
-      explanation: `Deadlock detected: objection(s) ${deadlockedObjectionIds.join(', ')} repeated unchanged by the same agent at least ${DEADLOCK_REPEAT_THRESHOLD} times.`,
+      explanation: `Deadlock detected: objection(s) ${deadlockedObjectionIds.join(', ')} repeated unchanged by the same agent at least ${DEADLOCK_REPEAT_THRESHOLD} times after another agent responded without resolving it.`,
     };
   }
 

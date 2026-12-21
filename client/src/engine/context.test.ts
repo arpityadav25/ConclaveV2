@@ -13,9 +13,16 @@ import {
   buildAgentTurnContext,
   buildOrchestratorUpdateContext,
   computeMinimumHandoffTokens,
+  MAX_AWAITING_RESPONSE_ITEMS,
   computeRepairRawCharLimit,
+  getAwaitingResponseObjections,
   resolveContextWindow,
 } from './context';
+import {
+  AGENT_COLLAB_PROTOCOL,
+  AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER,
+  AGENT_FACTUAL_OBJECTION_PROTOCOL,
+} from './prompts';
 
 const baseAgent: AgentRecord = {
   id: 'a1',
@@ -521,3 +528,290 @@ test('buildOrchestratorUpdateContext labels initial and cross-review phases when
     assert.ok(built.messages[1].content.includes('LGTM'));
   }
 });
+
+test('awaiting-response section lists only unreferenced open objections by other agents in Round 2+ and is non-trimmable', () => {
+  const unreferencedObj: LedgerItemRecord = {
+    id: 'O-002',
+    project_id: 'p1',
+    type: 'objection',
+    text: 'Unanswered cost objection raised by Critic.',
+    author_agent: 'a2',
+    author_name: 'Critic',
+    round: 1,
+    severity: 'high',
+    status: 'open',
+    created_at: 1,
+    updated_round: 1,
+  };
+  const alreadyReferencedObj: LedgerItemRecord = {
+    id: 'O-003',
+    project_id: 'p1',
+    type: 'objection',
+    text: 'Already referenced in previous cross-review.',
+    author_agent: 'a2',
+    author_name: 'Critic',
+    round: 1,
+    severity: 'medium',
+    status: 'open',
+    created_at: 2,
+    updated_round: 1,
+  };
+  const ownObj: LedgerItemRecord = {
+    id: 'O-004',
+    project_id: 'p1',
+    type: 'objection',
+    text: 'Own objection should not be listed.',
+    author_agent: 'a1',
+    author_name: 'Architect',
+    round: 1,
+    severity: 'medium',
+    status: 'open',
+    created_at: 3,
+    updated_round: 1,
+  };
+  const prevCross: RoundAgentOutputRecord[] = [
+    {
+      agent_id: 'a1',
+      agent_name: 'Architect',
+      primary_tag: 'Architect',
+      model_used: 'M1',
+      position: 0,
+      status: 'valid',
+      output: {
+        agreements: [],
+        objections: [],
+        proposals: [],
+        position_changes: [{ ref: 'O-003', change: 'revised', note: 'Addressed.' }],
+      },
+      validation_error: null,
+      raw_response: '{}',
+      tokens_in: 1,
+      tokens_out: 1,
+      latency_ms: 1,
+      created_at: 100,
+    },
+  ];
+
+  const awaiting = getAwaitingResponseObjections('a1', [unreferencedObj, alreadyReferencedObj, ownObj], [], prevCross);
+  assert.deepEqual(awaiting.map((i) => i.id), ['O-002']);
+
+  // Round 1 does NOT include awaiting-response section
+  const r1 = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: [unreferencedObj],
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 1,
+    maxRounds: 5,
+    contextWindow: 16_000,
+  });
+  assert.equal(r1.ok, true);
+  if (r1.ok) {
+    assert.equal(r1.messages[1].content.includes('Items Awaiting Your Response'), false);
+  }
+
+  // Round 2 includes awaiting-response block + instruction even under tight trim budget
+  const minTokens = computeMinimumHandoffTokens({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: [unreferencedObj, alreadyReferencedObj, ownObj],
+    latestSummary: 'Long summary '.repeat(60),
+    previousRoundOutputs: [],
+    previousRoundCrossReviewOutputs: prevCross,
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+    handoff: { previousModelName: 'Old Model', step: 'agent_turn' },
+  });
+  const r2Tight = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: [unreferencedObj, alreadyReferencedObj, ownObj],
+    latestSummary: 'Long summary '.repeat(60),
+    previousRoundOutputs: [],
+    previousRoundCrossReviewOutputs: prevCross,
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+    contextWindow: Math.ceil((minTokens + 40) / 0.8),
+    handoff: { previousModelName: 'Old Model', step: 'agent_turn' },
+  });
+  assert.equal(r2Tight.ok, true);
+  if (r2Tight.ok) {
+    const usr = r2Tight.messages[1].content;
+    assert.ok(usr.includes('Items Awaiting Your Response'));
+    assert.ok(usr.includes('O-002: Unanswered cost objection raised by Critic.'));
+    assert.ok(usr.includes('either accept it and propose a concrete fix, or rebut it with evidence'));
+    assert.equal(usr.includes('O-003: Already referenced'), false);
+    assert.equal(usr.includes('O-004: Own objection'), false);
+  }
+});
+
+test('factual-objection protocol constants are appended without changing AGENT_COLLAB_PROTOCOL', () => {
+  assert.equal(
+    AGENT_COLLAB_PROTOCOL.includes('Factual & Numeric Objections'),
+    false,
+    'Existing AGENT_COLLAB_PROTOCOL text must remain unchanged'
+  );
+  assert.ok(AGENT_FACTUAL_OBJECTION_PROTOCOL.includes('concrete estimate'));
+  assert.ok(AGENT_FACTUAL_OBJECTION_PROTOCOL.includes('no web access'));
+  assert.ok(AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER.includes('estimate'));
+
+  const initial = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: [],
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+    contextWindow: 16_000,
+    phase: 'agent_turn',
+  });
+  assert.equal(initial.ok, true);
+  if (initial.ok) {
+    assert.ok(initial.messages[0].content.includes(AGENT_COLLAB_PROTOCOL));
+    assert.ok(initial.messages[0].content.includes(AGENT_FACTUAL_OBJECTION_PROTOCOL));
+  }
+
+  const cross = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: [],
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+    contextWindow: 16_000,
+    phase: 'cross_review',
+  });
+  assert.equal(cross.ok, true);
+  if (cross.ok) {
+    assert.ok(cross.messages[0].content.includes(AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER));
+  }
+});
+
+test('awaiting-response section caps at 8 items sorted by severity then oldest first and counts toward handoff budget', () => {
+  assert.equal(MAX_AWAITING_RESPONSE_ITEMS, 8);
+  const makeObj = (
+    id: string,
+    severity: 'critical' | 'high' | 'medium' | 'low',
+    round: number,
+    createdAt: number
+  ): LedgerItemRecord => ({
+    id,
+    project_id: 'p1',
+    type: 'objection',
+    text: `Objection ${id} (${severity}, R${round}).`,
+    author_agent: 'a2',
+    author_name: 'Critic',
+    round,
+    severity,
+    status: 'open',
+    created_at: createdAt,
+    updated_round: round,
+  });
+
+  const twelve: LedgerItemRecord[] = [
+    makeObj('O-012', 'low', 1, 100),
+    makeObj('O-011', 'low', 2, 200),
+    makeObj('O-010', 'low', 3, 300),
+    makeObj('O-009', 'medium', 2, 250),
+    makeObj('O-008', 'medium', 1, 150),
+    makeObj('O-007', 'medium', 3, 350),
+    makeObj('O-006', 'high', 2, 210),
+    makeObj('O-005', 'high', 1, 120),
+    makeObj('O-004', 'high', 1, 110),
+    makeObj('O-003', 'critical', 2, 220),
+    makeObj('O-002', 'critical', 1, 130),
+    makeObj('O-001', 'critical', 1, 105),
+  ];
+
+  const sorted = getAwaitingResponseObjections('a1', twelve, []);
+  assert.equal(sorted.length, 12);
+  assert.deepEqual(
+    sorted.slice(0, 8).map((i) => i.id),
+    ['O-001', 'O-002', 'O-003', 'O-004', 'O-005', 'O-006', 'O-008', 'O-009']
+  );
+
+  const built = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: twelve,
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+    contextWindow: 16_000,
+  });
+  assert.equal(built.ok, true);
+  if (built.ok) {
+    const usr = built.messages[1].content;
+    const blockMatch = usr.match(/Items Awaiting Your Response[\s\S]*?<\/untrusted_data[^>]*>/);
+    assert.ok(blockMatch, 'Items Awaiting Your Response block must exist');
+    const block = blockMatch[0];
+    const listedIds = [...block.matchAll(/^- (O-\d+):/gm)].map((m) => m[1]);
+    assert.deepEqual(listedIds, [
+      'O-001',
+      'O-002',
+      'O-003',
+      'O-004',
+      'O-005',
+      'O-006',
+      'O-008',
+      'O-009',
+    ]);
+    assert.ok(block.includes('and 4 more open objections (see ledger)'));
+    assert.equal(block.includes('O-007:'), false);
+    assert.equal(block.includes('O-012:'), false);
+  }
+
+  // Verify capped awaiting block contributes to computeMinimumHandoffTokens
+  const minNoAwaiting = computeMinimumHandoffTokens({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: twelve,
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 1,
+    maxRounds: 5,
+  });
+  const minWithAwaiting = computeMinimumHandoffTokens({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: twelve,
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+  });
+  assert.ok(
+    minWithAwaiting > minNoAwaiting,
+    `Expected Round 2 minimum handoff tokens (${minWithAwaiting}) > Round 1 (${minNoAwaiting})`
+  );
+});
+
+
