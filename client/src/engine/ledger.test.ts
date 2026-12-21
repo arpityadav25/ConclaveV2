@@ -1842,13 +1842,22 @@ test('checkSummaryLedgerConsistency flags mismatched closing claims without muta
   );
 
   // 4) Required sample sentence 1: "O-002 was formally withdrawn as a duplicate of O-003."
+  //    O-003 follows "duplicate of" so it is ignored; O-002 is flagged if open and O-003 is never flagged.
   const withdrawnO002: LedgerItemRecord = { ...resolvedObj, status: 'withdrawn' };
+  const openO002: LedgerItemRecord = { ...resolvedObj, status: 'open' };
+  assert.equal(
+    checkSummaryLedgerConsistency('O-002 was formally withdrawn as a duplicate of O-003.', [
+      openO002,
+      openObj3,
+    ]),
+    'Summary says O-002 withdrawn but ledger shows open'
+  );
   assert.equal(
     checkSummaryLedgerConsistency('O-002 was formally withdrawn as a duplicate of O-003.', [
       withdrawnO002,
       openObj3,
     ]),
-    'Summary says O-003 withdrawn but ledger shows open'
+    null
   );
   assert.equal(
     checkSummaryLedgerConsistency('O-002 was formally withdrawn as a duplicate of O-003.', [
@@ -1858,7 +1867,44 @@ test('checkSummaryLedgerConsistency flags mismatched closing claims without muta
     null
   );
 
-  // 5) Required sample sentence 2: "The team resolved all active objections." (no ledger IDs)
+  // 5) Direct resolution claim on O-003 still flags O-003 when open
+  assert.equal(
+    checkSummaryLedgerConsistency('O-003 was resolved.', [withdrawnO002, openObj3]),
+    'Summary says O-003 resolved but ledger shows open'
+  );
+
+  // 6) Other reference phrases ("in favor of", "in favour of", "merged into", "superseded by", "replaced by", "same as")
+  const proposal1: LedgerItemRecord = {
+    ...openObj,
+    id: 'P-001',
+    type: 'proposal',
+    status: 'rejected',
+  };
+  const proposal2: LedgerItemRecord = {
+    ...openObj,
+    id: 'P-002',
+    type: 'proposal',
+    status: 'open',
+  };
+  for (const phrase of [
+    'P-001 was rejected in favor of P-002.',
+    'P-001 was rejected in favour of P-002.',
+    'P-001 was merged into P-002.',
+    'P-001 was superseded by P-002.',
+    'P-001 was replaced by P-002.',
+    'P-001 was closed as the same as P-002.',
+  ]) {
+    assert.equal(checkSummaryLedgerConsistency(phrase, [proposal1, proposal2]), null, phrase);
+  }
+  assert.equal(
+    checkSummaryLedgerConsistency(
+      'P-001 was rejected in favor of P-002.',
+      [{ ...proposal1, status: 'open' }, proposal2]
+    ),
+    'Summary says P-001 rejected but ledger shows open'
+  );
+
+  // 7) Required sample sentence 2: "The team resolved all active objections." (no ledger IDs)
   assert.equal(
     checkSummaryLedgerConsistency('The team resolved all active objections.', [
       openObj,

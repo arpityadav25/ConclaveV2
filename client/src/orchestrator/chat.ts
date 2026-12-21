@@ -54,19 +54,67 @@ const activeProposalClaims = new Set<string>();
 export const REQUIREMENTS_APPROVAL_GUARD_PREFIX =
   'Note: nothing was changed. Requirements are approved only by you in the Requirements tab.';
 
-const REPLY_GUARD_NEGATION_RE =
-  /\b(?:cannot|can't|can not|won't|will not|do not|don't|did not|didn't|never|unable to|not able to|nothing (?:was|has been)|neither|not (?:recorded|saved|locked|approved|confirmed|updated)|haven't|hasn't|wasn't|weren't)\b/i;
+const REPLY_GUARD_NEGATION_WORDS = new Set([
+  'not',
+  'never',
+  "haven't",
+  "hasn't",
+  "can't",
+  'cannot',
+  "didn't",
+  "don't",
+  "won't",
+  "isn't",
+  "aren't",
+  "wasn't",
+  "weren't",
+  'unable',
+  'nothing',
+  'neither',
+  'nor',
+]);
 
-const REPLY_GUARD_FIRST_PERSON_RE =
-  /\b(?:i(?:'ve|'d|\s+have|\s+just|\s+already|\s+now)?|we(?:'ve|\s+have|\s+just|\s+already|\s+now)?)\s+(?:also\s+)?(?:(?:recorded|saved|approved|confirmed|updated)\b[^.!?;\n]*?\b(?:approval|confirmation|requirements?|draft|final\s+output|lock(?:-?in)?)\b|locked(?:\s+in)?\b)/i;
+function hasNegationWithinThreeWordsBefore(sentence: string, verbIndex: number): boolean {
+  if (verbIndex <= 0) return false;
+  const prefix = sentence.slice(0, verbIndex);
+  const words = prefix.toLowerCase().match(/[a-z0-9]+(?:'[a-z]+)?/g) ?? [];
+  return words.slice(-3).some((word) => REPLY_GUARD_NEGATION_WORDS.has(word));
+}
+
+const REPLY_GUARD_CLAIM_TARGETS =
+  '(?:approval|confirmation|requirements?|draft|final\\s+output|lock(?:-?in)?)';
+
+const REPLY_GUARD_FIRST_PERSON_MODIFIERS =
+  "(?:'ve|'d|'m|'re|\\s+(?:have|had|am|are|was|were|did|do|can|could|will|would|just|already|now|also|officially|formally|not|never|cannot|can't|can\\s+not|haven't|hasn't|didn't|did\\s+not|don't|do\\s+not|won't|will\\s+not|unable\\s+to|not\\s+able\\s+to))";
+
+const REPLY_GUARD_FIRST_PERSON_RE = new RegExp(
+  `\\b(?:i|we)${REPLY_GUARD_FIRST_PERSON_MODIFIERS}*\\s+(?:(?<verb>(?:recorded|saved|approved|confirmed|updated|finalized|registered|logged|set|record|save|approve|confirm|update|finalize|register|log))\\b[^.!?;\\n]*?\\b${REPLY_GUARD_CLAIM_TARGETS}\\b|(?<lockVerb>locked(?:\\s+in)?|lock\\s+in)\\b)`,
+  'gi'
+);
 
 const REPLY_GUARD_PASSIVE_NOW_RE =
-  /\b(?:your\s+|the\s+|these\s+)?(?:approval|confirmation|requirements?|draft|final\s+output)\s+(?:(?:has|have)\s+been|(?:is|are)\s+(?:now|already|officially|formally))\s+(?:recorded|saved|locked(?:\s+in)?|approved|confirmed|updated)\b/i;
+  /\b(?:(?:your\s+|the\s+|these\s+)?(?:approval|confirmation|requirements?|draft|final\s+output)\s+(?:(?:has|have)(?:\s+(?:not|never|now|already|just))?\s+been|(?:is|are)\s+(?:(?:not|never)\s+)?(?:now|already|officially|formally))\s+(?<verb1>recorded|saved|locked(?:\s+in)?|approved|confirmed|updated|finalized|registered|logged|set)\b|(?:(?:is|are)\s+(?:(?:not|never)\s+)?now\s+(?<verb2>locked(?:\s+in)?|approved|recorded|confirmed|saved|updated|finalized|registered|logged|set)|(?:has|have)(?:\s+(?:not|never))?\s+been\s+(?<verb3>approved|locked(?:\s+in)?|recorded|confirmed|saved|updated|finalized|registered|logged|set))\b(?!\s+(?:only\s+)?(?:by\s+(?:you|the\s+user)|in\s+the\s+Requirements\s+tab|when\s+you|once\s+you)))/gi;
 
 const REPLY_GUARD_PASSIVE_PLAIN_RE =
-  /\b(?:your\s+|the\s+)?(?:approval|confirmation|requirements?|draft|final\s+output)\s+(?:is|are)\s+(?:recorded|saved|locked(?:\s+in)?|approved|confirmed|updated)\b(?!\s+(?:only\s+)?(?:by\s+(?:you|the\s+user)|in\s+the\s+Requirements\s+tab|when\s+you|once\s+you))/i;
+  /\b(?:your\s+|the\s+)?(?:approval|confirmation|requirements?|draft|final\s+output)\s+(?:is|are)\s+(?:(?:not|never)\s+)?(?<verb>recorded|saved|locked(?:\s+in)?|approved|confirmed|updated|finalized|registered|logged|set(?!\s+(?:to|as|for|up)\b))\b(?!\s+(?:only\s+)?(?:by\s+(?:you|the\s+user)|in\s+the\s+Requirements\s+tab|when\s+you|once\s+you))/gi;
 
 const REPLY_GUARD_CONDITIONAL_START_RE = /^(?:if|when|once)\s+you\b/i;
+
+function sentenceHasUnnegatedMatch(sentence: string, pattern: RegExp): boolean {
+  pattern.lastIndex = 0;
+  for (const match of sentence.matchAll(pattern)) {
+    const groups = match.groups ?? {};
+    const verbText =
+      groups.verb ?? groups.lockVerb ?? groups.verb1 ?? groups.verb2 ?? groups.verb3 ?? '';
+    const matchIndex = match.index ?? 0;
+    const relativeVerbIndex = verbText ? match[0].toLowerCase().lastIndexOf(verbText.toLowerCase()) : 0;
+    const verbIndex = matchIndex + Math.max(0, relativeVerbIndex);
+    if (!hasNegationWithinThreeWordsBefore(sentence, verbIndex)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function claimsRequirementsApprovalAction(text: string): boolean {
   const cleaned = text.trim();
@@ -78,12 +126,11 @@ export function claimsRequirementsApprovalAction(text: string): boolean {
 
   for (const sentence of sentences) {
     if (sentence.startsWith(REQUIREMENTS_APPROVAL_GUARD_PREFIX)) continue;
-    if (REPLY_GUARD_NEGATION_RE.test(sentence)) continue;
     if (
-      REPLY_GUARD_FIRST_PERSON_RE.test(sentence) ||
-      REPLY_GUARD_PASSIVE_NOW_RE.test(sentence) ||
+      sentenceHasUnnegatedMatch(sentence, REPLY_GUARD_FIRST_PERSON_RE) ||
+      sentenceHasUnnegatedMatch(sentence, REPLY_GUARD_PASSIVE_NOW_RE) ||
       (!REPLY_GUARD_CONDITIONAL_START_RE.test(sentence) &&
-        REPLY_GUARD_PASSIVE_PLAIN_RE.test(sentence))
+        sentenceHasUnnegatedMatch(sentence, REPLY_GUARD_PASSIVE_PLAIN_RE))
     ) {
       return true;
     }

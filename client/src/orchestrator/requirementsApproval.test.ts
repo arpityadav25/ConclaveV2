@@ -70,6 +70,7 @@ const {
   getUnconfirmedVersionBannerText,
   validateRequirementsContent,
 } = await import('@/orchestrator/requirementsLogic');
+const { UnconfirmedVersionBanner } = await import('@/pages/RequirementsPage');
 
 function makeSampleContent(overrides: Partial<RequirementsContent> = {}): RequirementsContent {
   return {
@@ -451,9 +452,19 @@ test('chat reply guard detects false approval/lock claims, skips normal guidance
   // Matching false claims
   const shouldTrigger = [
     'I have recorded your approval to lock in the requirements.',
+    'I have recorded your approval',
+    "I've locked in your requirements, so nothing was lost",
     "I've locked in the requirements for you.",
     'Requirements are now locked.',
+    'It is now locked.',
+    'They are now approved.',
     'Approval has been recorded.',
+    'It has been approved.',
+    'It has been locked.',
+    'I finalized your requirements.',
+    'I registered your approval.',
+    'I logged your confirmation.',
+    "I've set your requirements.",
     'I saved your confirmation and approved v1.',
     'Your requirements have been updated.',
   ];
@@ -461,13 +472,20 @@ test('chat reply guard detects false approval/lock claims, skips normal guidance
     assert.equal(claimsRequirementsApprovalAction(phrase), true, `Expected trigger for: ${phrase}`);
   }
 
-  // Normal informational / non-claiming sentences MUST NOT trigger
+  // Normal informational / negated / non-claiming sentences MUST NOT trigger
   const shouldNotTrigger = [
     'Approval is done in the Requirements tab.',
+    'approval is done in the Requirements tab',
     'Requirements are approved only by you in the Requirements tab.',
+    'I cannot approve requirements',
     'I cannot approve or lock in your requirements.',
+    "I haven't finalized your requirements yet.",
+    "I didn't lock in the requirements.",
+    'I am unable to approve the draft.',
+    'Requirements have not been approved.',
     'You can click Edit draft and Approve version in the Requirements tab.',
     'Nothing was saved yet — use Save draft when ready.',
+    'Final Output is set to Markdown.',
     'I have recorded those preferences as unconfirmed assumptions.',
     'If you approve the draft, your requirements are updated for the team.',
   ];
@@ -626,12 +644,71 @@ test('Requirements banner and Approve dialog warn only when Final Output or assu
   assert.ok(dialogHtml.includes('unconfirmed-requirements notice'));
   assert.ok(dialogHtml.includes('Approve version'));
 
-  // RequirementsPage wires both banner + Start new draft button and dialog description helper
+  // When a draft already exists, banner points to that draft and selects it without cloning
+  assert.equal(
+    getUnconfirmedVersionBannerText(
+      { status: 'approved', content: unconfirmedContent },
+      { version: 2 }
+    ),
+    'Final Output and 2 assumption(s) are still unconfirmed. A draft (v2) is waiting. Open it to confirm them.'
+  );
+  assert.equal(
+    getUnconfirmedVersionBannerText(
+      { status: 'approved', content: { ...unconfirmedContent, assumptions: [] } },
+      { version: 3 }
+    ),
+    'Final Output is still unconfirmed. A draft (v3) is waiting. Open it to confirm them.'
+  );
+
+  let selectedDraftId: string | null = null;
+  let createRevisionCalls = 0;
+  const withDraftElement = UnconfirmedVersionBanner({
+    selected: { status: 'approved', content: unconfirmedContent },
+    draftVersion: { id: 'req-draft-v2', version: 2 },
+    creatingRevision: false,
+    requirementsLocked: false,
+    onSelectDraft: (draftId) => {
+      selectedDraftId = draftId;
+    },
+    onCreateRevision: () => {
+      createRevisionCalls += 1;
+    },
+  });
+  assert.ok(withDraftElement);
+  const withDraftHtml = renderToStaticMarkup(withDraftElement);
+  assert.ok(withDraftHtml.includes('A draft (v2) is waiting. Open it to confirm them.'));
+  assert.ok(withDraftHtml.includes('Open draft v2'));
+  assert.equal(withDraftHtml.includes('Start new draft'), false);
+
+  // Trigger the rendered button's onClick directly and verify no clone is requested
+  const findButton = (node: unknown): { props: { onClick?: () => void } } | null => {
+    if (!node || typeof node !== 'object') return null;
+    const el = node as { type?: unknown; props?: { children?: unknown; onClick?: () => void } };
+    if (el.type === 'button' && el.props) return el as { props: { onClick?: () => void } };
+    const children = el.props?.children;
+    if (Array.isArray(children)) {
+      for (const child of children) {
+        const hit = findButton(child);
+        if (hit) return hit;
+      }
+    } else if (children) {
+      return findButton(children);
+    }
+    return null;
+  };
+  const openDraftBtn = findButton(withDraftElement);
+  assert.ok(openDraftBtn?.props.onClick);
+  openDraftBtn!.props.onClick!();
+  assert.equal(selectedDraftId, 'req-draft-v2');
+  assert.equal(createRevisionCalls, 0);
+
+  // RequirementsPage wires banner component, existing-draft handling, and dialog description helper
   const reqPageSrc = fs.readFileSync(
     path.resolve('client/src/pages/RequirementsPage.tsx'),
     'utf8'
   );
-  assert.ok(reqPageSrc.includes('getUnconfirmedVersionBannerText(selected)'));
+  assert.ok(reqPageSrc.includes('getUnconfirmedVersionBannerText(selected, draftVersion)'));
+  assert.ok(reqPageSrc.includes('<UnconfirmedVersionBanner'));
   assert.ok(reqPageSrc.includes('buildApproveDialogDescription(selected, approvedVersion)'));
 });
 

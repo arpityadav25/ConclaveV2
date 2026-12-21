@@ -22,19 +22,27 @@ export function isFinalOutputConfirmed(
 }
 
 export function getUnconfirmedVersionBannerText(
-  record: { status: string; content: RequirementsContent } | null | undefined
+  record: { status: string; content: RequirementsContent } | null | undefined,
+  existingDraft?: { version: number } | null
 ): string | null {
   if (!record || record.status === 'draft') return null;
   const finalOutputUnconfirmed = !isFinalOutputConfirmed(record.content);
   const assumptionsCount = record.content.assumptions.length;
   if (!finalOutputUnconfirmed && assumptionsCount === 0) return null;
+
+  const actionSentence = existingDraft
+    ? `A draft (v${existingDraft.version}) is waiting. Open it to confirm them.`
+    : finalOutputUnconfirmed && assumptionsCount === 0
+      ? 'Start new draft to confirm it.'
+      : 'Start new draft to confirm them.';
+
   if (finalOutputUnconfirmed && assumptionsCount > 0) {
-    return `Final Output and ${assumptionsCount} assumption(s) are still unconfirmed. Start new draft to confirm them.`;
+    return `Final Output and ${assumptionsCount} assumption(s) are still unconfirmed. ${actionSentence}`;
   }
   if (finalOutputUnconfirmed) {
-    return 'Final Output is still unconfirmed. Start new draft to confirm it.';
+    return `Final Output is still unconfirmed. ${actionSentence}`;
   }
-  return `${assumptionsCount} assumption(s) are still unconfirmed. Start new draft to confirm them.`;
+  return `${assumptionsCount} assumption(s) are still unconfirmed. ${actionSentence}`;
 }
 
 export function buildApproveDialogDescription(

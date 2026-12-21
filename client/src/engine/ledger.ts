@@ -1192,6 +1192,23 @@ export function formatLedgerForContext(
 const SUMMARY_CLOSING_WORD_RE =
   /\b(resolved|withdrawn|closed|accepted|rejected|merged|superseded)\b/i;
 const SUMMARY_LEDGER_ID_RE = /\b([DIPO]-\d{3})\b/g;
+const SUMMARY_REFERENCE_PREFIX_RE =
+  /\b(?:duplicate\s+of|in\s+favou?r\s+of|merged\s+into|superseded\s+by|replaced\s+by|same\s+as)\b/gi;
+
+function isFollowingReferencePhrase(sentence: string, idIndex: number): boolean {
+  const prefix = sentence.slice(0, idIndex);
+  SUMMARY_REFERENCE_PREFIX_RE.lastIndex = 0;
+  let lastPhraseEnd = -1;
+  for (const match of prefix.matchAll(SUMMARY_REFERENCE_PREFIX_RE)) {
+    lastPhraseEnd = (match.index ?? 0) + match[0].length;
+  }
+  if (lastPhraseEnd < 0) return false;
+  const between = prefix.slice(lastPhraseEnd);
+  if (/[;:]/.test(between)) return false;
+  if (SUMMARY_CLOSING_WORD_RE.test(between)) return false;
+  if (/,\s*(?:and|but|while)?\s*$/i.test(between)) return false;
+  return true;
+}
 
 /**
  * Pure consistency check run after round ledger updates:
@@ -1222,6 +1239,7 @@ export function checkSummaryLedgerConsistency(
 
     for (const match of sentence.matchAll(SUMMARY_LEDGER_ID_RE)) {
       const id = match[1];
+      if (isFollowingReferencePhrase(sentence, match.index ?? 0)) continue;
       if (seenIds.has(id)) continue;
       const item = byId.get(id);
       if (!item) continue;

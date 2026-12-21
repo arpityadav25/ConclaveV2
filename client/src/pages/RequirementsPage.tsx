@@ -67,6 +67,54 @@ function createdByLabel(createdBy: RequirementRecord['created_by']): string | nu
 const LOCKED_ACTION_TITLE =
   'Locked while a team review is running or paused. Stop or reset the review on the Collaboration page first.';
 
+export interface UnconfirmedVersionBannerProps {
+  selected: { status: string; content: RequirementsContent } | null | undefined;
+  draftVersion: { id: string; version: number } | null | undefined;
+  creatingRevision: boolean;
+  requirementsLocked: boolean;
+  onSelectDraft: (draftId: string) => void;
+  onCreateRevision: () => void;
+}
+
+export function UnconfirmedVersionBanner({
+  selected,
+  draftVersion,
+  creatingRevision,
+  requirementsLocked,
+  onSelectDraft,
+  onCreateRevision,
+}: UnconfirmedVersionBannerProps) {
+  const unconfirmedBanner = getUnconfirmedVersionBannerText(selected, draftVersion);
+  if (!unconfirmedBanner) return null;
+  return (
+    <div className="notice-warn flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm">
+      <span>{unconfirmedBanner}</span>
+      {draftVersion ? (
+        <button
+          type="button"
+          onClick={() => onSelectDraft(draftVersion.id)}
+          className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+        >
+          <span>Open draft v{draftVersion.version}</span>
+        </button>
+      ) : (
+        <LoadingButton
+          type="button"
+          loading={creatingRevision}
+          loadingLabel="Starting draft..."
+          idleIcon={<Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+          disabled={requirementsLocked}
+          title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+          onClick={onCreateRevision}
+          className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+        >
+          Start new draft
+        </LoadingButton>
+      )}
+    </div>
+  );
+}
+
 function formatDate(ts: number): string {
   return new Date(ts).toLocaleString(undefined, {
     month: 'short',
@@ -663,27 +711,18 @@ export function RequirementsPage({
                 </div>
               </div>
 
-              {(() => {
-                const unconfirmedBanner = getUnconfirmedVersionBannerText(selected);
-                if (!unconfirmedBanner) return null;
-                return (
-                  <div className="notice-warn flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm">
-                    <span>{unconfirmedBanner}</span>
-                    <LoadingButton
-                      type="button"
-                      loading={creatingRevision}
-                      loadingLabel="Starting draft..."
-                      idleIcon={<Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-                      disabled={requirementsLocked}
-                      title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
-                      onClick={() => void handleCreateRevision()}
-                      className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-                    >
-                      Start new draft
-                    </LoadingButton>
-                  </div>
-                );
-              })()}
+              <UnconfirmedVersionBanner
+                selected={selected}
+                draftVersion={draftVersion}
+                creatingRevision={creatingRevision}
+                requirementsLocked={requirementsLocked}
+                onSelectDraft={(draftId) => {
+                  setSelectedId(draftId);
+                  setEditing(false);
+                  setFeedback(null);
+                }}
+                onCreateRevision={() => void handleCreateRevision()}
+              />
 
               {editing ? (
                 <form onSubmit={saveDraftEdits} className="space-y-4">
