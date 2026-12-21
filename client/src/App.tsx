@@ -27,6 +27,7 @@ import {
   getCollabTestMode,
   isRequirementsLockedByRun,
   setCollabTestMode,
+  subscribeToProjectRun,
 } from '@/engine';
 import { clearExpiredCooldowns, listModels } from '@/providers';
 import { listTags } from '@/tags';
@@ -64,6 +65,8 @@ export function App() {
   const [authState, setAuthState] = useState<AuthSessionState | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const selectSeqRef = useRef(0);
+  const lockCheckSeqRef = useRef(0);
+  const activeProjectIdRef = useRef<string | null>(null);
 
   const [activeRoute, setActiveRoute] = useState<NavRoute>('agents');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -133,17 +136,23 @@ export function App() {
       allProjects.find((p) => p.id === candidateId) ?? allProjects[0] ?? null;
 
     if (validProject) {
+      const lockSeq = ++lockCheckSeqRef.current;
+      activeProjectIdRef.current = validProject.id;
       setActiveProjectId(validProject.id);
       const [projAgents, reqLocked] = await Promise.all([
         listProjectAgents(validProject.id),
         isRequirementsLockedByRun(validProject.id),
       ]);
       setAgents(projAgents);
-      setRequirementsLocked(reqLocked);
+      if (lockCheckSeqRef.current === lockSeq && activeProjectIdRef.current === validProject.id) {
+        setRequirementsLocked(reqLocked);
+      }
       if (savedProj !== validProject.id) {
         await setSetting(SETTING_KEYS.ACTIVE_PROJECT_ID, validProject.id);
       }
     } else {
+      lockCheckSeqRef.current += 1;
+      activeProjectIdRef.current = null;
       setActiveProjectId(null);
       setAgents([]);
       setRequirementsLocked(false);
@@ -252,8 +261,39 @@ export function App() {
     await setSetting(SETTING_KEYS.THEME, next);
   }
 
+  const syncRequirementsLock = useCallback(async (projectId: string) => {
+    const seq = ++lockCheckSeqRef.current;
+    try {
+      const locked = await isRequirementsLockedByRun(projectId);
+      if (lockCheckSeqRef.current === seq && activeProjectIdRef.current === projectId) {
+        setRequirementsLocked(locked);
+      }
+    } catch {
+      // Keep current lock state if the transient read fails; backend guards still enforce it.
+    }
+  }, []);
+
+  useEffect(() => {
+    activeProjectIdRef.current = activeProjectId;
+    if (!activeProjectId) return;
+    return subscribeToProjectRun(activeProjectId, (_snapshot, changedStores) => {
+      if (changedStores.includes('run_state') || changedStores.includes('workspace')) {
+        void syncRequirementsLock(activeProjectId);
+      }
+    });
+  }, [activeProjectId, syncRequirementsLock]);
+
+  useEffect(() => {
+    if (!activeProjectId) return;
+    if (activeRoute === 'requirements' || activeRoute === 'chat') {
+      void syncRequirementsLock(activeProjectId);
+    }
+  }, [activeProjectId, activeRoute, syncRequirementsLock]);
+
   async function handleSelectProject(projectId: string) {
     const seq = ++selectSeqRef.current;
+    const lockSeq = ++lockCheckSeqRef.current;
+    activeProjectIdRef.current = projectId;
     setActiveProjectId(projectId);
     await setSetting(SETTING_KEYS.ACTIVE_PROJECT_ID, projectId);
     const [projAgents, reqLocked] = await Promise.all([
@@ -262,7 +302,9 @@ export function App() {
     ]);
     if (selectSeqRef.current !== seq) return;
     setAgents(projAgents);
-    setRequirementsLocked(reqLocked);
+    if (lockCheckSeqRef.current === lockSeq && activeProjectIdRef.current === projectId) {
+      setRequirementsLocked(reqLocked);
+    }
   }
 
   async function handleToggleCollabTestMode(enabled: boolean) {
