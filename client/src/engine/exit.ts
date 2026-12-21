@@ -1,5 +1,9 @@
 import type { LedgerItemRecord, RoundRecord, RunEndReason } from '@/db/types';
-import { getRaisesByAgent } from './ledger';
+import {
+  getOpenAuthorObjectionIdsForRound,
+  getRaisesByAgent,
+  isObjectionOpenAtEndOfRound,
+} from './ledger';
 
 export const DEADLOCK_REPEAT_THRESHOLD = 2;
 
@@ -174,6 +178,20 @@ export function evaluateExit(
         const validCross = crossOutputs.filter((t) => t.status === 'valid');
         const objecting = validCross.filter((t) => t.output?.sign_off?.verdict === 'object');
         const missing = validCross.filter((t) => !t.output?.sign_off);
+        const conflicted = validCross.filter((t) => {
+          if (t.output?.sign_off?.verdict !== 'approve') return false;
+          const ownOpen = getOpenAuthorObjectionIdsForRound(ledger, t.agent_id, roundNumber);
+          if (ownOpen.length > 0) return true;
+          const maintainsOpenObjection = (t.output.position_changes ?? []).some((pc) => {
+            if (pc.change !== 'maintained') return false;
+            const ref = pc.ref?.trim();
+            if (!ref) return false;
+            const item = ledger.find((i) => i.id === ref && i.type === 'objection');
+            return item ? isObjectionOpenAtEndOfRound(item, roundNumber) : false;
+          });
+          if (maintainsOpenObjection) return true;
+          return false;
+        });
         if (objecting.length === 1) {
           blockParts.push(`${objecting[0].agent_name} objected at sign-off`);
         } else if (objecting.length > 1) {
@@ -181,6 +199,11 @@ export function evaluateExit(
         }
         if (missing.length > 0) {
           blockParts.push(`${missing.length} missing sign-off`);
+        }
+        if (conflicted.length === 1) {
+          blockParts.push(`${conflicted[0].agent_name} approved despite open objection`);
+        } else if (conflicted.length > 1) {
+          blockParts.push(`${conflicted.length} agents approved despite open objections`);
         }
       }
 

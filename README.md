@@ -1,6 +1,15 @@
 # Conclave
 
-Conclave is a local-first, multi-agent planning workspace with four core stages: **Orchestrator Chat**, **Requirements**, **Team Review**, and **Final Plan**. All workspace data stays in your browser's IndexedDB, backed by a thin stateless Express server that serves the built app, exposes `GET /healthz`, and forwards HTTPS requests to allowlisted AI providers via `POST /api/forward`.
+## What Conclave does
+
+Conclave helps you turn a rough idea into a well-checked plan using a team of AI specialists — all inside a private, browser-based workspace.
+
+1. **Chat through your idea**: Talk with the **Orchestrator** (your lead coordinator), who asks a few short questions at a time to understand what you want to build or write.
+2. **Approve the requirements**: Review and edit the drafted requirements. Nothing is locked in until you approve it yourself.
+3. **Run a team review**: Your specialist agents (for example, an architect, critic, or analyst — each using whatever AI model you pick) take turns reviewing the requirements, proposing improvements, challenging weak spots, and checking each other's work across rounds.
+4. **Export the final plan**: Once the review wraps up, download a finished software plan or written document as Word (`.docx`), PDF (`.pdf`), plain text (`.txt`), Markdown (`.md`), or JSON (`.json`).
+
+Your projects, chats, files, and API keys stay in your own browser (IndexedDB). A small stateless Express server serves the app, exposes `GET /healthz`, and safely forwards requests to allowlisted AI providers via `POST /api/forward`.
 
 ## Features
 
@@ -8,11 +17,11 @@ Conclave is a local-first, multi-agent planning workspace with four core stages:
   - **Off**: Never proposes drafts in chat; use **Generate draft** in the Requirements tab.
   - **Ask me each time** (default): Shows a **Create draft** / **Not now** card when the Orchestrator signals readiness.
   - **Allowed**: Automatically creates one draft when ready (still requires your approval).
-- **Requirements & User-Only Approval**: Requirements are versioned, drafts show who wrote them (`Orchestrator` or `you`), model-generated drafts never pre-confirm Final Output, and only an explicit user click in the Requirements tab can approve a version.
+- **Requirements & User-Only Approval**: Requirements are versioned, drafts show who wrote them (`Orchestrator` or `you`), model-generated drafts never pre-confirm Final Output, and only an explicit user click in the Requirements tab can approve a version. Approved requirements stay locked while a team review is running or paused and unlock automatically as soon as the review ends or is reset.
 - **Team Review**:
   - **Depth presets**: **Quick** (2–3 rounds, no token cap, legacy exit rules), **Standard** (3–5 rounds, 200,000 token cap, cross-review + sign-off + stricter early exit), and **Deep** (4–8 rounds, 500,000 token cap, cross-review + sign-off + stricter early exit). Hard round limit is 10.
-  - **Cross-review & sign-off**: Active in Standard and Deep depths (skipped in Quick).
-  - **Stricter early exit & token budget cap**: Standard and Deep block early exit while concerns or open questions remain open, and enforce the run's token budget cap.
+  - **Cross-review & sign-off**: Active in Standard and Deep depths (skipped in Quick). Agents review each other's same-round points without repeating their first-pass points verbatim.
+  - **Stricter early exit & token budget cap**: Standard and Deep block early exit while concerns, open questions, or conflicted approvals remain, and enforce the run's token budget cap.
 - **Model Failover**: Per-agent fallback lists and an **All models** backup option handle rate limits, quotas, and transient failures with cooldown tracking and swap history.
 - **Final Output Modes & Downloads**: Choose **Software build** (`software_build`) or **Written or document deliverable** (`document`). Download as **Word (`.docx`)**, **PDF (`.pdf`)**, or **Plain text (`.txt`)**, plus **Markdown (`.md`)** and **JSON (`.json`)** under **More formats**.
 - **Backup Export / Import**: Export your workspace as JSON (backup format version 5; imports v1–v5). Binary attachments up to 5 MB per file (25 MB total) are embedded; larger files are listed as excluded.
@@ -21,10 +30,14 @@ Conclave is a local-first, multi-agent planning workspace with four core stages:
 
 1. **Rounds**: Specialist agents run sequentially in configured order against the approved requirements and current shared ledger.
 2. **Cross-review & Sign-off** (Standard and Deep only): When at least two agents produce valid turns, agents review each other's same-round points and record a sign-off verdict (`approve` or `object`).
-3. **Orchestrator Update**: The Orchestrator updates the ledger summary after each round.
+3. **Orchestrator Update & Safety Nets**: After each round, the Orchestrator updates the ledger and rolling summary. Deterministic code checks then enforce:
+   - **Concrete objection resolution**: An open objection can only be marked `resolved` if its author withdrew or revised it, or if a concrete accepted/revised proposal (`P-xxx`) or active decision (`D-xxx`) is cited or resolved in the same round.
+   - **Clean target links**: Requirement-level (`"requirements"`), non-existent, and self-authored same-round proposal targets are cleared — including on missed objections recovered by the coverage safety net.
+   - **Honest consensus**: Authors cannot endorse their own proposals to trigger auto-acceptance, and consensus proposals plus missed objections are both noted in the round summary.
+   - **Sign-off consistency**: Approving during cross-review while still holding an open or maintained objection is flagged and blocks early exit.
 4. **Exit Conditions**: At the end of each round, code checks exit rules in order and ends the run with one of:
-   - `deadlock` — The same agent repeats the same open objection unchanged at least twice.
-   - `early_exit` — Reached minimum rounds with no invalid turn, no new medium/high/critical objection, and (in Standard/Deep) zero open concerns/questions and full sign-off.
+   - `deadlock` — The same agent repeats the same open objection unchanged at least twice after another agent has responded.
+   - `early_exit` — Reached minimum rounds with no invalid turn, no new medium/high/critical objection, and (in Standard/Deep) zero open concerns/questions, no new open proposals awaiting response, and unconflicted `approve` sign-offs from all valid agents.
    - `cap_reached` — Hit the configured maximum rounds.
    - `budget_reached` — Hit the run's token budget cap.
    - `stopped_by_user` — Manually stopped by the user.
@@ -76,7 +89,7 @@ Configuration matches `render.yaml`:
 - `client/src/engine/` — Collaboration engine (`runner.ts`, `depth.ts`, `exit.ts`, `ledger.ts`, `failover.ts`, `finalOutput*.ts`, `untrusted.ts`, `validation.ts`, `prompts.ts`).
 - `client/src/orchestrator/` — Orchestrator chat, guided interview rules, draft permission and `READY_TO_DRAFT` handling, requirements validation/versioning, context builder, local file extraction (`pdfjs-dist`, `mammoth`), and chat retention.
 - `client/src/db/` — Versioned Dexie schema (`AgentCouncilDB`, v9), centralized project-scoped setting key prefixes, and backup export/import.
-- `client/src/pages/` — Top-level views (`OrchestratorChatPage`, `RequirementsPage`, `CollaborationPage`, `ModelsPage`, `TagsPage`, `SettingsPage`).
+- `client/src/pages/` — Top-level views (`AgentsPage`, `OrchestratorChatPage`, `RequirementsPage`, `CollaborationPage`, `ModelsPage`, `TagsPage`, `SettingsPage`).
 - `client/src/providers/` — Unified `callModel()` gateway, provider adapters, model status/cooldown tracking, and error normalization.
 - `server/` — Stateless Express server (`index.ts`), session/token auth (`auth.ts`), SSRF-safe HTTPS forwarder (`forward.ts`), and CSP/security helpers (`security.ts`).
 

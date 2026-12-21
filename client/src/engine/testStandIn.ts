@@ -412,18 +412,34 @@ export function generateTestOrchestratorResponse(input: {
   const behaviorScenario = isFailoverTestScenario(scenario) ? 'early_exit' : scenario;
 
   // On early_exit round 2, close round 1 open objection; on round 3+, close remaining open objections (e.g. round 2 low wording note) so Standard converges
+  const resolvedRefProp = ledger.find(
+    (i) => i.type === 'proposal' && (i.status === 'accepted' || i.status === 'revised')
+  );
   if (behaviorScenario === 'early_exit' && roundNumber === 2) {
     const firstOpenObj = ledger.find((i) => i.type === 'objection' && i.status === 'open');
     if (firstOpenObj) {
+      const refProp = resolvedRefProp ?? ledger.find((i) => i.type === 'proposal');
       ops.push({
         op: 'update',
         id: firstOpenObj.id,
         status: 'resolved',
         text: null,
-        note: 'Resolved by revised checkpoint proposal in round 2.',
+        note: refProp
+          ? `Resolved by revised checkpoint proposal ${refProp.id} in round 2.`
+          : 'Resolved by revised checkpoint proposal in round 2.',
       });
     }
   } else if (behaviorScenario === 'early_exit' && roundNumber >= 3) {
+    const fallbackRefProp = resolvedRefProp ?? ledger.find((i) => i.type === 'proposal');
+    if (fallbackRefProp && fallbackRefProp.status === 'open') {
+      ops.push({
+        op: 'update',
+        id: fallbackRefProp.id,
+        status: 'accepted',
+        text: null,
+        note: `Accepted in round ${roundNumber} to close open items.`,
+      });
+    }
     for (const item of ledger) {
       if ((item.type === 'objection' || item.type === 'open_issue') && item.status === 'open') {
         ops.push({
@@ -431,7 +447,9 @@ export function generateTestOrchestratorResponse(input: {
           id: item.id,
           status: 'resolved',
           text: null,
-          note: `Resolved in round ${roundNumber}.`,
+          note: fallbackRefProp
+            ? `Resolved via ${fallbackRefProp.id} in round ${roundNumber}.`
+            : `Resolved in round ${roundNumber}.`,
         });
       }
     }
@@ -453,6 +471,16 @@ export function generateTestOrchestratorResponse(input: {
         matches: null,
       });
     } else if (roundNumber >= 4) {
+      const fallbackRefProp = resolvedRefProp ?? ledger.find((i) => i.type === 'proposal');
+      if (fallbackRefProp && fallbackRefProp.status === 'open') {
+        ops.push({
+          op: 'update',
+          id: fallbackRefProp.id,
+          status: 'accepted',
+          text: null,
+          note: `Accepted in round ${roundNumber} to address open items.`,
+        });
+      }
       for (const item of ledger) {
         if ((item.type === 'objection' || item.type === 'open_issue') && item.status === 'open') {
           ops.push({
@@ -460,7 +488,9 @@ export function generateTestOrchestratorResponse(input: {
             id: item.id,
             status: 'resolved',
             text: null,
-            note: `Resolved during round ${roundNumber}.`,
+            note: fallbackRefProp
+              ? `Resolved via ${fallbackRefProp.id} during round ${roundNumber}.`
+              : `Resolved during round ${roundNumber}.`,
           });
         }
       }

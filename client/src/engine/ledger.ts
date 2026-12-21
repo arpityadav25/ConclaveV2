@@ -173,6 +173,113 @@ function resolveAuthorAgent(
   return { authorAgent: trimmed, authorName: trimmed };
 }
 
+const LEDGER_REF_ID_RE = /\b([DIPO]-\d{3})\b/g;
+
+function extractReferencedLedgerIds(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const ids = new Set<string>();
+  for (const match of text.matchAll(LEDGER_REF_ID_RE)) {
+    ids.add(match[1]);
+  }
+  return Array.from(ids);
+}
+
+/**
+ * Checks whether an objection -> resolved update is backed by concrete ledger
+ * evidence rather than vague future-tense agreement:
+ * 1. The objection's own author withdrew or revised it this round, OR
+ * 2. The update note/text cites a real proposal (accepted/revised) or active
+ *    decision (including proposals transitioning to accepted/revised in the
+ *    same batch), OR
+ * 3. The objection's targeted proposal was revised or accepted in this round.
+ */
+function hasConcreteResolutionForObjection(
+  item: LedgerItemRecord,
+  op: UpdateLedgerOperation,
+  roundNumber: number,
+  working: LedgerItemRecord[],
+  authorResolvedRefs: Set<string>,
+  batchResolvedProposalIds: Set<string>
+): boolean {
+  if (authorResolvedRefs.has(item.id)) return true;
+
+  const isConcreteItem = (candidate: LedgerItemRecord | undefined): boolean => {
+    if (!candidate) return false;
+    if (candidate.type === 'proposal') {
+      return (
+        candidate.status === 'accepted' ||
+        candidate.status === 'revised' ||
+        batchResolvedProposalIds.has(candidate.id)
+      );
+    }
+    if (candidate.type === 'decision') {
+      return candidate.status === 'active';
+    }
+    return false;
+  };
+
+  const citedIds = [
+    ...extractReferencedLedgerIds(op.note),
+    ...extractReferencedLedgerIds(op.text),
+  ];
+  for (const refId of citedIds) {
+    if (refId === item.id) continue;
+    const refItem = working.find((i) => i.id === refId);
+    if (isConcreteItem(refItem)) return true;
+  }
+
+  if (item.target_id) {
+    const targetItem = working.find((i) => i.id === item.target_id);
+    if (
+      targetItem &&
+      targetItem.type === 'proposal' &&
+      (targetItem.status === 'revised' || targetItem.status === 'accepted') &&
+      (targetItem.updated_round === roundNumber || batchResolvedProposalIds.has(targetItem.id))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function sanitizeNewObjectionTarget(
+  rawTarget: string | null | undefined,
+  authorAgent: string,
+  roundNumber: number,
+  working: LedgerItemRecord[]
+): { targetId: string | null; rejectedReason: string | null } {
+  const cleaned = normalizeLedgerTarget(rawTarget);
+  if (!cleaned) return { targetId: null, rejectedReason: null };
+  if (cleaned.toLowerCase() === 'requirements') {
+    return { targetId: null, rejectedReason: null };
+  }
+
+  const targetItem = working.find((i) => i.id === cleaned);
+  if (!targetItem) {
+    if (/^[DIPO]-\d{3}$/.test(cleaned)) {
+      return {
+        targetId: null,
+        rejectedReason: `Objection target "${cleaned}" does not exist; cleared target_id.`,
+      };
+    }
+    return { targetId: cleaned, rejectedReason: null };
+  }
+
+  if (
+    targetItem.type === 'proposal' &&
+    targetItem.round === roundNumber &&
+    targetItem.author_agent === authorAgent
+  ) {
+    return {
+      targetId: null,
+      rejectedReason: `Objection cannot target author's own same-round proposal "${cleaned}"; cleared target_id.`,
+    };
+  }
+
+  return { targetId: cleaned, rejectedReason: null };
+}
+
 /**
  * Pure, deterministic ledger mutation engine.
  * - Generates all new IDs in code.
@@ -210,6 +317,7 @@ export function applyLedgerOperations(
   const positionChangedRefs = new Set<string>();
   const positionChangedByAgent = new Set<string>();
   const authorWithdrawalRefs = new Set<string>();
+  const authorResolvedRefs = new Set<string>();
   const nonAuthorWithdrawalRefs = new Set<string>();
   const ignoredClaimNotesSeen = new Set<string>();
   for (const turn of roundAgentOutputs) {
@@ -251,8 +359,11 @@ export function applyLedgerOperations(
       }
       positionChangedRefs.add(refId);
       positionChangedByAgent.add(`${turn.agent_id}:${refId}`);
-      if (targetItem && targetItem.type === 'objection' && pc.change === 'withdrawn') {
-        authorWithdrawalRefs.add(refId);
+      if (targetItem && targetItem.type === 'objection') {
+        authorResolvedRefs.add(refId);
+        if (pc.change === 'withdrawn') {
+          authorWithdrawalRefs.add(refId);
+        }
       }
     }
   }
@@ -263,6 +374,21 @@ export function applyLedgerOperations(
     ...operations.filter((op) => op.op === 'update'),
     ...operations.filter((op) => op.op === 'create'),
   ];
+
+  // Track non-requirement-change proposals transitioning to accepted/revised in this
+  // same batch so objection resolutions citing them aren't rejected due to op ordering.
+  const batchResolvedProposalIds = new Set<string>();
+  for (const op of orderedOps) {
+    if (op.op !== 'update') continue;
+    if (op.status !== 'accepted' && op.status !== 'revised') continue;
+    const candidate = working.find((i) => i.id === op.id);
+    if (!candidate || candidate.type !== 'proposal') continue;
+    const nextText = op.text && op.text.trim() ? op.text.trim() : candidate.text;
+    const requiresApproval =
+      candidate.requires_user_approval === true || hasRequirementChangePrefix(nextText);
+    if (requiresApproval && op.status === 'accepted') continue;
+    batchResolvedProposalIds.add(candidate.id);
+  }
 
   for (const op of orderedOps) {
     if (op.op === 'update') {
@@ -287,6 +413,24 @@ export function applyLedgerOperations(
       ) {
         rejectedOps.push(
           `Update rejected for "${op.id}": withdrawal ignored because the objection was not withdrawn by its author.`
+        );
+        continue;
+      }
+      if (
+        item.type === 'objection' &&
+        item.status === 'open' &&
+        nextStatus === 'resolved' &&
+        !hasConcreteResolutionForObjection(
+          item,
+          op,
+          roundNumber,
+          working,
+          authorResolvedRefs,
+          batchResolvedProposalIds
+        )
+      ) {
+        rejectedOps.push(
+          `Update rejected for "${op.id}": cannot mark resolved without author withdrawal/revision or a cited accepted/revised proposal (P-xxx) or active decision (D-xxx).`
         );
         continue;
       }
@@ -424,6 +568,15 @@ export function applyLedgerOperations(
     const requiresUserApproval =
       op.type === 'proposal' && hasRequirementChangePrefix(trimmedOpText);
 
+    let sanitizedObjectionTarget: string | null = null;
+    if (op.type === 'objection') {
+      const sanitized = sanitizeNewObjectionTarget(op.target, authorAgent, roundNumber, working);
+      sanitizedObjectionTarget = sanitized.targetId;
+      if (sanitized.rejectedReason) {
+        rejectedOps.push(sanitized.rejectedReason);
+      }
+    }
+
     const record: LedgerItemRecord = {
       id: newId,
       project_id: projectId,
@@ -439,7 +592,7 @@ export function applyLedgerOperations(
       ...(requiresUserApproval ? { requires_user_approval: true } : {}),
       ...(op.type === 'objection'
         ? {
-            target_id: op.target ?? null,
+            target_id: sanitizedObjectionTarget,
             evidence: op.evidence ?? null,
             fix: op.fix ?? null,
             raise_count: 1,
@@ -665,6 +818,12 @@ export function ensureObjectionCoverage(
       if (!trimmedText) continue;
       const normText = normalizeObjectionText(trimmedText);
       const targetId = normalizeLedgerTarget(obj.target);
+      const sanitizedTargetId = sanitizeNewObjectionTarget(
+        obj.target,
+        agentId,
+        roundNumber,
+        working
+      ).targetId;
       const objSeverity: LedgerSeverity = obj.severity ?? 'medium';
       const repeatsId = obj.repeats?.trim() || null;
 
@@ -683,10 +842,10 @@ export function ensureObjectionCoverage(
           mergedIdSet.has(repeatsId) ||
           (repeatItem && hasStructuredRaiseInRound(repeatItem, agentId, agentName, roundNumber))
         ) {
-          if (repeatItem && !repeatItem.target_id && targetId) {
+          if (repeatItem && !repeatItem.target_id && sanitizedTargetId) {
             working[repeatIdx] = {
               ...repeatItem,
-              target_id: targetId,
+              target_id: sanitizedTargetId,
             };
           }
           const matchOp = availableOps.find(
@@ -709,10 +868,10 @@ export function ensureObjectionCoverage(
       );
       if (existingExactIdx !== -1) {
         const existingItem = working[existingExactIdx];
-        if (!existingItem.target_id && targetId) {
+        if (!existingItem.target_id && sanitizedTargetId) {
           working[existingExactIdx] = {
             ...existingItem,
-            target_id: targetId,
+            target_id: sanitizedTargetId,
           };
         }
         const matchOp = availableOps.find(
@@ -805,7 +964,7 @@ export function ensureObjectionCoverage(
         status: 'open',
         created_at: now,
         updated_round: roundNumber,
-        target_id: targetId,
+        target_id: sanitizedTargetId,
         evidence: obj.evidence?.trim() || null,
         fix: obj.fix?.trim() || null,
         raise_count: 1,
@@ -1073,6 +1232,13 @@ export function autoAcceptAgreedProposals(
   const validAgentIds = new Set<string>();
   const latestStance = new Map<string, 'agree' | 'object' | 'position_change'>();
 
+  const proposalAuthorById = new Map<string, string>();
+  for (const item of ledger) {
+    if (item.type === 'proposal') {
+      proposalAuthorById.set(item.id, item.author_agent);
+    }
+  }
+
   const recordTurn = (turn: RoundAgentOutputRecord) => {
     if (turn.status !== 'valid' || !turn.output) return;
     const agentId = turn.agent_id;
@@ -1080,7 +1246,10 @@ export function autoAcceptAgreedProposals(
 
     for (const a of turn.output.agreements) {
       const ref = a.ref?.trim();
-      if (ref) latestStance.set(`${agentId}::${ref}`, 'agree');
+      if (!ref) continue;
+      // Ignore self-agreements so an author cannot endorse their own proposal as consensus signal.
+      if (proposalAuthorById.get(ref) === agentId) continue;
+      latestStance.set(`${agentId}::${ref}`, 'agree');
     }
     for (const p of turn.output.position_changes) {
       const ref = p.ref?.trim();
@@ -1240,7 +1409,6 @@ export function formatLedgerForContext(
 
 const SUMMARY_CLOSING_WORD_RE =
   /\b(resolved|withdrawn|closed|accepted|rejected|merged|superseded)\b/i;
-const SUMMARY_LEDGER_ID_RE = /\b([DIPO]-\d{3})\b/g;
 const SUMMARY_REFERENCE_PREFIX_RE =
   /\b(?:duplicate\s+of|in\s+favou?r\s+of|merged\s+into|superseded\s+by|replaced\s+by|same\s+as)\b/gi;
 
@@ -1286,7 +1454,7 @@ export function checkSummaryLedgerConsistency(
     if (!closingMatch) continue;
     const closingWord = closingMatch[1].toLowerCase();
 
-    for (const match of sentence.matchAll(SUMMARY_LEDGER_ID_RE)) {
+    for (const match of sentence.matchAll(LEDGER_REF_ID_RE)) {
       const id = match[1];
       if (isFollowingReferencePhrase(sentence, match.index ?? 0)) continue;
       if (seenIds.has(id)) continue;

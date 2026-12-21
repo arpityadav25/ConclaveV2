@@ -27,7 +27,8 @@ export const AGENT_COLLAB_PROTOCOL = [
   '- Challenge other proposals within your role mandate when justified.',
   '- Every objection MUST include concrete "evidence" (why it is a real problem) AND a concrete "fix" (what specific change resolves it).',
   '- Do NOT agree politely just to converge, and do NOT manufacture artificial disagreement.',
-  '- Reference exact ledger IDs (e.g. P-001, O-004, I-002, D-001) whenever responding to existing items.',
+  '- Do NOT list your own proposals in "agreements" (use "position_changes" only if revising, withdrawing, or maintaining an item).',
+  '- Reference exact ledger IDs (e.g. P-001, O-004, I-002, D-001) whenever responding to existing items. Double-check the ID matches the item you are describing; use target "requirements" for requirement-level objections instead of attaching them to an unrelated proposal or your own same-turn proposal.',
   '- Round 1: offer initial proposals from your role lens and flag gaps or ambiguities in the approved requirements.',
   '- Round 2+: respond directly to open proposals and objections, state genuine agreements, raise new objections only if warranted, revise or withdraw your own proposals, and record position changes.',
   '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose, explanations, or markdown code fences.',
@@ -46,11 +47,11 @@ export const AGENT_FACTUAL_OBJECTION_PROTOCOL = [
 export const AGENT_CROSS_REVIEW_PROTOCOL = [
   '# Cross-Review Protocol (Fixed Contract — appended for cross-review turns only)',
   '- You are now seeing EVERY agent\'s turn for this round in full.',
-  '- Respond directly to specific points by exact ledger ID (e.g. P-001, O-004, I-002) or agent name/ID.',
-  '- Mark genuine agreements in "agreements".',
-  '- To keep an existing stance from your earlier turn this round, record it in "position_changes" with change "maintained" instead of raising the same objection again.',
+  '- Respond directly to specific points by exact ledger ID (e.g. P-001, O-004, I-002) or agent name/ID. Double-check that every ID matches the exact item you are commenting on.',
+  '- Mark genuine agreements in "agreements" (never with your own proposals).',
+  '- Do NOT re-emit your own first-pass objections or proposals verbatim in cross-review. To keep an existing stance from your earlier turn this round, record it in "position_changes" with change "maintained" instead of raising the same objection again.',
   '- Raise an objection in "objections" ONLY if it is genuinely new (with concrete "evidence" and "fix").',
-  '- Include the optional top-level "sign_off" key on the JSON object above: { "verdict": "approve" | "object", "note": "brief reason" }. Use "approve" only if no substantive concerns remain for your role; otherwise use "object" with a concise note.',
+  '- Include the optional top-level "sign_off" key on the JSON object above: { "verdict": "approve" | "object", "note": "brief reason" }. Use "approve" ONLY if no substantive concerns remain for your role, you are not maintaining any open objection, and nothing is awaiting incorporation; otherwise use "object" with a concise note.',
 ].join('\n');
 
 export const AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER =
@@ -91,7 +92,8 @@ export const ORCHESTRATOR_LEDGER_PROTOCOL = [
   '  - objection: open | resolved | withdrawn | accepted_risk',
   '  - open_issue: open | resolved',
   '  - decision: active | superseded',
-  '- For EVERY objection raised this round, emit a "create" operation with "matches" set to an existing open objection ID (e.g. O-001) if it is the same objection repeated, or null if it is genuinely new.',
+  '- For EVERY objection raised this round, emit a "create" operation with "matches" set to an existing open objection ID (e.g. O-001) if it is the same objection repeated, or null if it is genuinely new. Set "target" to the exact ledger ID the objection critiques, or null for requirement-level concerns (never attach to an unrelated proposal or the author\'s own same-turn proposal).',
+  '- Mark an objection "resolved" ONLY if its author withdrew/revised it OR a concrete accepted/revised proposal (P-xxx) or active decision (D-xxx) actually fixes it — always cite that exact ID in "note". Agreeing to "address it later in the final plan" is NOT a resolution; keep the objection "open" until a concrete proposal exists.',
   '- Rewrite "rolling_summary" in 300 words or fewer covering: current direction, agreed points, live disagreements, and what changed this round.',
   '- Never fabricate agreement or claim unresolved objections are settled.',
   '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose or markdown code fences.',

@@ -687,10 +687,25 @@ test('ensureObjectionCoverage creates a missed objection once and skips merged o
     }),
   ];
 
+  const targetProp: LedgerItemRecord = {
+    id: 'P-002',
+    project_id: 'p1',
+    type: 'proposal',
+    text: 'Initial researcher cost proposal',
+    author_agent: 'a1',
+    author_name: 'Architect',
+    round: 1,
+    severity: null,
+    status: 'open',
+    created_at: 100,
+    updated_round: 1,
+    history: [],
+  };
+
   const cov = ensureObjectionCoverage(
     'p1',
     2,
-    [existingObj],
+    [existingObj, targetProp],
     [],
     agentsMap,
     turns,
@@ -706,7 +721,7 @@ test('ensureObjectionCoverage creates a missed objection once and skips merged o
   assert.equal(created?.target_id, 'P-002');
   assert.equal(created?.evidence, 'No figure provided');
   assert.equal(created?.fix, 'Add estimated weekly range');
-  assert.equal(cov.nextLedger.length, 2);
+  assert.equal(cov.nextLedger.length, 3);
 });
 
 test('autoAcceptAgreedProposals handles invalid current-round turns, silent agents, and objection stance with no ledger item', () => {
@@ -981,10 +996,25 @@ test('ensureObjectionCoverage dedupes when existing item has no target and backf
     }),
   ];
 
+  const targetProp: LedgerItemRecord = {
+    id: 'P-001',
+    project_id: 'p1',
+    type: 'proposal',
+    text: 'Meal plan schedule',
+    author_agent: 'a1',
+    author_name: 'Architect',
+    round: 1,
+    severity: null,
+    status: 'open',
+    created_at: 100,
+    updated_round: 1,
+    history: [],
+  };
+
   const firstRun = ensureObjectionCoverage(
     'p1',
     2,
-    [existingNoTarget],
+    [existingNoTarget, targetProp],
     [],
     agentsMap,
     turns,
@@ -993,7 +1023,7 @@ test('ensureObjectionCoverage dedupes when existing item has no target and backf
   );
 
   assert.deepEqual(firstRun.addedIds, ['O-002']);
-  assert.equal(firstRun.nextLedger.length, 2);
+  assert.equal(firstRun.nextLedger.length, 3);
   assert.equal(firstRun.nextLedger.find((i) => i.id === 'O-001')?.target_id, 'P-001');
   assert.equal(firstRun.nextLedger.find((i) => i.id === 'O-002')?.target_id, 'P-001');
 
@@ -1008,7 +1038,7 @@ test('ensureObjectionCoverage dedupes when existing item has no target and backf
     201
   );
   assert.deepEqual(secondRun.addedIds, []);
-  assert.equal(secondRun.nextLedger.length, 2);
+  assert.equal(secondRun.nextLedger.length, 3);
 });
 
 test('non-author withdrawal on an objection is ignored for status, adds history note, and still counts as a response', () => {
@@ -2204,4 +2234,338 @@ test('applyLedgerOperations and ensureObjectionCoverage canonicalize display-nam
   assert.equal(legacyApplied.rejectedOps.length, 0);
 });
 
+test('applyLedgerOperations enforces concrete resolution links and clears self/phantom targets', () => {
+  // Round 1: a1 creates P-001 and erroneously files O-001 targeting its own same-round P-001;
+  // a2 files O-002 targeting phantom P-999 and O-003 targeting "requirements".
+  const r1 = applyLedgerOperations(
+    'p1',
+    1,
+    [],
+    [
+      {
+        op: 'create',
+        type: 'proposal',
+        text: 'Weekly grocery estimate totals 1450',
+        severity: null,
+        author: 'a1',
+        target: null,
+        evidence: null,
+        fix: null,
+        matches: null,
+      },
+      {
+        op: 'create',
+        type: 'objection',
+        text: 'Budget requirement is tight',
+        severity: 'medium',
+        author: 'a1',
+        target: 'P-001',
+        evidence: 'Urban produce inflation',
+        fix: 'Add cost breakdown',
+        matches: null,
+      },
+      {
+        op: 'create',
+        type: 'objection',
+        text: 'Kids may reject spicy meals',
+        severity: 'medium',
+        author: 'a2',
+        target: 'P-999',
+        evidence: 'High rejection rates',
+        fix: 'Add mild substitutions',
+        matches: null,
+      },
+      {
+        op: 'create',
+        type: 'objection',
+        text: 'Scope is missing breakfast',
+        severity: 'low',
+        author: 'a2',
+        target: 'requirements',
+        evidence: 'Only lunch and dinner listed',
+        fix: 'Specify breakfast coverage',
+        matches: null,
+      },
+    ],
+    agentsMap,
+    [],
+    1000
+  );
 
+  const o1 = r1.nextLedger.find((i) => i.id === 'O-001');
+  const o2 = r1.nextLedger.find((i) => i.id === 'O-002');
+  const o3 = r1.nextLedger.find((i) => i.id === 'O-003');
+  assert.equal(o1?.target_id, null);
+  assert.equal(o2?.target_id, null);
+  assert.equal(o3?.target_id, null);
+  assert.equal(r1.rejectedOps.length, 2);
+
+  // Round 2: vague resolution for O-002 (no P-xxx/D-xxx, no author withdrawal) is rejected;
+  // O-001 cites P-001 which is accepted in the SAME batch -> succeeds.
+  const r2 = applyLedgerOperations(
+    'p1',
+    2,
+    r1.nextLedger,
+    [
+      {
+        op: 'update',
+        id: 'O-001',
+        status: 'resolved',
+        text: null,
+        note: 'Addressed by P-001 cost breakdown.',
+      },
+      {
+        op: 'update',
+        id: 'O-002',
+        status: 'resolved',
+        text: null,
+        note: 'All agents agreed child-friendly edits will be added later.',
+      },
+      {
+        op: 'update',
+        id: 'P-001',
+        status: 'accepted',
+        text: null,
+        note: 'Accepted by team.',
+      },
+    ],
+    agentsMap,
+    [],
+    2000
+  );
+
+  assert.equal(r2.nextLedger.find((i) => i.id === 'O-001')?.status, 'resolved');
+  assert.equal(r2.nextLedger.find((i) => i.id === 'O-002')?.status, 'open');
+  assert.equal(r2.nextLedger.find((i) => i.id === 'P-001')?.status, 'accepted');
+  assert.equal(r2.rejectedOps.length, 1);
+  assert.match(r2.rejectedOps[0], /O-002/);
+
+  // Round 3: O-002 can be resolved once its author (a2) explicitly withdraws it
+  const withdrawTurn: RoundAgentOutputRecord[] = [
+    {
+      agent_id: 'a2',
+      agent_name: 'Critic',
+      primary_tag: 'critic',
+      model_used: 'M2',
+      position: 1,
+      status: 'valid',
+      output: {
+        agreements: [],
+        objections: [],
+        proposals: [],
+        position_changes: [{ ref: 'O-002', change: 'withdrawn', note: 'Withdrawn after review' }],
+      },
+      validation_error: null,
+      raw_response: '{}',
+      tokens_in: 1,
+      tokens_out: 1,
+      latency_ms: 1,
+      created_at: 3000,
+    },
+  ];
+  const r3 = applyLedgerOperations(
+    'p1',
+    3,
+    r2.nextLedger,
+    [
+      {
+        op: 'update',
+        id: 'O-002',
+        status: 'resolved',
+        text: null,
+        note: 'Author withdrew concern.',
+      },
+    ],
+    agentsMap,
+    withdrawTurn,
+    3000
+  );
+  assert.equal(r3.nextLedger.find((i) => i.id === 'O-002')?.status, 'resolved');
+  assert.equal(r3.rejectedOps.length, 0);
+});
+
+test('autoAcceptAgreedProposals ignores author self-agreement as a consensus or override signal', () => {
+  const proposal: LedgerItemRecord = {
+    id: 'P-001',
+    project_id: 'p1',
+    type: 'proposal',
+    text: 'Wholesale sourcing',
+    author_agent: 'a1',
+    author_name: 'Architect',
+    round: 1,
+    severity: null,
+    status: 'open',
+    created_at: 100,
+    updated_round: 1,
+  };
+  const turns: RoundAgentOutputRecord[] = [
+    {
+      agent_id: 'a1',
+      agent_name: 'Architect',
+      primary_tag: 'arch',
+      model_used: 'M1',
+      position: 0,
+      status: 'valid',
+      output: {
+        agreements: [{ ref: 'P-001', note: 'Affirming my own proposal' }],
+        objections: [
+          {
+            target: 'P-001',
+            text: 'Actually needs margin proof',
+            severity: 'low',
+            evidence: 'No prices cited',
+            fix: 'Add margin estimate',
+            repeats: null,
+          },
+        ],
+        proposals: [],
+        position_changes: [],
+      },
+      validation_error: null,
+      raw_response: '{}',
+      tokens_in: 1,
+      tokens_out: 1,
+      latency_ms: 1,
+      created_at: 200,
+    },
+    {
+      agent_id: 'a2',
+      agent_name: 'Critic',
+      primary_tag: 'critic',
+      model_used: 'M2',
+      position: 1,
+      status: 'valid',
+      output: {
+        agreements: [{ ref: 'P-001', note: 'Looks good' }],
+        objections: [],
+        proposals: [],
+        position_changes: [],
+      },
+      validation_error: null,
+      raw_response: '{}',
+      tokens_in: 1,
+      tokens_out: 1,
+      latency_ms: 1,
+      created_at: 200,
+    },
+  ];
+  const prevRound: RoundRecord = {
+    id: 'p1:r1',
+    project_id: 'p1',
+    number: 1,
+    summary: '',
+    outcome: null,
+    status: 'complete',
+    step: 'complete',
+    end_reason: null,
+    max_rounds: 5,
+    skipped_agents: [],
+    next_agent_position: 2,
+    agent_outputs: [turns[0]],
+    started_at: 100,
+    completed_at: 200,
+  };
+  const res = autoAcceptAgreedProposals(
+    [proposal],
+    2,
+    [prevRound],
+    [
+      {
+        ...turns[0],
+        output: {
+          agreements: [{ ref: 'P-001', note: 'Affirming my own proposal again' }],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+        },
+      },
+      turns[1],
+    ],
+    300
+  );
+  // a1's earlier objection on P-001 must NOT be cleared by a1 agreeing with its own proposal
+  assert.deepEqual(res.acceptedProposalIds, []);
+  assert.equal(res.nextLedger[0].status, 'open');
+});
+
+test('ensureObjectionCoverage sanitizes requirements, phantom, and own same-round proposal targets', () => {
+  const existingLedger: LedgerItemRecord[] = [
+    {
+      id: 'P-001',
+      project_id: 'p1',
+      type: 'proposal',
+      text: 'Own same-round proposal',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 1,
+      severity: null,
+      status: 'open',
+      created_at: 100,
+      updated_round: 1,
+      history: [],
+    },
+  ];
+  const roundOutputs: RoundAgentOutputRecord[] = [
+    {
+      agent_id: 'a1',
+      agent_name: 'Architect',
+      primary_tag: 'arch',
+      model_used: 'M1',
+      position: 0,
+      status: 'valid',
+      output: {
+        agreements: [],
+        objections: [
+          {
+            target: 'requirements',
+            text: 'Budget requirement needs clearer caps',
+            severity: 'low',
+            evidence: 'No cap specified',
+            fix: 'Add weekly cap',
+            repeats: null,
+          },
+          {
+            target: 'P-999',
+            text: 'Phantom target objection',
+            severity: 'low',
+            evidence: 'ID does not exist',
+            fix: 'Reference a valid item',
+            repeats: null,
+          },
+          {
+            target: 'P-001',
+            text: 'Misattached to own same-round proposal',
+            severity: 'low',
+            evidence: 'Wrong target ID',
+            fix: 'Leave target null',
+            repeats: null,
+          },
+        ],
+        proposals: [],
+        position_changes: [],
+      },
+      validation_error: null,
+      raw_response: '{}',
+      tokens_in: 1,
+      tokens_out: 1,
+      latency_ms: 1,
+      created_at: 100,
+    },
+  ];
+
+  const cov = ensureObjectionCoverage(
+    'p1',
+    1,
+    existingLedger,
+    [],
+    agentsMap,
+    roundOutputs,
+    { mergedObjections: [], appliedCreates: [] },
+    100
+  );
+  assert.equal(cov.addedIds.length, 3);
+  for (const id of cov.addedIds) {
+    const item = cov.nextLedger.find((i) => i.id === id);
+    assert.equal(item?.target_id, null, `${id} should have sanitized null target_id`);
+  }
+});

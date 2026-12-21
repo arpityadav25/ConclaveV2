@@ -3648,7 +3648,7 @@ async function executeCollaborationLoopInner(
           ...(autoAccepted.needsUserApprovalIds.length > 0
             ? [`NEEDS YOUR DECISION (changes an approved requirement): ${autoAccepted.needsUserApprovalIds.join(', ')}.`]
             : []),
-          ...(coverage.note ? [coverage.note] : []),
+          ...(combinedCoverageNote ? [combinedCoverageNote] : []),
           ...(applied.rejectedOps.length > 0
             ? [`Rejected operations: ${applied.rejectedOps.join(' ')}`]
             : []),

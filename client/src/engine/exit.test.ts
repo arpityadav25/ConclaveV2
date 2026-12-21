@@ -668,3 +668,61 @@ test('current-round open proposal does not block early_exit in Quick depth, but 
   }
 });
 
+test('requireCrossReviewSignOff blocks early exit when agent approves despite own or maintained open objection', () => {
+  const openObj = makeObjection({
+    id: 'O-002',
+    author_agent: 'agent-2',
+    author_name: 'Critic',
+    status: 'open',
+    round: 1,
+    raise_count: 1,
+  });
+
+  // Author approves while own objection O-002 is still open
+  const authorConflictRound = makeRound({
+    number: 3,
+    new_objection_severities: [],
+    cross_review_outputs: [
+      makeCrossOutput('agent-1', 'Architect', 'valid', { verdict: 'approve', note: 'OK' }),
+      makeCrossOutput('agent-2', 'Critic', 'valid', { verdict: 'approve', note: 'OK' }),
+    ],
+  });
+  const blockedAuthor = evaluateExit([openObj], [authorConflictRound], 3, 5, {
+    minRounds: 3,
+    blockOnOpenItems: false,
+    requireCrossReviewSignOff: true,
+  });
+  assert.equal(blockedAuthor.end, false);
+  assert.match(blockedAuthor.blockedReason ?? '', /Critic approved despite open objection/);
+
+  // Non-author approves while maintaining open objection O-002 in position_changes
+  const nonAuthorMaintains: NonNullable<RoundRecord['cross_review_outputs']>[number] =
+    makeCrossOutput('agent-1', 'Architect', 'valid', {
+      verdict: 'approve',
+      note: 'Awaiting incorporation',
+    });
+  nonAuthorMaintains.output = {
+    agreements: [],
+    objections: [],
+    proposals: [],
+    position_changes: [{ ref: 'O-002', change: 'maintained', note: 'Still open' }],
+    sign_off: { verdict: 'approve', note: 'Awaiting incorporation' },
+  };
+  const maintainedRound = makeRound({
+    number: 3,
+    new_objection_severities: [],
+    cross_review_outputs: [
+      nonAuthorMaintains,
+      makeCrossOutput('agent-3', 'Analyst', 'valid', { verdict: 'approve', note: 'OK' }),
+    ],
+  });
+  const blockedMaintained = evaluateExit([openObj], [maintainedRound], 3, 5, {
+    minRounds: 3,
+    blockOnOpenItems: false,
+    requireCrossReviewSignOff: true,
+  });
+  assert.equal(blockedMaintained.end, false);
+  assert.match(blockedMaintained.blockedReason ?? '', /Architect approved despite open objection/);
+});
+
+
