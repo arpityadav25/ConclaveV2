@@ -951,3 +951,99 @@ test('plain-text export formatters format each content type and return empty str
     ''
   );
 });
+
+test('plain-text exports omit empty/None targets and avoid doubled unresolved status', () => {
+  const noTargetLedgerItem: LedgerItemRecord = {
+    id: 'O-010',
+    project_id: PROJECT_ID,
+    type: 'objection',
+    text: 'Cooking time estimate exceeds 30 minutes.',
+    author_agent: 'a2',
+    author_name: 'Skeptic',
+    round: 1,
+    severity: 'high',
+    status: 'open',
+    target_id: 'None',
+    unresolved: true,
+    created_at: 1000,
+    updated_round: 2,
+  };
+  const ledgerTxt = formatLedgerPlainText('Meal Plan', [noTargetLedgerItem], '2026-12-20');
+  assert.equal(ledgerTxt.includes('Target:'), false);
+  assert.equal(ledgerTxt.includes('None'), false);
+  assert.equal(ledgerTxt.includes('open (open)'), false);
+  assert.ok(ledgerTxt.includes('open (unresolved at end of run)'));
+
+  const nullTargetItem: LedgerItemRecord = {
+    ...noTargetLedgerItem,
+    id: 'O-011',
+    target_id: null,
+  };
+  const ledgerNullTxt = formatLedgerPlainText('Meal Plan', [nullTargetItem], '2026-12-20');
+  assert.equal(ledgerNullTxt.includes('Target:'), false);
+  assert.equal(ledgerNullTxt.includes('open (open)'), false);
+  assert.ok(ledgerNullTxt.includes('open (unresolved at end of run)'));
+
+  const msg: MessageRecord = {
+    id: 'm-none-target',
+    project_id: PROJECT_ID,
+    channel: 'agent_discussion',
+    author: 'agent',
+    author_agent_id: 'a2',
+    author_name: 'Skeptic',
+    author_primary_tag: 'Critic',
+    round: 1,
+    turn_phase: 'initial',
+    content: 'Concerns raised.',
+    model_used: 'Local',
+    tokens_in: 10,
+    tokens_out: 10,
+    latency_ms: 10,
+    attachment_ids: [],
+    created_at: 1000,
+  };
+  const lookup = new Map<string, RoundRecord['agent_outputs'][number]>([
+    [
+      '1:a2',
+      {
+        agent_id: 'a2',
+        agent_name: 'Skeptic',
+        primary_tag: 'Critic',
+        position: 0,
+        model_used: 'Local',
+        tokens_in: 10,
+        tokens_out: 10,
+        latency_ms: 10,
+        status: 'valid',
+        validation_error: null,
+        raw_response: '{}',
+        output: {
+          agreements: [],
+          objections: [
+            {
+              target: 'None',
+              text: 'Cooking time estimate exceeds 30 minutes.',
+              severity: 'high',
+              evidence: 'Prep + bake takes longer.',
+              fix: 'Add quick options.',
+              repeats: null,
+            },
+          ],
+          proposals: [],
+          position_changes: [],
+        },
+        created_at: 1000,
+      },
+    ],
+  ]);
+  const discTxt = formatDiscussionPlainText(
+    'Meal Plan',
+    [{ key: 'r1', label: 'Round 1', items: [msg] }],
+    lookup,
+    '2026-12-20'
+  );
+  assert.equal(discTxt.includes('(about None)'), false);
+  assert.equal(discTxt.includes('None'), false);
+  assert.ok(discTxt.includes('- [HIGH]: Cooking time estimate exceeds 30 minutes.'));
+});
+

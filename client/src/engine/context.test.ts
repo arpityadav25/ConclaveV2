@@ -15,6 +15,7 @@ import {
   computeMinimumHandoffTokens,
   MAX_AWAITING_RESPONSE_ITEMS,
   computeRepairRawCharLimit,
+  getAwaitingResponseItems,
   getAwaitingResponseObjections,
   resolveContextWindow,
 } from './context';
@@ -813,5 +814,180 @@ test('awaiting-response section caps at 8 items sorted by severity then oldest f
     `Expected Round 2 minimum handoff tokens (${minWithAwaiting}) > Round 1 (${minNoAwaiting})`
   );
 });
+
+test('awaiting section includes other agents open proposals without a stance, shares cap of 8, and counts in minimum handoff tokens', () => {
+  const makeObj = (id: string, severity: 'critical' | 'high' | 'medium' | 'low', round: number, createdAt: number): LedgerItemRecord => ({
+    id,
+    project_id: 'p1',
+    type: 'objection',
+    text: `Objection ${id} text`,
+    author_agent: 'a2',
+    author_name: 'Critic',
+    target_id: 'P-001',
+    round,
+    severity,
+    status: 'open',
+    created_at: createdAt,
+    updated_round: round,
+  });
+  const makeProp = (
+    id: string,
+    authorAgent: string,
+    authorName: string,
+    round: number,
+    createdAt: number,
+    status: 'open' | 'accepted' = 'open'
+  ): LedgerItemRecord => ({
+    id,
+    project_id: 'p1',
+    type: 'proposal',
+    text: `Proposal ${id} checklist`,
+    author_agent: authorAgent,
+    author_name: authorName,
+    target_id: null,
+    round,
+    severity: null,
+    status,
+    created_at: createdAt,
+    updated_round: round,
+  });
+
+  // Agent a1 already took a stance on P-001 in Round 1 (NOT in Round 2 prevOutputs!)
+  const r1OwnTurn: RoundAgentOutputRecord = {
+    agent_id: 'a1',
+    agent_name: 'Architect',
+    primary_tag: 'Architect',
+    position: 0,
+    model_used: 'M1',
+    tokens_in: 1,
+    tokens_out: 1,
+    latency_ms: 1,
+    status: 'valid',
+    validation_error: null,
+    raw_response: '{}',
+    output: {
+      agreements: [{ ref: 'P-001', note: 'Agreed in round 1' }],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+    },
+    created_at: 100,
+  };
+
+  // Objections (5) + proposals awaiting a1 (5) = 10 total -> capped at 8 (5 obj + oldest 3 prop)
+  const ledger: LedgerItemRecord[] = [
+    makeProp('P-007', 'a2', 'Critic', 3, 350),
+    makeProp('P-006', 'a3', 'Researcher', 3, 300),
+    makeProp('P-005', 'a2', 'Critic', 2, 250),
+    makeProp('P-004', 'a3', 'Researcher', 2, 200),
+    makeProp('P-003', 'a2', 'Critic', 1, 150),
+    makeProp('P-002', 'a1', 'Architect', 1, 140), // own proposal -> excluded
+    makeProp('P-001', 'a2', 'Critic', 1, 130), // already agreed in R1 -> excluded
+    makeProp('P-008', 'a2', 'Critic', 1, 120, 'accepted'), // closed -> excluded
+    makeObj('O-005', 'low', 1, 105),
+    makeObj('O-004', 'medium', 1, 104),
+    makeObj('O-003', 'high', 2, 103),
+    makeObj('O-002', 'high', 1, 102),
+    makeObj('O-001', 'critical', 1, 101),
+  ];
+
+  const awaiting = getAwaitingResponseItems('a1', ledger, [], [], [r1OwnTurn]);
+  assert.deepEqual(
+    awaiting.map((i) => i.id),
+    ['O-001', 'O-002', 'O-003', 'O-004', 'O-005', 'P-003', 'P-004', 'P-005', 'P-006', 'P-007']
+  );
+
+  const built = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger,
+    latestSummary: '',
+    previousRoundOutputs: [],
+    agentHistoryOutputs: [r1OwnTurn],
+    currentRoundOutputs: [],
+    roundNumber: 3,
+    maxRounds: 5,
+    contextWindow: 16_000,
+  });
+  assert.equal(built.ok, true);
+  if (built.ok) {
+    const usr = built.messages[1].content;
+    const blockMatch = usr.match(/Items Awaiting Your Response[\s\S]*?<\/untrusted_data[^>]*>/);
+    assert.ok(blockMatch);
+    const block = blockMatch[0];
+    assert.ok(block.includes('For each listed proposal, state agree, object, or propose a revision.'));
+    assert.ok(block.includes('- P-003 (by Critic): Proposal P-003 checklist'));
+    assert.ok(block.includes('- P-004 (by Researcher): Proposal P-004 checklist'));
+    assert.ok(block.includes('- P-005 (by Critic): Proposal P-005 checklist'));
+    assert.equal(block.includes('P-001 (by'), false);
+    assert.equal(block.includes('P-002 (by'), false);
+    assert.equal(block.includes('P-006 (by'), false);
+    assert.equal(block.includes('P-007 (by'), false);
+    assert.ok(block.includes('and 2 more open proposals (see ledger)'));
+    const itemLines = block.match(/^- (O-\d+|P-\d+)/gm) ?? [];
+    assert.equal(itemLines.length, 8);
+  }
+
+  // Both objections and proposals omitted -> "and N more open items (see ledger)"
+  const manyObjAndProp: LedgerItemRecord[] = [
+    ...Array.from({ length: 9 }, (_, i) => makeObj(`O-10${i}`, 'high', 1, 100 + i)),
+    makeProp('P-101', 'a2', 'Critic', 1, 200),
+    makeProp('P-102', 'a2', 'Critic', 2, 201),
+  ];
+  const mixed = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: manyObjAndProp,
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+    contextWindow: 16_000,
+  });
+  assert.equal(mixed.ok, true);
+  if (mixed.ok) {
+    assert.ok(mixed.messages[1].content.includes('and 3 more open items (see ledger)'));
+  }
+
+  // Proposals contribute to computeMinimumHandoffTokens
+  const propOnlyLedger = [
+    makeProp('P-001', 'a2', 'Critic', 1, 100),
+    makeProp('P-002', 'a3', 'Researcher', 1, 101),
+  ];
+  const minR1 = computeMinimumHandoffTokens({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: propOnlyLedger,
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 1,
+    maxRounds: 5,
+  });
+  const minR2Unanswered = computeMinimumHandoffTokens({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger: propOnlyLedger,
+    latestSummary: '',
+    previousRoundOutputs: [],
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+  });
+  assert.ok(
+    minR2Unanswered > minR1,
+    `Expected Round 2 minimum handoff tokens with unanswered proposals (${minR2Unanswered}) > Round 1 (${minR1})`
+  );
+});
+
 
 

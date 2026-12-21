@@ -156,6 +156,16 @@ export function evaluateExit(
         }
       }
 
+      const newOpenProposals = ledger.filter(
+        (item) => item.type === 'proposal' && item.status === 'open' && item.round === roundNumber
+      );
+      if (newOpenProposals.length > 0) {
+        blockParts.push(
+          `${newOpenProposals.length} new proposal${newOpenProposals.length === 1 ? '' : 's'} awaiting response`
+        );
+        openItemCount += newOpenProposals.length;
+      }
+
       if (requireCrossReviewSignOff) {
         const validCross = crossOutputs.filter((t) => t.status === 'valid');
         const objecting = validCross.filter((t) => t.output?.sign_off?.verdict === 'object');

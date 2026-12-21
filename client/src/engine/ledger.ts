@@ -143,15 +143,54 @@ export function applyLedgerOperations(
   // False-deadlock guard: count each agent's raise of a given objection at most once per round.
   const countedRaisesThisRound = new Set<string>();
 
-  // Build quick lookup of position_changes reported by agents this round
+  // Build quick lookup of position_changes reported by agents this round.
+  // Author-only rule: for an objection, 'withdrawn' or 'revised' applies only
+  // when sent by that objection's author. A non-author's claim is ignored for
+  // status/position-change tracking and logged as a history note (while keeping
+  // the turn valid so it still counts as a response for deadlock/awaiting logic).
   const positionChangedRefs = new Set<string>();
   const positionChangedByAgent = new Set<string>();
+  const authorWithdrawalRefs = new Set<string>();
+  const nonAuthorWithdrawalRefs = new Set<string>();
+  const ignoredClaimNotesSeen = new Set<string>();
   for (const turn of roundAgentOutputs) {
     if (turn.status !== 'valid' || !turn.output) continue;
+    const agentName =
+      agentsById.get(turn.agent_id)?.name ?? turn.agent_name ?? turn.agent_id;
     for (const pc of turn.output.position_changes) {
-      if (pc.change === 'revised' || pc.change === 'withdrawn') {
-        positionChangedRefs.add(pc.ref);
-        positionChangedByAgent.add(`${turn.agent_id}:${pc.ref}`);
+      if (pc.change !== 'revised' && pc.change !== 'withdrawn') continue;
+      const refId = pc.ref?.trim();
+      if (!refId) continue;
+      const targetIdx = working.findIndex((i) => i.id === refId);
+      const targetItem = targetIdx !== -1 ? working[targetIdx] : null;
+      if (targetItem && targetItem.type === 'objection' && targetItem.author_agent !== turn.agent_id) {
+        if (pc.change === 'withdrawn') {
+          nonAuthorWithdrawalRefs.add(refId);
+        }
+        const noteKey = `${refId}::${turn.agent_id}::${pc.change}`;
+        if (!ignoredClaimNotesSeen.has(noteKey)) {
+          ignoredClaimNotesSeen.add(noteKey);
+          const actionWord = pc.change === 'revised' ? 'revision' : 'withdrawal';
+          working[targetIdx] = {
+            ...targetItem,
+            history: [
+              ...(targetItem.history ?? []),
+              {
+                round: roundNumber,
+                action: 'updated',
+                status: targetItem.status,
+                note: `${actionWord} ignored: not raised by ${agentName}`,
+                at: now,
+              },
+            ],
+          };
+        }
+        continue;
+      }
+      positionChangedRefs.add(refId);
+      positionChangedByAgent.add(`${turn.agent_id}:${refId}`);
+      if (targetItem && targetItem.type === 'objection' && pc.change === 'withdrawn') {
+        authorWithdrawalRefs.add(refId);
       }
     }
   }
@@ -175,6 +214,17 @@ export function applyLedgerOperations(
       if (!isValidStatusForType(item.type, nextStatus)) {
         rejectedOps.push(
           `Update rejected for "${op.id}": status "${nextStatus}" is not valid for type "${item.type}".`
+        );
+        continue;
+      }
+      if (
+        item.type === 'objection' &&
+        nextStatus === 'withdrawn' &&
+        nonAuthorWithdrawalRefs.has(item.id) &&
+        !authorWithdrawalRefs.has(item.id)
+      ) {
+        rejectedOps.push(
+          `Update rejected for "${op.id}": withdrawal ignored because the objection was not withdrawn by its author.`
         );
         continue;
       }
@@ -464,8 +514,9 @@ export function ensureObjectionCoverage(
       return createdIdSet.size > 0;
     });
 
-  // Deduplicate identical objections from the same agent + target within the same round
-  // (for example, repeated between initial turn and cross-review).
+  // Deduplicate identical objections from the same agent within the same round
+  // regardless of target (for example, repeated between initial turn and cross-review
+  // or when the Orchestrator omitted target_id).
   const seenAgentObjectionKeys = new Set<string>();
   const addedIds: string[] = [];
   const addedObjections: Array<{ id: string; severity: LedgerSeverity }> = [];
@@ -479,23 +530,34 @@ export function ensureObjectionCoverage(
       const trimmedText = obj.text?.trim();
       if (!trimmedText) continue;
       const normText = normalizeObjectionText(trimmedText);
-      const targetId = obj.target?.trim() || null;
+      const rawTarget = obj.target?.trim() || '';
+      const targetId =
+        rawTarget && rawTarget.toLowerCase() !== 'none' && rawTarget.toLowerCase() !== 'null'
+          ? rawTarget
+          : null;
       const repeatsId = obj.repeats?.trim() || null;
 
-      const dedupeKey = `${agentId}::${targetId ?? ''}::${normText}`;
+      const dedupeKey = `${agentId}::${normText}`;
       if (seenAgentObjectionKeys.has(dedupeKey)) continue;
       seenAgentObjectionKeys.add(dedupeKey);
 
       // 1. Structured repeat match: if repeatsId already exists in ledger and was
       //    merged this round (or already records a raise by this agent in this round).
       if (repeatsId) {
-        const repeatItem = working.find(
+        const repeatIdx = working.findIndex(
           (item) => item.type === 'objection' && item.id === repeatsId
         );
+        const repeatItem = repeatIdx !== -1 ? working[repeatIdx] : null;
         if (
           mergedIdSet.has(repeatsId) ||
           (repeatItem && hasStructuredRaiseInRound(repeatItem, agentId, agentName, roundNumber))
         ) {
+          if (repeatItem && !repeatItem.target_id && targetId) {
+            working[repeatIdx] = {
+              ...repeatItem,
+              target_id: targetId,
+            };
+          }
           const matchOp = availableOps.find(
             (e) => !e.consumed && e.author === agentId && e.matches === repeatsId
           );
@@ -505,29 +567,32 @@ export function ensureObjectionCoverage(
       }
 
       // 2. Structured match against an existing ledger objection:
-      //    same agent + same target ID + same normalized text (ensures idempotency
-      //    and prevents duplicating already-created/raised items).
-      const alreadyInLedgerExact = working.some(
+      //    same agent + same normalized text regardless of target (prevents duplicates
+      //    when the Orchestrator created the item with no target). Backfill target_id
+      //    if the existing item has none and the new objection specifies one.
+      const existingExactIdx = working.findIndex(
         (item) =>
           item.type === 'objection' &&
           item.author_agent === agentId &&
-          (item.target_id ?? null) === targetId &&
           normalizeObjectionText(item.text) === normText
       );
-      if (alreadyInLedgerExact) {
+      if (existingExactIdx !== -1) {
+        const existingItem = working[existingExactIdx];
+        if (!existingItem.target_id && targetId) {
+          working[existingExactIdx] = {
+            ...existingItem,
+            target_id: targetId,
+          };
+        }
         const matchOp = availableOps.find(
-          (e) =>
-            !e.consumed &&
-            e.author === agentId &&
-            e.target === targetId &&
-            e.normText === normText
+          (e) => !e.consumed && e.author === agentId && e.normText === normText
         );
         if (matchOp) matchOp.consumed = true;
         continue;
       }
 
       // 3. Structured match against an unconsumed create/merge op by the same author:
-      //    (a) repeats === matches, (b) same target ID + same normalized text,
+      //    (a) repeats === matches, (b) same normalized text (regardless of target),
       //    or (c) an explicit merged repeat targeting the same item when the agent omitted repeats.
       let matchedOp = repeatsId
         ? availableOps.find(
@@ -536,11 +601,7 @@ export function ensureObjectionCoverage(
         : undefined;
       if (!matchedOp) {
         matchedOp = availableOps.find(
-          (e) =>
-            !e.consumed &&
-            e.author === agentId &&
-            e.target === targetId &&
-            e.normText === normText
+          (e) => !e.consumed && e.author === agentId && e.normText === normText
         );
       }
       if (!matchedOp && !repeatsId) {

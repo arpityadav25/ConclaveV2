@@ -75,6 +75,7 @@ import {
   isFailoverTestScenario,
 } from './testStandIn';
 import {
+  isEmptyAgentTurn,
   isIdenticalCrossReviewCopy,
   parseAndValidateAgentTurn,
   parseAndValidateOrchestratorUpdate,
@@ -697,6 +698,12 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
     latestSummary: prevRound?.summary ?? '',
     previousRoundOutputs: prevRound?.agent_outputs ?? [],
     previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
+    agentHistoryOutputs: collectAgentAllValidOutputs(
+      rounds,
+      activeRound ?? { number: roundNumber, agent_outputs: [] },
+      nextAgent.id,
+      isCrossReview
+    ),
     currentRoundOutputs: activeRound?.agent_outputs ?? [],
     roundNumber,
     maxRounds: state.max_rounds || 10,
@@ -791,6 +798,38 @@ function collectAgentOwnOutputs(
   if (includeCurrentRound) {
     const currentMatch = currentRound.agent_outputs.find((o) => o.agent_id === agentId);
     if (currentMatch) out.push(currentMatch);
+  }
+  return out;
+}
+
+function collectAgentAllValidOutputs(
+  allRounds: RoundRecord[],
+  currentRound: Pick<RoundRecord, 'number' | 'agent_outputs'>,
+  agentId: string,
+  includeCurrentFirstPass = false
+): RoundAgentOutputRecord[] {
+  const ordered = allRounds
+    .filter((r) => r.number < currentRound.number)
+    .sort((a, b) => a.number - b.number);
+  const out: RoundAgentOutputRecord[] = [];
+  for (const r of ordered) {
+    for (const o of r.agent_outputs) {
+      if (o.agent_id === agentId && o.status === 'valid' && o.output) {
+        out.push(o);
+      }
+    }
+    for (const o of r.cross_review_outputs ?? []) {
+      if (o.agent_id === agentId && o.status === 'valid' && o.output) {
+        out.push(o);
+      }
+    }
+  }
+  if (includeCurrentFirstPass) {
+    for (const o of currentRound.agent_outputs) {
+      if (o.agent_id === agentId && o.status === 'valid' && o.output) {
+        out.push(o);
+      }
+    }
   }
   return out;
 }
@@ -2166,6 +2205,12 @@ async function executeCollaborationLoopInner(
               latestSummary: prevRound?.summary ?? '',
               previousRoundOutputs: prevRound?.agent_outputs ?? [],
               previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
+              agentHistoryOutputs: collectAgentAllValidOutputs(
+                allRounds,
+                round!,
+                activeAgent.id,
+                isCrossReview
+              ),
               currentRoundOutputs: round!.agent_outputs,
               roundNumber: round!.number,
               maxRounds: state.max_rounds,
@@ -2314,6 +2359,12 @@ async function executeCollaborationLoopInner(
                   latestSummary: prevRound?.summary ?? '',
                   previousRoundOutputs: prevRound?.agent_outputs ?? [],
                   previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
+                  agentHistoryOutputs: collectAgentAllValidOutputs(
+                    allRounds,
+                    round!,
+                    activeAgent.id,
+                    isCrossReview
+                  ),
                   currentRoundOutputs: round!.agent_outputs,
                   roundNumber: round!.number,
                   maxRounds: state.max_rounds,
@@ -2407,13 +2458,19 @@ async function executeCollaborationLoopInner(
               : null;
             const duplicateCopyError =
               'Cross-review output is identical to your first-pass output for this round. You must independently respond to the other agents\' points from this round (referencing specific ledger IDs or agent names/IDs) and include your "sign_off" verdict ("approve" | "object").';
+            const emptyTurnError =
+              'Response contained no content (all arrays empty: agreements, objections, proposals, position_changes). State your position on at least one open item or add a suggestion.';
 
             // Strict validation + ONE controlled repair retry (never run JSON repair on truncated/thought-only replies)
             let isDuplicateCopy =
               isCrossReview && isIdenticalCrossReviewCopy(rawText, firstPassTurn);
+            let isEmptyTurn = false;
             let validation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
             if (validation.ok && isDuplicateCopy) {
               validation = { ok: false, errors: [duplicateCopyError] };
+            } else if (validation.ok && isEmptyAgentTurn(validation.output)) {
+              isEmptyTurn = true;
+              validation = { ok: false, errors: [emptyTurnError] };
             }
             if (!validation.ok && !state.test_mode && activeModel && !wasTruncated && !thoughtOnly) {
               const originalModelLabel = modelUsedLabel;
@@ -2433,11 +2490,15 @@ async function executeCollaborationLoopInner(
               const repairHeader = [
                 wrapUntrustedData('JSON Schema Validation Errors', `- ${validation.errors.join('\n- ')}`),
                 '',
-                isCrossReview
-                  ? isDuplicateCopy
-                    ? 'Your previous cross-review output copied your first-pass output verbatim. Respond directly to the OTHER agents\' points in this round (referencing specific ledger IDs or agent names/IDs), include your "sign_off": { "verdict": "approve" | "object", "note": "..." }, and return ONLY valid JSON (no prose, no markdown fences).'
-                    : 'Return ONLY corrected valid JSON matching the Collaboration Protocol and Cross-Review Protocol schema (including optional "sign_off": { "verdict": "approve" | "object", "note": "..." }; no prose, no markdown fences).'
-                  : 'Return ONLY corrected valid JSON matching the Collaboration Protocol schema (no prose, no markdown fences).',
+                isEmptyTurn
+                  ? isCrossReview
+                    ? 'Your previous response was empty. State your position on at least one open item or add a suggestion, include your "sign_off": { "verdict": "approve" | "object", "note": "..." }, and return ONLY valid JSON (no prose, no markdown fences).'
+                    : 'Your previous response was empty. State your position on at least one open item or add a suggestion, and return ONLY valid JSON matching the Collaboration Protocol schema (no prose, no markdown fences).'
+                  : isCrossReview
+                    ? isDuplicateCopy
+                      ? 'Your previous cross-review output copied your first-pass output verbatim. Respond directly to the OTHER agents\' points in this round (referencing specific ledger IDs or agent names/IDs), include your "sign_off": { "verdict": "approve" | "object", "note": "..." }, and return ONLY valid JSON (no prose, no markdown fences).'
+                      : 'Return ONLY corrected valid JSON matching the Collaboration Protocol and Cross-Review Protocol schema (including optional "sign_off": { "verdict": "approve" | "object", "note": "..." }; no prose, no markdown fences).'
+                    : 'Return ONLY corrected valid JSON matching the Collaboration Protocol schema (no prose, no markdown fences).',
                 '',
               ].join('\n');
               const repairBudget =
@@ -2470,8 +2531,9 @@ async function executeCollaborationLoopInner(
                   const handoffPrefix = handoff
                     ? `Handoff notice: taking over ${activeAgent.name} from ${handoff.fromModelName} to repair round ${round!.number} output.\n\n`
                     : '';
+                  const includeTurnContext = isDuplicateCopy || isEmptyTurn;
                   const peerContextSuffix =
-                    isDuplicateCopy && activeMessages[1]?.content
+                    includeTurnContext && activeMessages[1]?.content
                       ? `${activeMessages[1].content}\n\n`
                       : '';
                   const fixedPrefix = `${handoffPrefix}${repairHeader}${peerContextSuffix}`;
@@ -2497,7 +2559,7 @@ async function executeCollaborationLoopInner(
                   Math.ceil(
                     ((activeMessages[0]?.content ?? '').length +
                       repairHeader.length +
-                      (isDuplicateCopy ? (activeMessages[1]?.content ?? '').length : 0) +
+                      (isDuplicateCopy || isEmptyTurn ? (activeMessages[1]?.content ?? '').length : 0) +
                       256) /
                       4
                   ),
@@ -2568,6 +2630,8 @@ async function executeCollaborationLoopInner(
               validation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
               if (validation.ok && isDuplicateCopy) {
                 validation = { ok: false, errors: [duplicateCopyError] };
+              } else if (validation.ok && isEmptyAgentTurn(validation.output)) {
+                validation = { ok: false, errors: [emptyTurnError] };
               }
             }
             void activeContextWindow;
@@ -2706,6 +2770,13 @@ async function executeCollaborationLoopInner(
               ok: false,
               errors: [
                 'Cross-review output is identical to your first-pass output for this round. You must independently respond to the other agents\' points from this round (referencing specific ledger IDs or agent names/IDs) and include your "sign_off" verdict ("approve" | "object").',
+              ],
+            };
+          } else if (testValidation.ok && isEmptyAgentTurn(testValidation.output)) {
+            testValidation = {
+              ok: false,
+              errors: [
+                'Response contained no content (all arrays empty: agreements, objections, proposals, position_changes). State your position on at least one open item or add a suggestion.',
               ],
             };
           }

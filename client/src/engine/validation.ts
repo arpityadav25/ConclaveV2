@@ -455,3 +455,19 @@ export function isIdenticalCrossReviewCopy(
   if (!candidate || !original) return false;
   return candidate === original;
 }
+
+/**
+ * Detects whether a parsed agent turn contains no content at all
+ * (every array empty: agreements, objections, proposals, position_changes —
+ * and no sign_off verdict on cross-review turns).
+ */
+export function isEmptyAgentTurn(output: AgentStructuredOutput): boolean {
+  return (
+    output.agreements.length === 0 &&
+    output.objections.length === 0 &&
+    output.proposals.length === 0 &&
+    output.position_changes.length === 0 &&
+    !output.sign_off
+  );
+}
+

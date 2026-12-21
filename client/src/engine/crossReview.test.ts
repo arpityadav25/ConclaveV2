@@ -987,3 +987,383 @@ test('live runner runs coverage check before auto-accept so a missed objection k
   }
 });
 
+test('runner blocks early_exit when a new open proposal is created in the current round, then exits once only old open proposals remain', async () => {
+  const projectId = 'proj-new-prop-blocks-exit';
+  await seedLiveProject(projectId);
+
+  const origFetch = globalThis.fetch;
+  let orchCalls = 0;
+
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages?: Array<{ role: string; content: string }>;
+    };
+    const system = body.messages?.[0]?.content ?? '';
+    const user = body.messages?.[1]?.content ?? '';
+    const isCross = system.includes('# Cross-Review Protocol');
+    const isRound1 = user.includes('Round 1 of ');
+    const isRound2 = user.includes('Round 2 of ');
+    const isResearcher = user.includes('(Researcher)') || system.includes('Researcher');
+
+    if (system.includes('# Orchestrator Ledger-Update Protocol')) {
+      orchCalls += 1;
+      if (orchCalls === 1) {
+        return makeOpenAiJsonResponse(
+          JSON.stringify({
+            ledger_operations: [
+              {
+                op: 'create',
+                type: 'proposal',
+                text: 'Baseline meal schedule.',
+                severity: null,
+                author: `a1-${projectId}`,
+                target: null,
+                matches: null,
+              },
+            ],
+            rolling_summary: 'Round 1 baseline proposal recorded.',
+          }),
+          100,
+          40
+        );
+      }
+      if (orchCalls === 2) {
+        // Round 2 creates a brand-new open proposal P-002 (must delay early_exit!)
+        return makeOpenAiJsonResponse(
+          JSON.stringify({
+            ledger_operations: [
+              {
+                op: 'create',
+                type: 'proposal',
+                text: 'Weekend preparation checklist.',
+                severity: null,
+                author: `a2-${projectId}`,
+                target: null,
+                matches: null,
+              },
+            ],
+            rolling_summary: 'Round 2 added weekend preparation checklist P-002.',
+          }),
+          100,
+          40
+        );
+      }
+      // Round 3 creates NO new proposals; P-002 is now an old open proposal
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          ledger_operations: [],
+          rolling_summary: 'Round 3 completed with no new proposals or objections.',
+        }),
+        100,
+        40
+      );
+    }
+
+    if (isRound2 && isResearcher && !isCross) {
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          agreements: [{ ref: 'P-001', note: 'Agree with baseline.' }],
+          objections: [],
+          proposals: [
+            {
+              text: 'Weekend preparation checklist.',
+              rationale: 'Keeps weeknights under 30 minutes.',
+              revises: null,
+            },
+          ],
+          position_changes: [],
+        }),
+        100,
+        40
+      );
+    }
+
+    if (isRound1 && !isCross) {
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          agreements: [],
+          objections: [],
+          proposals: [{ text: 'Baseline meal schedule.', rationale: 'Simple plan.', revises: null }],
+          position_changes: [],
+        }),
+        100,
+        40
+      );
+    }
+
+    return makeOpenAiJsonResponse(
+      JSON.stringify({
+        agreements: [{ ref: 'P-001', note: 'Aligned.' }],
+        objections: [],
+        proposals: [],
+        position_changes: [],
+        ...(isCross ? { sign_off: { verdict: 'approve', note: 'Ready to conclude.' } } : {}),
+      }),
+      100,
+      30
+    );
+  }) as typeof globalThis.fetch;
+
+  try {
+    const result = await startCollaborationRun(projectId, {
+      minRounds: 2,
+      maxRounds: 5,
+      tokenBudget: 200_000,
+    });
+    assert.equal(result.status, ENGINE_RUN_STATUS.ENDED);
+    assert.equal(result.end_reason, 'early_exit');
+
+    const rounds = await listRounds(projectId);
+    assert.equal(rounds.length, 3, 'Round 2 new proposal must prevent early_exit; Round 3 must run');
+    const r2 = rounds.find((r) => r.number === 2);
+    assert.ok(r2?.exit_blocked_reason?.includes('new proposal'));
+    const r3 = rounds.find((r) => r.number === 3);
+    assert.equal(r3?.end_reason, 'early_exit');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('round cap and token cap still end the run when a new proposal keeps appearing every round', async () => {
+  const capProjectId = 'proj-new-prop-cap';
+  await seedLiveProject(capProjectId);
+  const origFetch = globalThis.fetch;
+  let capOrchRound = 0;
+
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages?: Array<{ role: string; content: string }>;
+    };
+    const system = body.messages?.[0]?.content ?? '';
+    const isCross = system.includes('# Cross-Review Protocol');
+
+    if (system.includes('# Orchestrator Ledger-Update Protocol')) {
+      capOrchRound += 1;
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          ledger_operations: [
+            {
+              op: 'create',
+              type: 'proposal',
+              text: `Endless proposal round ${capOrchRound}`,
+              severity: null,
+              author: `a1-${capProjectId}`,
+              target: null,
+              matches: null,
+            },
+          ],
+          rolling_summary: `Created proposal in round ${capOrchRound}.`,
+        }),
+        100,
+        40
+      );
+    }
+
+    return makeOpenAiJsonResponse(
+      JSON.stringify({
+        agreements: [],
+        objections: [],
+        proposals: [{ text: 'Fresh proposal', rationale: 'Keep iterating', revises: null }],
+        position_changes: [],
+        ...(isCross ? { sign_off: { verdict: 'approve', note: 'Approved.' } } : {}),
+      }),
+      100,
+      30
+    );
+  }) as typeof globalThis.fetch;
+
+  try {
+    const capRes = await startCollaborationRun(capProjectId, {
+      minRounds: 2,
+      maxRounds: 3,
+      tokenBudget: 200_000,
+    });
+    assert.equal(capRes.status, ENGINE_RUN_STATUS.ENDED);
+    assert.equal(capRes.end_reason, 'cap_reached');
+    const capRounds = await listRounds(capProjectId);
+    assert.equal(capRounds.length, 3);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Token budget cap still ends the run when a new proposal keeps appearing
+  const budgetProjectId = 'proj-new-prop-budget';
+  await seedLiveProject(budgetProjectId);
+  let budgetOrchRound = 0;
+
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages?: Array<{ role: string; content: string }>;
+    };
+    const system = body.messages?.[0]?.content ?? '';
+    const isCross = system.includes('# Cross-Review Protocol');
+
+    if (system.includes('# Orchestrator Ledger-Update Protocol')) {
+      budgetOrchRound += 1;
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          ledger_operations: [
+            {
+              op: 'create',
+              type: 'proposal',
+              text: `Budget proposal round ${budgetOrchRound}`,
+              severity: null,
+              author: `a1-${budgetProjectId}`,
+              target: null,
+              matches: null,
+            },
+          ],
+          rolling_summary: `Created proposal in round ${budgetOrchRound}.`,
+        }),
+        400,
+        200
+      );
+    }
+
+    return makeOpenAiJsonResponse(
+      JSON.stringify({
+        agreements: [],
+        objections: [],
+        proposals: [{ text: 'Fresh proposal', rationale: 'Keep iterating', revises: null }],
+        position_changes: [],
+        ...(isCross ? { sign_off: { verdict: 'approve', note: 'Approved.' } } : {}),
+      }),
+      400,
+      200
+    );
+  }) as typeof globalThis.fetch;
+
+  try {
+    const budgetRes = await startCollaborationRun(budgetProjectId, {
+      minRounds: 2,
+      maxRounds: 6,
+      tokenBudget: 1_000,
+    });
+    assert.equal(budgetRes.status, ENGINE_RUN_STATUS.ENDED);
+    assert.equal(budgetRes.end_reason, 'budget_reached');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('empty agent turn triggers one repair retry asking for a position or suggestion; still-empty retry is marked invalid', async () => {
+  const projectId = 'proj-empty-turn-repair';
+  await seedLiveProject(projectId);
+  const origFetch = globalThis.fetch;
+
+  const emptyPayload = JSON.stringify({
+    agreements: [],
+    objections: [],
+    proposals: [],
+    position_changes: [],
+  });
+  const repairPrompts: string[] = [];
+  let analystFpCalls = 0;
+  let researcherFpCalls = 0;
+
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages?: Array<{ role: string; content: string }>;
+    };
+    const system = body.messages?.[0]?.content ?? '';
+    const user = body.messages?.[1]?.content ?? '';
+    const isCross = system.includes('# Cross-Review Protocol');
+    const isRepair = user.includes('JSON Schema Validation Errors');
+    const isAnalyst = user.includes('(Analyst)') || system.includes('Analyst');
+
+    if (isRepair) {
+      repairPrompts.push(user);
+    }
+
+    if (system.includes('# Orchestrator Ledger-Update Protocol')) {
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          ledger_operations: [
+            {
+              op: 'create',
+              type: 'proposal',
+              text: 'Repaired suggestion',
+              severity: null,
+              author: `a1-${projectId}`,
+              target: null,
+              matches: null,
+            },
+          ],
+          rolling_summary: 'Round 1 finished.',
+        }),
+        100,
+        40
+      );
+    }
+
+    if (!isCross) {
+      if (isAnalyst) {
+        analystFpCalls += 1;
+        if (analystFpCalls === 1) {
+          return makeOpenAiJsonResponse(emptyPayload, 100, 32);
+        }
+        return makeOpenAiJsonResponse(
+          JSON.stringify({
+            agreements: [],
+            objections: [],
+            proposals: [
+              { text: 'REPAIRED_NON_EMPTY_SUGGESTION', rationale: 'Added on retry', revises: null },
+            ],
+            position_changes: [],
+          }),
+          100,
+          45
+        );
+      }
+      // Researcher stays empty on both initial call and repair retry -> must be marked invalid after 2 calls
+      researcherFpCalls += 1;
+      return makeOpenAiJsonResponse(emptyPayload, 100, 32);
+    }
+
+    return makeOpenAiJsonResponse(
+      JSON.stringify({
+        agreements: [{ ref: 'P-001', note: 'Reviewed.' }],
+        objections: [],
+        proposals: [],
+        position_changes: [],
+        sign_off: { verdict: 'approve', note: 'Reviewed.' },
+      }),
+      100,
+      30
+    );
+  }) as typeof globalThis.fetch;
+
+  try {
+    const result = await startCollaborationRun(projectId, {
+      minRounds: 1,
+      maxRounds: 1,
+      tokenBudget: 200_000,
+    });
+    assert.equal(result.status, ENGINE_RUN_STATUS.ENDED);
+
+    assert.equal(analystFpCalls, 2, 'Analyst empty turn must trigger exactly one repair retry');
+    assert.equal(researcherFpCalls, 2, 'Researcher still-empty turn must stop after one repair retry');
+    assert.equal(repairPrompts.length, 2);
+    for (const p of repairPrompts) {
+      assert.ok(
+        p.includes('state your position on at least one open item or add a suggestion') ||
+          p.includes('State your position on at least one open item or add a suggestion'),
+        `Repair prompt must ask for a position or suggestion, got: ${p.slice(0, 220)}`
+      );
+    }
+
+    const rounds = await listRounds(projectId);
+    const r1 = rounds.find((r) => r.number === 1);
+    assert.ok(r1);
+    const analystTurn = r1.agent_outputs.find((o) => o.agent_id === `a1-${projectId}`);
+    const researcherTurn = r1.agent_outputs.find((o) => o.agent_id === `a2-${projectId}`);
+    assert.equal(analystTurn?.status, 'valid');
+    assert.equal(analystTurn?.output?.proposals[0]?.text, 'REPAIRED_NON_EMPTY_SUGGESTION');
+    assert.equal(researcherTurn?.status, 'invalid');
+    assert.ok(researcherTurn?.validation_error?.includes('no content'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+

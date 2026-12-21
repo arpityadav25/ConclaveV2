@@ -9,6 +9,8 @@ import {
   markUnresolvedItemsOnRunEnd,
   nextLedgerId,
 } from './ledger';
+import { evaluateExit } from './exit';
+import { getAwaitingResponseObjections } from './context';
 
 const agentsMap = new Map<string, AgentRecord>([
   [
@@ -918,4 +920,206 @@ test('ensureObjectionCoverage is idempotent, skips merged repeats, and keeps dis
   assert.equal(secondRun.nextLedger.length, firstRun.nextLedger.length);
 });
 
+test('ensureObjectionCoverage dedupes when existing item has no target and backfills target_id idempotently', () => {
+  const existingNoTarget: LedgerItemRecord = {
+    id: 'O-001',
+    project_id: 'p1',
+    type: 'objection',
+    text: 'Cooking time estimate exceeds 30 minutes.',
+    author_agent: 'a2',
+    author_name: 'Critic',
+    target_id: null,
+    round: 1,
+    severity: 'high',
+    status: 'open',
+    raise_count: 1,
+    raises_by_agent: { a2: 1 },
+    position_changed_since_last_raise: false,
+    position_changed_by_agent: { a2: false },
+    created_at: 100,
+    updated_round: 1,
+    history: [
+      {
+        round: 1,
+        action: 'created',
+        status: 'open',
+        note: 'Initial objection',
+        at: 100,
+      },
+    ],
+  };
 
+  const turns: RoundAgentOutputRecord[] = [
+    makeTurn('a2', 'Critic', {
+      agreements: [],
+      objections: [
+        {
+          target: 'P-001',
+          text: 'Cooking time estimate exceeds 30 minutes.',
+          severity: 'high',
+          evidence: 'Prep + simmer takes ~50 minutes.',
+          fix: 'Use pre-cooked grains or simplify steps.',
+          repeats: null,
+        },
+        {
+          target: 'P-001',
+          text: 'Protein per meal falls below 25g target.',
+          severity: 'medium',
+          evidence: 'Current portions yield ~18g.',
+          fix: 'Add beans or tofu.',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+  ];
+
+  const firstRun = ensureObjectionCoverage(
+    'p1',
+    2,
+    [existingNoTarget],
+    [],
+    agentsMap,
+    turns,
+    { mergedObjections: [], appliedCreates: [] },
+    200
+  );
+
+  assert.deepEqual(firstRun.addedIds, ['O-002']);
+  assert.equal(firstRun.nextLedger.length, 2);
+  assert.equal(firstRun.nextLedger.find((i) => i.id === 'O-001')?.target_id, 'P-001');
+  assert.equal(firstRun.nextLedger.find((i) => i.id === 'O-002')?.target_id, 'P-001');
+
+  const secondRun = ensureObjectionCoverage(
+    'p1',
+    2,
+    firstRun.nextLedger,
+    [],
+    agentsMap,
+    turns,
+    { mergedObjections: [], appliedCreates: [] },
+    201
+  );
+  assert.deepEqual(secondRun.addedIds, []);
+  assert.equal(secondRun.nextLedger.length, 2);
+});
+
+test('non-author withdrawal on an objection is ignored for status, adds history note, and still counts as a response', () => {
+  const existingObj: LedgerItemRecord = {
+    id: 'O-001',
+    project_id: 'p1',
+    type: 'objection',
+    text: 'Cooking time estimate exceeds 30 minutes.',
+    author_agent: 'a2',
+    author_name: 'Critic',
+    target_id: 'P-001',
+    round: 1,
+    severity: 'high',
+    status: 'open',
+    raise_count: 2,
+    raises_by_agent: { a2: 2 },
+    position_changed_since_last_raise: false,
+    position_changed_by_agent: { a2: false },
+    created_at: 100,
+    updated_round: 2,
+    history: [
+      {
+        round: 1,
+        action: 'created',
+        status: 'open',
+        note: 'Initial objection',
+        at: 100,
+      },
+      {
+        round: 2,
+        action: 'merged_raise',
+        status: 'open',
+        note: 'Re-raised by Critic (agent raise #2, total #2, position changed: no)',
+        at: 200,
+      },
+    ],
+  };
+
+  const nonAuthorTurn = makeTurn('a1', 'Architect', {
+    agreements: [],
+    objections: [],
+    proposals: [],
+    position_changes: [
+      {
+        ref: 'O-001',
+        change: 'withdrawn',
+        note: 'Withdrawing my original budget objection',
+      },
+    ],
+  });
+
+  const applied = applyLedgerOperations(
+    'p1',
+    2,
+    [existingObj],
+    [
+      {
+        op: 'update',
+        id: 'O-001',
+        status: 'withdrawn',
+        text: null,
+        note: 'Analyst withdrew O-001',
+      },
+    ],
+    agentsMap,
+    [nonAuthorTurn],
+    250
+  );
+
+  const o1After = applied.nextLedger.find((i) => i.id === 'O-001');
+  assert.ok(o1After);
+  assert.equal(o1After.status, 'open');
+  assert.ok(
+    (o1After.history ?? []).some((h) => h.note === 'withdrawal ignored: not raised by Architect')
+  );
+  assert.ok(applied.rejectedOps.length > 0);
+  assert.deepEqual(getAwaitingResponseObjections('a1', [o1After], [nonAuthorTurn]), []);
+  assert.equal(
+    evaluateExit([o1After], [makeRoundRecord(2, [nonAuthorTurn])], 2, 5).reason,
+    'deadlock'
+  );
+  assert.equal(
+    evaluateExit([o1After], [makeRoundRecord(2, [nonAuthorTurn])], 2, 5).end,
+    true
+  );
+
+  // Author withdrawal plus Orchestrator update transitions O-001 to withdrawn
+  const authorTurn = makeTurn('a2', 'Critic', {
+    agreements: [],
+    objections: [],
+    proposals: [],
+    position_changes: [
+      {
+        ref: 'O-001',
+        change: 'withdrawn',
+        note: 'Prep step simplified, withdrawing concern',
+      },
+    ],
+  });
+
+  const authorApplied = applyLedgerOperations(
+    'p1',
+    3,
+    [o1After],
+    [
+      {
+        op: 'update',
+        id: 'O-001',
+        status: 'withdrawn',
+        text: null,
+        note: 'Critic withdrew O-001',
+      },
+    ],
+    agentsMap,
+    [authorTurn],
+    300
+  );
+
+  assert.equal(authorApplied.nextLedger.find((i) => i.id === 'O-001')?.status, 'withdrawn');
+});

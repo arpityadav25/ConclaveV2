@@ -118,6 +118,12 @@ export interface BuildAgentTurnContextInput {
   latestSummary: string;
   previousRoundOutputs: RoundAgentOutputRecord[];
   previousRoundCrossReviewOutputs?: RoundAgentOutputRecord[];
+  /**
+   * Optional list of this agent's own valid outputs across all prior rounds
+   * (plus the current round's first-pass output during cross-review), used to
+   * detect whether the agent has already taken a stance on an open proposal.
+   */
+  agentHistoryOutputs?: RoundAgentOutputRecord[];
   currentRoundOutputs: RoundAgentOutputRecord[];
   roundNumber: number;
   maxRounds: number;
@@ -193,6 +199,53 @@ export function getAwaitingResponseObjections(
       if (a.created_at !== b.created_at) return a.created_at - b.created_at;
       return a.id.localeCompare(b.id);
     });
+}
+
+export function getAwaitingResponseItems(
+  agentId: string,
+  ledger: LedgerItemRecord[],
+  previousRoundOutputs: RoundAgentOutputRecord[],
+  previousRoundCrossReviewOutputs?: RoundAgentOutputRecord[],
+  agentHistoryOutputs?: RoundAgentOutputRecord[],
+  currentRoundOutputs?: RoundAgentOutputRecord[]
+): LedgerItemRecord[] {
+  const awaitingObjections = getAwaitingResponseObjections(
+    agentId,
+    ledger,
+    previousRoundOutputs,
+    previousRoundCrossReviewOutputs
+  );
+
+  const stanceReferenced = new Set<string>();
+  const stanceSources: RoundAgentOutputRecord[] =
+    agentHistoryOutputs && agentHistoryOutputs.length > 0
+      ? agentHistoryOutputs
+      : [
+          ...previousRoundOutputs,
+          ...(previousRoundCrossReviewOutputs ?? []),
+          ...(currentRoundOutputs ?? []),
+        ];
+  for (const turn of stanceSources) {
+    if (turn.agent_id === agentId) {
+      collectReferencedIdsFromTurn(turn, stanceReferenced);
+    }
+  }
+
+  const awaitingProposals = ledger
+    .filter(
+      (item) =>
+        item.type === 'proposal' &&
+        item.status === 'open' &&
+        item.author_agent !== agentId &&
+        !stanceReferenced.has(item.id)
+    )
+    .sort((a, b) => {
+      if (a.round !== b.round) return a.round - b.round;
+      if (a.created_at !== b.created_at) return a.created_at - b.created_at;
+      return a.id.localeCompare(b.id);
+    });
+
+  return [...awaitingObjections, ...awaitingProposals];
 }
 
 /**
@@ -280,19 +333,30 @@ export function buildAgentTurnContext(
 
   const awaitingItems =
     input.roundNumber >= 2
-      ? getAwaitingResponseObjections(
+      ? getAwaitingResponseItems(
           input.agent.id,
           input.ledger,
           input.previousRoundOutputs,
-          input.previousRoundCrossReviewOutputs
+          input.previousRoundCrossReviewOutputs,
+          input.agentHistoryOutputs,
+          input.currentRoundOutputs
         )
       : [];
 
   const visibleAwaitingItems = awaitingItems.slice(0, MAX_AWAITING_RESPONSE_ITEMS);
-  const omittedAwaitingCount = Math.max(0, awaitingItems.length - visibleAwaitingItems.length);
+  const omittedAwaitingItems = awaitingItems.slice(MAX_AWAITING_RESPONSE_ITEMS);
+  const omittedAwaitingCount = omittedAwaitingItems.length;
+  const omittedObjectionCount = omittedAwaitingItems.filter((i) => i.type === 'objection').length;
+  const omittedProposalCount = omittedAwaitingItems.filter((i) => i.type === 'proposal').length;
+  const omittedLabel =
+    omittedProposalCount === 0
+      ? `and ${omittedObjectionCount} more open objections (see ledger)`
+      : omittedObjectionCount === 0
+        ? `and ${omittedProposalCount} more open proposals (see ledger)`
+        : `and ${omittedAwaitingCount} more open items (see ledger)`;
 
   const awaitingInstruction =
-    'For every item listed, either accept it and propose a concrete fix, or rebut it with evidence.';
+    'For every item listed, either accept it and propose a concrete fix, or rebut it with evidence. For each listed proposal, state agree, object, or propose a revision.';
 
   const awaitingBlock =
     visibleAwaitingItems.length > 0
@@ -300,12 +364,12 @@ export function buildAgentTurnContext(
           'Items Awaiting Your Response',
           [
             awaitingInstruction,
-            ...visibleAwaitingItems.map(
-              (item) => `- ${item.id}: ${getOneLineSnippet(item.text)}`
+            ...visibleAwaitingItems.map((item) =>
+              item.type === 'proposal'
+                ? `- ${item.id} (by ${item.author_name}): ${getOneLineSnippet(item.text)}`
+                : `- ${item.id}: ${getOneLineSnippet(item.text)}`
             ),
-            ...(omittedAwaitingCount > 0
-              ? [`and ${omittedAwaitingCount} more open objections (see ledger)`]
-              : []),
+            ...(omittedAwaitingCount > 0 ? [omittedLabel] : []),
           ].join('\n')
         )
       : null;
@@ -487,6 +551,9 @@ export function computeMinimumHandoffTokens(
       : [],
     previousRoundCrossReviewOutputs: input.handoff
       ? input.previousRoundCrossReviewOutputs?.filter((t) => t.agent_id === input.agent.id)
+      : undefined,
+    agentHistoryOutputs: input.agentHistoryOutputs
+      ? input.agentHistoryOutputs.filter((t) => t.agent_id === input.agent.id)
       : undefined,
     ledger: input.ledger.filter((i) => i.status === 'open' || i.status === 'active'),
     handoff: input.handoff

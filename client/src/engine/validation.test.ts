@@ -4,6 +4,7 @@ import type { LedgerItemRecord } from '../db/types';
 import {
   clampRollingSummary,
   countWords,
+  isEmptyAgentTurn,
   parseAndValidateAgentTurn,
   parseAndValidateOrchestratorUpdate,
   renderAgentTurnTranscript,
@@ -237,3 +238,68 @@ test('parseAndValidateAgentTurn rejects invalid sign_off values in cross-review 
   assert.equal(r3.ok, false);
   if (!r3.ok) assert.ok(r3.errors.some((e) => e.includes('sign_off.note')));
 });
+
+test('isEmptyAgentTurn detects all-empty turns while leaving parseAndValidateAgentTurn schema unchanged', () => {
+  const emptyRaw = JSON.stringify({
+    agreements: [],
+    objections: [],
+    proposals: [],
+    position_changes: [],
+  });
+  const parsed = parseAndValidateAgentTurn(emptyRaw);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(isEmptyAgentTurn(parsed.output), true);
+  }
+
+  assert.equal(
+    isEmptyAgentTurn({
+      agreements: [{ ref: 'P-001', note: 'Agree' }],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+      sign_off: null,
+    }),
+    false
+  );
+  assert.equal(
+    isEmptyAgentTurn({
+      agreements: [],
+      objections: [],
+      proposals: [{ text: 'Add checklist', rationale: 'Helps prep', revises: null }],
+      position_changes: [],
+      sign_off: null,
+    }),
+    false
+  );
+  assert.equal(
+    isEmptyAgentTurn({
+      agreements: [],
+      objections: [],
+      proposals: [],
+      position_changes: [{ ref: 'O-001', change: 'maintained', note: 'Still valid' }],
+      sign_off: null,
+    }),
+    false
+  );
+  assert.equal(
+    isEmptyAgentTurn({
+      agreements: [],
+      objections: [
+        {
+          target: 'P-001',
+          text: 'Missing cost estimate',
+          severity: 'medium',
+          evidence: 'No budget breakdown',
+          fix: 'Add estimate',
+          repeats: null,
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+      sign_off: null,
+    }),
+    false
+  );
+});
+

@@ -37,6 +37,14 @@ function finalizeLines(lines: string[]): string {
   return cleaned ? `${cleaned}\n` : '';
 }
 
+function hasDisplayTarget(target: string | null | undefined): target is string {
+  if (!target) return false;
+  const trimmed = target.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  return lower !== 'none' && lower !== 'null' && lower !== 'n/a';
+}
+
 export function formatFinalPlanSectionPlainText(
   projectName: string,
   record: FinalOutputRecord,
@@ -175,7 +183,11 @@ export function formatDiscussionPlainText(
         if (out.objections.length > 0) {
           lines.push('Concerns:');
           for (const o of out.objections) {
-            lines.push(`- [${o.severity.toUpperCase()}] (about ${o.target}${o.repeats ? `, repeats ${o.repeats}` : ''}): ${sanitizeModelOutput(o.text)}`);
+            const refParts: string[] = [];
+            if (hasDisplayTarget(o.target)) refParts.push(`about ${o.target.trim()}`);
+            if (o.repeats && hasDisplayTarget(o.repeats)) refParts.push(`repeats ${o.repeats.trim()}`);
+            const refSuffix = refParts.length > 0 ? ` (${refParts.join(', ')})` : '';
+            lines.push(`- [${o.severity.toUpperCase()}]${refSuffix}: ${sanitizeModelOutput(o.text)}`);
             if (o.evidence) lines.push(`  Why: ${sanitizeModelOutput(o.evidence)}`);
             if (o.fix) lines.push(`  Suggested fix: ${sanitizeModelOutput(o.fix)}`);
           }
@@ -236,7 +248,9 @@ export function formatLedgerPlainText(
     lines.push('', heading(`${section.label} (${group.length})`, 2));
 
     for (const item of group) {
-      const statusText = `${item.status}${item.unresolved ? ' (open)' : ''}`;
+      const statusText = item.unresolved
+        ? `${item.status} (unresolved at end of run)`
+        : item.status;
       const roundText =
         item.updated_round !== item.round
           ? `R${item.round}->R${item.updated_round}`
@@ -250,7 +264,7 @@ export function formatLedgerPlainText(
       ].filter(Boolean);
       lines.push('', meta.join(' | '));
       lines.push(markdownToPlainText(item.text).trimEnd());
-      if (item.target_id) lines.push(`  Target: ${item.target_id}`);
+      if (hasDisplayTarget(item.target_id)) lines.push(`  Target: ${item.target_id.trim()}`);
       if (item.evidence) lines.push(`  Why: ${sanitizeModelOutput(item.evidence)}`);
       if (item.fix) lines.push(`  Suggested fix: ${sanitizeModelOutput(item.fix)}`);
       if (item.raise_count && item.raise_count > 1) {
