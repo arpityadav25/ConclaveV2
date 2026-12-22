@@ -587,7 +587,10 @@ export async function callAgentModel(
         };
       }
       recordTriedModel(currentModel);
-      const failRes = await tryFailover('quota_exhausted', req.error);
+      const failRes = await tryFailover(
+        'quota_exhausted',
+        `Prompt exceeds model context window on ${currentModel.display_name}: ${req.error}`
+      );
       if (failRes.action === 'done') return failRes.result;
       prebuiltRequest = failRes.nextRequest;
       continue;

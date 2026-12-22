@@ -1,0 +1,50 @@
+WAR TACTICS - REQUIREMENTS (V1)
+===============================
+
+Exported: 2026-12-21
+Status: approved
+Updated: 2026-12-21 14:31 UTC
+Approved: 2026-12-21 14:31 UTC
+
+1. OVERVIEW
+-----------
+Project name: Indian Navy Ocean Strategy
+Main goal: Research and analyze how the Indian Navy maintains superiority in the Indian Ocean against Chinese rivalry, focusing on modern operational tactics and overall strategy.
+Problem to solve: Lack of a structured, comprehensive overview of the Indian Navy's modern operational tactics and overarching strategy in countering strategic rivals in the Indian Ocean.
+What success looks like: A clear, well-structured 1,500-word research report detailing the Indian Navy's modern tactics, strategic challenges, and comparative outlook.
+
+FINAL OUTPUT
+------------
+What is being produced: Comprehensive research report
+Structure, length & style cues: Structured into an executive summary, core operational tactics, strategic challenges, and a comparative outlook; approximately 1,500 words in length.
+Preferred format: Word document (.docx)
+Confirmation status: Confirmed
+
+2. KEY FEATURES
+---------------
+- Research and analyze modern operational tactics used by the Indian Navy.
+- Examine the overall strategy regarding the rivalry with China in the Indian Ocean region.
+
+3. QUALITY GOALS
+----------------
+
+Reliability:
+- Base findings on credible open-source defense research and public domain information.
+
+4. LIMITS & BOUNDARIES
+----------------------
+- Target length of approximately 1,500 words.
+- Rely on open-source defense research.
+
+5. ASSUMPTIONS
+--------------
+- No strict external deadlines or specific proprietary source requirements.
+
+6. OPEN QUESTIONS
+-----------------
+No open questions.
+
+7. CONFIRMED DECISIONS
+----------------------
+- Focused on modern operational tactics and overall strategy against Chinese rivalry.
+- Final output format approved as a Word document (~1,500 words with executive summary, core operational tactics, strategic challenges, and comparative outlook).

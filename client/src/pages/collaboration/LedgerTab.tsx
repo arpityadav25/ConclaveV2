@@ -10,6 +10,7 @@ import { severityBadgeClasses } from './utils';
 
 export interface LedgerTabProps {
   projectName: string;
+  engineRulesVersion?: number | null;
   allLedger: LedgerItemRecord[];
   ledgerTypeFilter: string;
   onTypeFilterChange: (value: string) => void;
@@ -29,10 +30,12 @@ export interface LedgerTabProps {
   onSelectLedgerId: (id: string) => void;
   selectedLedgerItem: LedgerItemRecord | null;
   relatedLedgerItems: LedgerItemRecord[];
+  onDownloadFixture?: () => void;
 }
 
 export function LedgerTab({
   projectName,
+  engineRulesVersion,
   allLedger,
   ledgerTypeFilter,
   onTypeFilterChange,
@@ -52,6 +55,7 @@ export function LedgerTab({
   onSelectLedgerId,
   selectedLedgerItem,
   relatedLedgerItems,
+  onDownloadFixture,
 }: LedgerTabProps) {
   const detailRef = useRef<HTMLElement | null>(null);
   const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -59,7 +63,12 @@ export function LedgerTab({
 
   const handleDownloadTxt = () => {
     if (!canDownload) return;
-    const text = formatLedgerPlainText(projectName, allLedger);
+    const text = formatLedgerPlainText(
+      projectName,
+      allLedger,
+      new Date(),
+      typeof engineRulesVersion === 'number' ? { engineRulesVersion } : undefined
+    );
     if (!text) return;
     triggerTextDownload(buildTextDownloadFilename(projectName, 'decisions-notes'), text);
   };
@@ -148,16 +157,29 @@ export function LedgerTab({
           </select>
         </div>
 
-        <button
-          type="button"
-          disabled={!canDownload}
-          title={canDownload ? 'Download all decisions & notes as plain text' : 'No decisions or notes to download yet.'}
-          onClick={handleDownloadTxt}
-          className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Download .txt</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!canDownload}
+            title={canDownload ? 'Download all decisions & notes as plain text' : 'No decisions or notes to download yet.'}
+            onClick={handleDownloadTxt}
+            className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Download .txt</span>
+          </button>
+          {onDownloadFixture && (
+            <button
+              type="button"
+              title="Download replayable run fixture JSON (no secrets or real model IDs)"
+              onClick={onDownloadFixture}
+              className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Run fixture (.json)</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">

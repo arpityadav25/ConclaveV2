@@ -1,0 +1,329 @@
+{
+  "fixture_version": 1,
+  "name": "Indian Navy Ocean Strategy (War Tactics - old engine)",
+  "exported_at": "2026-12-21T14:34:00.000Z",
+  "reconstructed": true,
+  "requirements": {
+    "version": 1,
+    "content": {
+      "project_overview": {
+        "project_name": "Indian Navy Ocean Strategy",
+        "objective": "Research and analyze how the Indian Navy maintains superiority in the Indian Ocean against Chinese rivalry, focusing on modern operational tactics and overall strategy.",
+        "problem": "Lack of a structured, comprehensive overview of the Indian Navy's modern operational tactics and overarching strategy in countering strategic rivals in the Indian Ocean.",
+        "intended_outcome": "A clear, well-structured 1,500-word research report detailing the Indian Navy's modern tactics, strategic challenges, and comparative outlook."
+      },
+      "final_output": {
+        "deliverable": "Comprehensive research report",
+        "structure": "Structured into an executive summary, core operational tactics, strategic challenges, and a comparative outlook; approximately 1,500 words in length.",
+        "format": "docx",
+        "confirmed": true
+      },
+      "functional_requirements": [
+        "Research and analyze modern operational tactics used by the Indian Navy.",
+        "Examine the overall strategy regarding the rivalry with China in the Indian Ocean region."
+      ],
+      "non_functional_requirements": [
+        {
+          "category": "Reliability",
+          "items": [
+            "Base findings on credible open-source defense research and public domain information."
+          ]
+        }
+      ],
+      "constraints": [
+        "Target length of approximately 1,500 words.",
+        "Rely on open-source defense research."
+      ],
+      "assumptions": [
+        "No strict external deadlines or specific proprietary source requirements."
+      ],
+      "open_questions": [],
+      "important_decisions": [
+        "Focused on modern operational tactics and overall strategy against Chinese rivalry.",
+        "Final output format approved as a Word document (~1,500 words with executive summary, core operational tactics, strategic challenges, and comparative outlook)."
+      ]
+    }
+  },
+  "config": {
+    "depth": "deep",
+    "min_rounds": 2,
+    "max_rounds": 8,
+    "token_budget": 500000,
+    "block_on_open_items": true,
+    "require_cross_review_sign_off": true,
+    "engine_rules_version": 1
+  },
+  "model_slots": [
+    { "slot": "model_1", "display_name": "Model 1", "context_window": 128000 },
+    { "slot": "model_2", "display_name": "Model 2", "context_window": 128000 },
+    { "slot": "model_3", "display_name": "Model 3", "context_window": 128000 },
+    { "slot": "model_4", "display_name": "Model 4", "context_window": 128000 }
+  ],
+  "agents": [
+    {
+      "id": "orch-navy",
+      "kind": "orchestrator",
+      "name": "Orchestrator",
+      "position": 0,
+      "primary_tag": null,
+      "secondary_tags": [],
+      "model_slot": "model_1",
+      "fallback_model_slots": []
+    },
+    {
+      "id": "agent-researcher",
+      "kind": "agent",
+      "name": "Researcher",
+      "position": 1,
+      "primary_tag": "researcher",
+      "secondary_tags": [],
+      "model_slot": "model_2",
+      "fallback_model_slots": []
+    },
+    {
+      "id": "agent-fact-checker",
+      "kind": "agent",
+      "name": "Fact-checker",
+      "position": 2,
+      "primary_tag": "fact-checker",
+      "secondary_tags": [],
+      "model_slot": "model_3",
+      "fallback_model_slots": []
+    },
+    {
+      "id": "agent-skeptic",
+      "kind": "agent",
+      "name": "Skeptic",
+      "position": 3,
+      "primary_tag": "assumption-hunter",
+      "secondary_tags": [],
+      "model_slot": "model_4",
+      "fallback_model_slots": []
+    }
+  ],
+  "calls": [
+    {
+      "round": 1,
+      "step": "agent_turns",
+      "agent_id": "agent-researcher",
+      "agent_name": "Researcher",
+      "model_slot": "model_2",
+      "tokens_in": 2058,
+      "tokens_out": 158,
+      "raw_response": "{\"agreements\":[],\"objections\":[],\"proposals\":[{\"text\":\"Incorporate specific open-source research frameworks covering the Indo-Pacific strategy, including the Indo-Pacific Oceans Initiative (IPOI), Theater-Level Operational Exercise (TROPEX), and Maritime Domain Awareness (MDA) architectures via the Information Fusion Centre - Indian Ocean Region (IFC-IOR).\",\"rationale\":\"As a researcher, establishing concrete open-source evidentiary pillars ensures adherence to the reliability non-functional requirement and provides structured depth for the 1,500-word report.\",\"revises\":null}],\"position_changes\":[]}"
+    },
+    {
+      "round": 1,
+      "step": "agent_turns",
+      "agent_id": "agent-fact-checker",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_3",
+      "tokens_in": 2252,
+      "tokens_out": 321,
+      "raw_response": "{\"agreements\":[],\"objections\":[{\"target\":\"P-001\",\"text\":\"The proposal introduces specific defense architectures like IFC-IOR and TROPEX without validating their exact operational parameters or current public-domain data availability limits in an offline setting.\",\"severity\":\"medium\",\"evidence\":\"Failing to account for verification limits on sensitive naval exercises like TROPEX risks relying on outdated or overly generalized press releases rather than rigorous open-source defense analysis.\",\"fix\":\"Explicitly mandate that all mentions of TROPEX and IFC-IOR be restricted to publicly documented parameters (e.g., recurring biennial frequency, published white papers) and labeled as open-source estimates where precise metrics are classified.\",\"repeats\":null}],\"proposals\":[{\"text\":\"Require all quantitative claims regarding Indian Navy fleet size, aircraft carrier deployment timelines, and patrol vessel counts to be explicitly cited from verifiable public domain sources (such as the International Institute for Strategic Studies Military Balance or official Indian Ministry of Defence annual reports) and labeled as open-source estimates with an uncertainty margin of +/- 1 hull/vessel due to constant commissioning and decommissioning cycles.\",\"rationale\":\"As Fact-checker, ensuring verifiable metrics prevents unsupported assertions or stale statistics regarding naval capabilities.\",\"revises\":null}],\"position_changes\":[]}"
+    },
+    {
+      "round": 1,
+      "step": "agent_turns",
+      "agent_id": "agent-skeptic",
+      "agent_name": "Skeptic",
+      "model_slot": "model_4",
+      "tokens_in": 2572,
+      "tokens_out": 276,
+      "raw_response": "{\"agreements\":[],\"objections\":[{\"target\":\"P-001\",\"text\":\"The proposal assumes that comprehensive, up-to-date documentation on sensitive exercises like TROPEX is consistently available in the public domain with enough detail to support a rigorous analysis without running into severe information gaps.\",\"severity\":\"medium\",\"evidence\":\"Naval exercises involving tactical deployments against specific rivals are frequently classified or only superficially reported in press releases, risking speculative synthesis.\",\"fix\":\"Limit the scope of TROPEX analysis to publicly acknowledged strategic objectives and official Ministry of Defence summaries rather than attempting tactical operational breakdowns.\",\"repeats\":null}],\"proposals\":[{\"text\":\"Establish a verification checkpoint ensuring that any strategic rivalry claims regarding Chinese naval deployments in the Indian Ocean rely on established think-tank reports (e.g., Observer Research Foundation, USNI) rather than real-time news reporting.\",\"rationale\":\"As Skeptic, this addresses the hidden assumption that current daily news reporting provides reliable, unbiased long-term strategic trends.\",\"revises\":null}],\"position_changes\":[]}"
+    },
+    {
+      "round": 1,
+      "step": "cross_review",
+      "agent_id": "agent-researcher",
+      "agent_name": "Researcher",
+      "model_slot": "model_2",
+      "tokens_in": 3129,
+      "tokens_out": 243,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-002\",\"note\":\"Agree that quantitative fleet claims must rely on verifiable public sources like IISS Military Balance or MoD reports with explicit uncertainty margins.\"},{\"ref\":\"P-003\",\"note\":\"Agree that strategic rivalry claims should anchor on established think-tank analyses (ORF, USNI) rather than volatile daily news reporting.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"P-001\",\"change\":\"maintained\",\"note\":\"Maintaining P-001 while accepting the valid bounds suggested by Fact-checker and Skeptic to restrict tactical breakdowns to officially published summaries and public parameters.\"}],\"sign_off\":{\"verdict\":\"approve\",\"note\":\"All research frameworks and verification checkpoints are well-aligned with open-source reliability constraints.\"}}"
+    },
+    {
+      "round": 1,
+      "step": "cross_review",
+      "agent_id": "agent-fact-checker",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_3",
+      "tokens_in": 3162,
+      "tokens_out": 184,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-001\",\"note\":\"Agree that incorporating frameworks like IPOI, TROPEX, and IFC-IOR provides solid structure, provided they rely on verifiable public data.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"P-002\",\"change\":\"maintained\",\"note\":\"Maintaining proposal for strict public-domain citation and uncertainty margins on naval metrics.\"}],\"sign_off\":{\"verdict\":\"object\",\"note\":\"Waiting for resolution on operational exercise verification limits (O-001) and integration of quantitative bounds.\"}}"
+    },
+    {
+      "round": 1,
+      "step": "cross_review",
+      "agent_id": "agent-skeptic",
+      "agent_name": "Skeptic",
+      "model_slot": "model_4",
+      "tokens_in": 3167,
+      "tokens_out": 254,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-001\",\"note\":\"Agree that grounding the research in established frameworks like IPOI and IFC-IOR is necessary, provided public domain limits are respected.\"},{\"ref\":\"P-002\",\"note\":\"Agree with requiring verifiable metrics and explicitly labeling uncertainty margins for naval capabilities.\"},{\"ref\":\"P-003\",\"note\":\"Maintaining my initial proposal on establishing verification checkpoints for strategic rivalry claims.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"P-003\",\"change\":\"maintained\",\"note\":\"Maintaining my initial proposal regarding think-tank source reliance for strategic rivalry claims.\"}],\"sign_off\":{\"verdict\":\"approve\",\"note\":\"All major assumptions regarding open-source data availability and verification have been appropriately addressed by the team.\"}}"
+    },
+    {
+      "round": 1,
+      "step": "orchestrator_update",
+      "agent_id": "orch-navy",
+      "agent_name": "Orchestrator",
+      "model_slot": "model_1",
+      "tokens_in": 3254,
+      "tokens_out": 1155,
+      "raw_response": "{\"ledger_operations\":[{\"op\":\"create\",\"type\":\"proposal\",\"text\":\"Incorporate specific open-source research frameworks covering the Indo-Pacific strategy, including the Indo-Pacific Oceans Initiative (IPOI), Theater-Level Operational Exercise (TROPEX), and Maritime Domain Awareness (MDA) architectures via the Information Fusion Centre - Indian Ocean Region (IFC-IOR).\",\"severity\":null,\"author\":\"agent-researcher\",\"target\":null,\"evidence\":null,\"fix\":null,\"matches\":null,\"note\":\"Initial framework proposal from Researcher.\"},{\"op\":\"create\",\"type\":\"objection\",\"text\":\"The proposal introduces specific defense architectures like IFC-IOR and TROPEX without validating their exact operational parameters or current public-domain data availability limits in an offline setting.\",\"severity\":\"medium\",\"author\":\"agent-fact-checker\",\"target\":\"P-001\",\"evidence\":\"Failing to account for verification limits on sensitive naval exercises like TROPEX risks relying on outdated or overly generalized press releases rather than rigorous open-source defense analysis.\",\"fix\":\"Explicitly mandate that all mentions of TROPEX and IFC-IOR be restricted to publicly documented parameters (e.g., recurring biennial frequency, published white papers) and labeled as open-source estimates where precise metrics are classified.\",\"matches\":null,\"note\":\"Raised by Fact-checker against P-001.\"},{\"op\":\"create\",\"type\":\"proposal\",\"text\":\"Require all quantitative claims regarding Indian Navy fleet size, aircraft carrier deployment timelines, and patrol vessel counts to be explicitly cited from verifiable public domain sources (such as the International Institute for Strategic Studies Military Balance or official Indian Ministry of Defence annual reports) and labeled as open-source estimates with an uncertainty margin of +/- 1 hull/vessel due to constant commissioning and decommissioning cycles.\",\"severity\":null,\"author\":\"agent-fact-checker\",\"target\":null,\"evidence\":null,\"fix\":null,\"matches\":null,\"note\":\"Quantitative citation proposal from Fact-checker.\"},{\"op\":\"create\",\"type\":\"objection\",\"text\":\"The proposal assumes that comprehensive, up-to-date documentation on sensitive exercises like TROPEX is consistently available in the public domain with enough detail to support a rigorous analysis without running into severe information gaps.\",\"severity\":\"medium\",\"author\":\"agent-skeptic\",\"target\":\"P-001\",\"evidence\":\"Naval exercises involving tactical deployments against specific rivals are frequently classified or only superficially reported in press releases, risking speculative synthesis.\",\"fix\":\"Limit the scope of TROPEX analysis to publicly acknowledged strategic objectives and official Ministry of Defence summaries rather than attempting tactical operational breakdowns.\",\"matches\":null,\"note\":\"Raised by Skeptic against P-001.\"},{\"op\":\"create\",\"type\":\"proposal\",\"text\":\"Establish a verification checkpoint ensuring that any strategic rivalry claims regarding Chinese naval deployments in the Indian Ocean rely on established think-tank reports (e.g., Observer Research Foundation, USNI) rather than real-time news reporting.\",\"severity\":null,\"author\":\"agent-skeptic\",\"target\":null,\"evidence\":null,\"fix\":null,\"matches\":null,\"note\":\"Think-tank verification proposal from Skeptic.\"}],\"rolling_summary\":\"Round 1 established the foundational research scope for the 1,500-word report on the Indian Navy Ocean Strategy. The Researcher proposed incorporating core open-source frameworks (IPOI, TROPEX, IFC-IOR) (P-001). The Fact-checker and Skeptic raised medium-severity objections (O-001, O-002) regarding the public availability and verification limits of sensitive operational exercises like TROPEX. To ensure reliability, the Fact-checker proposed strict source attribution for quantitative fleet metrics using IISS or MoD reports with explicit uncertainty margins (P-002), and the Skeptic proposed anchoring strategic rivalry claims on established think-tank analyses rather than daily news (P-003). During cross-review, all agents expressed mutual agreement on P-002 and P-003, and the Researcher clarified that TROPEX analysis will be bounded by official Ministry of Defence summaries. No proposals have been accepted yet as objections remain open pending formal integration of these verification bounds into the ledger.\"}"
+    },
+    {
+      "round": 2,
+      "step": "agent_turns",
+      "agent_id": "agent-researcher",
+      "agent_name": "Researcher",
+      "model_slot": "model_2",
+      "tokens_in": 3820,
+      "tokens_out": 296,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-003\",\"note\":\"Agree with anchoring strategic rivalry claims on established think-tank reports like ORF and USNI to maintain reliability.\"}],\"objections\":[],\"proposals\":[{\"text\":\"Incorporate specific open-source research frameworks covering the Indo-Pacific strategy, including the Indo-Pacific Oceans Initiative (IPOI), Theater-Level Operational Exercise (TROPEX), and Maritime Domain Awareness (MDA) architectures via the Information Fusion Centre - Indian Ocean Region (IFC-IOR), with TROPEX and IFC-IOR analyses strictly bounded by official Ministry of Defence summaries and publicly documented parameters.\",\"rationale\":\"Revises P-001 to directly integrate the fixes proposed in O-001 and O-002, resolving the verification concerns regarding sensitive naval exercises.\",\"revises\":\"P-001\"}],\"position_changes\":[{\"ref\":\"P-001\",\"change\":\"revised\",\"note\":\"Revised to incorporate public documentation boundaries for TROPEX and IFC-IOR per O-001 and O-002.\"}]}"
+    },
+    {
+      "round": 2,
+      "step": "agent_turns",
+      "agent_id": "agent-fact-checker",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_3",
+      "tokens_in": 4115,
+      "tokens_out": 172,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-003\",\"note\":\"Agree with establishing a verification checkpoint for strategic rivalry claims using established think-tank reports.\"},{\"ref\":\"P-001\",\"note\":\"Agree with the revised P-001 incorporating public documentation boundaries for TROPEX and IFC-IOR.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"O-001\",\"change\":\"maintained\",\"note\":\"Maintained until formal closure following the revision of P-001.\"}]}"
+    },
+    {
+      "round": 2,
+      "step": "agent_turns",
+      "agent_id": "agent-skeptic",
+      "agent_name": "Skeptic",
+      "model_slot": "model_4",
+      "tokens_in": 4284,
+      "tokens_out": 218,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-001\",\"note\":\"Agree with the revised proposal incorporating public documentation boundaries for TROPEX and IFC-IOR.\"},{\"ref\":\"P-002\",\"note\":\"Agree with requiring verifiable public domain sources and uncertainty margins for quantitative fleet claims.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"O-002\",\"change\":\"maintained\",\"note\":\"Maintained to ensure the verification bounds on TROPEX remain integrated into the final plan.\"},{\"ref\":\"P-003\",\"change\":\"maintained\",\"note\":\"Maintained as an active verification checkpoint for think-tank-backed strategic rivalry analysis.\"}]}"
+    },
+    {
+      "round": 2,
+      "step": "cross_review",
+      "agent_id": "agent-researcher",
+      "agent_name": "Researcher",
+      "model_slot": "model_2",
+      "tokens_in": 4023,
+      "tokens_out": 190,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-003\",\"note\":\"Agree with anchoring strategic rivalry claims on established think-tank reports to ensure rigorous open-source analysis.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"P-001\",\"change\":\"maintained\",\"note\":\"Maintaining the revised P-001 with integrated public documentation boundaries for TROPEX and IFC-IOR.\"}],\"sign_off\":{\"verdict\":\"approve\",\"note\":\"All verification concerns regarding sensitive naval exercises have been successfully addressed through the revision of P-001 and agreement on think-tank benchmarking.\"}}"
+    },
+    {
+      "round": 2,
+      "step": "cross_review",
+      "agent_id": "agent-fact-checker",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_3",
+      "tokens_in": 4016,
+      "tokens_out": 206,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-001\",\"note\":\"Agree with the revised proposal incorporating public documentation boundaries for TROPEX and IFC-IOR.\"},{\"ref\":\"P-003\",\"note\":\"Agree with establishing a verification checkpoint using established think-tank reports.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"O-001\",\"change\":\"maintained\",\"note\":\"Maintained pending final sign-off and closure of the round.\"}],\"sign_off\":{\"verdict\":\"approve\",\"note\":\"All verification concerns regarding sensitive naval exercises and sources have been fully addressed by the revised proposal.\"}}"
+    },
+    {
+      "round": 2,
+      "step": "cross_review",
+      "agent_id": "agent-skeptic",
+      "agent_name": "Skeptic",
+      "model_slot": "model_4",
+      "tokens_in": 4037,
+      "tokens_out": 310,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-001\",\"note\":\"Agree with the revised proposal incorporating public documentation boundaries for TROPEX and IFC-IOR.\"},{\"ref\":\"P-002\",\"note\":\"Agree with requiring verifiable public domain sources and uncertainty margins for quantitative fleet claims.\"},{\"ref\":\"P-003\",\"note\":\"Agree with establishing a verification checkpoint for strategic rivalry claims using established think-tank reports.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"O-002\",\"change\":\"withdrawn\",\"note\":\"Withdrawn as the underlying concern has been fully addressed by the revision of P-001.\"},{\"ref\":\"P-003\",\"change\":\"maintained\",\"note\":\"Maintained as an active verification checkpoint for think-tank-backed strategic rivalry analysis.\"}],\"sign_off\":{\"verdict\":\"approve\",\"note\":\"All substantive verification assumptions regarding TROPEX and strategic rivalries have been successfully incorporated into the revised research framework.\"}}"
+    },
+    {
+      "round": 2,
+      "step": "orchestrator_update",
+      "agent_id": "orch-navy",
+      "agent_name": "Orchestrator",
+      "model_slot": "model_1",
+      "tokens_in": 3797,
+      "tokens_out": 783,
+      "raw_response": "{\"ledger_operations\":[{\"op\":\"create\",\"type\":\"proposal\",\"text\":\"Require all quantitative claims regarding Indian Navy fleet size, aircraft carrier deployment timelines, and comparative force ratios to be explicitly cited using credible open-source defense databases (e.g., IISS Military Balance) or official Ministry of Defence reports, including explicit uncertainty margins where data is generalized or estimated.\",\"severity\":null,\"author\":\"agent-fact-checker\",\"target\":null,\"evidence\":null,\"fix\":null,\"matches\":null,\"note\":\"Near-duplicate proposal emitted as a brand-new item P-004 in the old-engine run.\"},{\"op\":\"update\",\"id\":\"P-001\",\"status\":\"revised\",\"text\":\"Incorporate specific open-source research frameworks covering the Indo-Pacific strategy, including the Indo-Pacific Oceans Initiative (IPOI), Theater-Level Operational Exercise (TROPEX), and Maritime Domain Awareness (MDA) architectures via the Information Fusion Centre - Indian Ocean Region (IFC-IOR), with TROPEX and IFC-IOR analyses strictly bounded by official Ministry of Defence summaries and publicly documented parameters.\",\"note\":\"Revised by Researcher to incorporate public documentation boundaries per O-001 and O-002.\"},{\"op\":\"update\",\"id\":\"O-001\",\"status\":\"resolved\",\"note\":\"Marked resolved via revised P-001.\"},{\"op\":\"update\",\"id\":\"O-002\",\"status\":\"withdrawn\",\"note\":\"Withdrawn by Skeptic in round 2 cross-review.\"},{\"op\":\"update\",\"id\":\"P-003\",\"status\":\"accepted\",\"note\":\"Accepted following unanimous agreement across rounds 1 and 2.\"}],\"rolling_summary\":\"Round 2 focused on resolving verification risks surrounding sensitive naval exercises and open-source data limits. The Researcher submitted a revised proposal (P-001) that explicitly bounds analyses of TROPEX and IFC-IOR to official Ministry of Defence summaries and publicly documented parameters, directly addressing the concerns raised in O-001 and O-002. Consequently, the Skeptic formally withdrew objection O-002, and objection O-001 is resolved via the revised P-001. Additionally, P-002 (quantitative fleet metrics verification) and P-003 (think-tank anchoring for strategic rivalry claims) have gained full agent consensus and are accepted. All agents concluded the round with unanimous sign-off approvals, establishing a rigorous, verified open-source framework for the 1,500-word Indian Navy Ocean Strategy report.\"}"
+    },
+    {
+      "round": 3,
+      "step": "agent_turns",
+      "agent_id": "agent-researcher",
+      "agent_name": "Researcher",
+      "model_slot": "model_2",
+      "tokens_in": 3284,
+      "tokens_out": 136,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-004\",\"note\":\"Agree with requiring explicit citations from credible open-source defense databases like IISS Military Balance and official Ministry of Defence reports for quantitative fleet and carrier deployment claims.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"P-004\",\"change\":\"maintained\",\"note\":\"Agreed upon as a solid framework for quantitative verification.\"}]}"
+    },
+    {
+      "round": 3,
+      "step": "agent_turns",
+      "agent_id": "agent-fact-checker",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_3",
+      "tokens_in": 3424,
+      "tokens_out": 124,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-004\",\"note\":\"Agree with requiring explicit citations and uncertainty margins for quantitative Indian Navy fleet and carrier deployment claims.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"P-004\",\"change\":\"maintained\",\"note\":\"Maintained as the core quantitative verification framework for the report.\"}]}"
+    },
+    {
+      "round": 3,
+      "step": "agent_turns",
+      "agent_id": "agent-skeptic",
+      "agent_name": "Skeptic",
+      "model_slot": "model_4",
+      "tokens_in": 3572,
+      "tokens_out": 133,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-004\",\"note\":\"Agree with requiring explicit citations from credible open-source defense databases like IISS Military Balance and official Ministry of Defence reports for quantitative fleet and carrier deployment claims.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"P-004\",\"change\":\"maintained\",\"note\":\"Fully agree with the quantitative verification framework.\"}]}"
+    },
+    {
+      "round": 3,
+      "step": "cross_review",
+      "agent_id": "agent-researcher",
+      "agent_name": "Researcher",
+      "model_slot": "model_2",
+      "tokens_in": 3216,
+      "tokens_out": 174,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-004\",\"note\":\"Fully agree with maintaining P-004 to ensure robust open-source quantitative citations for fleet metrics and deployment timelines.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"P-004\",\"change\":\"maintained\",\"note\":\"Maintaining support for P-004 as the final verification framework.\"}],\"sign_off\":{\"verdict\":\"approve\",\"note\":\"All requirements and proposals are fully aligned; open-source verification framework is sound.\"}}"
+    },
+    {
+      "round": 3,
+      "step": "cross_review",
+      "agent_id": "agent-fact-checker",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_3",
+      "tokens_in": 3376,
+      "tokens_out": 165,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-004\",\"note\":\"Agreed upon by all team members as the core quantitative verification framework.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"P-004\",\"change\":\"maintained\",\"note\":\"Maintained as the core quantitative verification framework, supported by unanimous agent consensus.\"}],\"sign_off\":{\"verdict\":\"approve\",\"note\":\"All quantitative verification frameworks and open-source constraints are fully agreed upon and incorporated.\"}}"
+    },
+    {
+      "round": 3,
+      "step": "cross_review",
+      "agent_id": "agent-skeptic",
+      "agent_name": "Skeptic",
+      "model_slot": "model_4",
+      "tokens_in": 3254,
+      "tokens_out": 176,
+      "raw_response": "{\"agreements\":[{\"ref\":\"P-004\",\"note\":\"Agree with requiring explicit citations from credible open-source defense databases like IISS Military Balance and official Ministry of Defence reports for quantitative fleet and carrier deployment claims.\"}],\"objections\":[],\"proposals\":[],\"position_changes\":[{\"ref\":\"P-004\",\"change\":\"maintained\",\"note\":\"Fully agree with the quantitative verification framework.\"}],\"sign_off\":{\"verdict\":\"approve\",\"note\":\"All necessary verification frameworks and open-source constraints are in place with no outstanding objections.\"}}"
+    },
+    {
+      "round": 3,
+      "step": "orchestrator_update",
+      "agent_id": "orch-navy",
+      "agent_name": "Orchestrator",
+      "model_slot": "model_1",
+      "tokens_in": 3185,
+      "tokens_out": 221,
+      "raw_response": "{\"ledger_operations\":[{\"op\":\"update\",\"id\":\"P-004\",\"status\":\"accepted\",\"note\":\"Accepted P-004 following unanimous round 3 consensus.\"}],\"rolling_summary\":\"Round 3 focused on reviewing and finalizing the remaining open proposal (P-004) regarding rigorous quantitative verification of Indian Navy fleet size, aircraft carrier deployment timelines, and force ratios using credible open-source defense databases like the IISS Military Balance and Ministry of Defence reports. All agents (Researcher, Fact-checker, and Skeptic) expressed complete agreement on P-004 during both initial and cross-review phases, raising no new objections and providing unanimous sign-off approvals. With P-004 now accepted, all project parameters, constraints, and verification frameworks are fully aligned for the 1,500-word Indian Navy Ocean Strategy report.\"}"
+    }
+  ],
+  "expected": {
+    "status": "ended",
+    "end_reason": "early_exit",
+    "rounds_completed": 3,
+    "ledger_statuses": {
+      "P-001": "revised",
+      "P-002": "accepted",
+      "P-003": "accepted",
+      "P-004": "accepted",
+      "O-001": "resolved",
+      "O-002": "withdrawn"
+    }
+  }
+}

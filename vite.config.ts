@@ -12,10 +12,22 @@ export default defineConfig(() => {
     },
     plugins: [react(), tailwindcss()],
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react', 'dexie'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'lucide-react',
+        'dexie',
+        'docx',
+        'jspdf',
+        'mammoth/mammoth.browser',
+        'pdfjs-dist',
+      ],
     },
     resolve: {
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
       alias: {
         '@': path.resolve(import.meta.dirname, 'client/src'),
         '@seed': path.resolve(import.meta.dirname, 'client/seed'),

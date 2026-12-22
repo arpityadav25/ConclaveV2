@@ -593,7 +593,7 @@ test('live runner makes separate first-pass and cross-review calls, includes pee
           objections: [],
           proposals: [],
           position_changes: [],
-          sign_off: { verdict: 'object', note: 'Researcher wants one follow-up on Analyst point.' },
+          sign_off: { verdict: 'object', note: 'Researcher wants one follow-up on P-001.' },
         };
     return makeOpenAiJsonResponse(JSON.stringify(payload), isAnalyst ? 211 : 222, isAnalyst ? 51 : 52);
   }) as typeof fetch;
@@ -601,8 +601,8 @@ test('live runner makes separate first-pass and cross-review calls, includes pee
   try {
     const result = await startCollaborationRun(projectId, {
       depth: 'standard',
-      minRounds: 1,
-      maxRounds: 1,
+      minRounds: 2,
+      maxRounds: 2,
       tokenBudget: 200_000,
     });
     assert.equal(
@@ -612,10 +612,10 @@ test('live runner makes separate first-pass and cross-review calls, includes pee
     );
     assert.equal(result.end_reason, 'cap_reached');
 
-    // 2 initial + 2 cross-review + 1 orchestrator = 5 separate model calls
-    assert.equal(recordedCalls.length, 5);
+    // Round 1 has 2 initial + 2 cross-review + 1 orchestrator = 5 separate calls; min/max 2 runs 2 rounds (10 total)
+    assert.equal(recordedCalls.length, 10);
     assert.deepEqual(
-      recordedCalls.map((c) => `${c.phase}:${c.agent}`),
+      recordedCalls.slice(0, 5).map((c) => `${c.phase}:${c.agent}`),
       [
         'initial:Analyst',
         'initial:Researcher',
@@ -639,7 +639,7 @@ test('live runner makes separate first-pass and cross-review calls, includes pee
 
     // Two different stored outputs per agent
     const rounds = await listRounds(projectId);
-    assert.equal(rounds.length, 1);
+    assert.equal(rounds.length, 2);
     const round = rounds[0];
     assert.equal(round.agent_outputs.length, 2);
     assert.equal(round.cross_review_outputs?.length, 2);
@@ -649,10 +649,10 @@ test('live runner makes separate first-pass and cross-review calls, includes pee
     assert.equal(round.cross_review_outputs![0].output?.sign_off?.verdict, 'approve');
     assert.equal(round.cross_review_outputs![1].output?.sign_off?.verdict, 'object');
 
-    // Two different Discussion messages with correct phase labels and tokens
+    // Two different Discussion messages per round with correct phase labels and tokens
     const msgs = await listDiscussionMessages(projectId);
-    const initMsgs = msgs.filter((m) => m.author === 'agent' && m.turn_phase === 'initial');
-    const crMsgs = msgs.filter((m) => m.author === 'agent' && m.turn_phase === 'cross_review');
+    const initMsgs = msgs.filter((m) => m.round === 1 && m.author === 'agent' && m.turn_phase === 'initial');
+    const crMsgs = msgs.filter((m) => m.round === 1 && m.author === 'agent' && m.turn_phase === 'cross_review');
     assert.equal(initMsgs.length, 2);
     assert.equal(crMsgs.length, 2);
     assert.ok(initMsgs[0].content.includes('FIRST_PASS_ANALYST_PROPOSAL'));
@@ -661,9 +661,10 @@ test('live runner makes separate first-pass and cross-review calls, includes pee
     assert.equal(initMsgs[0].tokens_in, 111);
     assert.equal(crMsgs[0].tokens_in, 211);
 
-    // Exported Discussion .txt contains distinct cross-review content, phase labels, tokens, and sign-off
-    const lookup = buildRoundOutputLookup(rounds);
-    const groups = groupDiscussionMessages(msgs);
+    // Exported Discussion .txt for Round 1 contains distinct cross-review content, phase labels, tokens, and sign-off
+    const r1Msgs = msgs.filter((m) => m.round === 1);
+    const lookup = buildRoundOutputLookup([rounds[0]]);
+    const groups = groupDiscussionMessages(r1Msgs);
     const txt = formatDiscussionPlainText('Live CrossReview', groups, lookup, '2026-12-21');
     assert.ok(txt.includes('Tokens by phase: first pass: 233 in / 83 out | cross-review: 433 in / 103 out | orchestrator: 400 in / 90 out'));
     assert.ok(txt.includes('Round 1, first pass'));
@@ -672,7 +673,7 @@ test('live runner makes separate first-pass and cross-review calls, includes pee
     assert.ok(txt.includes('tokens 211 in / 51 out'));
     assert.ok(txt.includes('tokens 222 in / 52 out'));
     assert.ok(txt.includes('Sign-off: Approve - Analyst approves after reading Researcher.'));
-    assert.ok(txt.includes('Sign-off: Object - Researcher wants one follow-up on Analyst point.'));
+    assert.ok(txt.includes('Sign-off: Object - Researcher wants one follow-up on P-001.'));
     assert.equal(txt.split('FIRST_PASS_ANALYST_PROPOSAL').length - 1, 1);
     assert.equal(txt.split('FIRST_PASS_RESEARCHER_PROPOSAL').length - 1, 1);
     assert.equal(txt.split('CROSS_REVIEW_ANALYST_RESPONDS_TO_RESEARCHER').length - 1, 1);
@@ -760,6 +761,10 @@ test('cross-review output identical to first-pass triggers repair retry with pee
       return makeOpenAiJsonResponse(isAnalyst ? analystFirstPass : researcherFirstPass, 100, 30);
     }
 
+    if (user.includes('Round 2 of')) {
+      return makeOpenAiJsonResponse(researcherRepaired, 170, 40);
+    }
+
     if (isRepair) {
       repairPrompts.push(user);
     }
@@ -782,8 +787,8 @@ test('cross-review output identical to first-pass triggers repair retry with pee
   try {
     const result = await startCollaborationRun(projectId, {
       depth: 'standard',
-      minRounds: 1,
-      maxRounds: 1,
+      minRounds: 2,
+      maxRounds: 2,
       tokenBudget: 200_000,
     });
     assert.equal(
@@ -791,8 +796,8 @@ test('cross-review output identical to first-pass triggers repair retry with pee
       ENGINE_RUN_STATUS.ENDED,
       `Expected ended, got ${result.status}: ${result.paused_error?.message ?? ''}`
     );
-    assert.equal(analystCrossAttempts, 2); // 1 initial + 1 repair retry
-    assert.equal(researcherCrossAttempts, 2); // 1 initial + 1 repair retry
+    assert.equal(analystCrossAttempts, 2); // 1 initial + 1 repair retry in Round 1
+    assert.equal(researcherCrossAttempts, 2); // 1 initial + 1 repair retry in Round 1
 
     // Both repair prompts instruct responding to other agents and include peer outputs
     assert.equal(repairPrompts.length, 2);
@@ -1048,11 +1053,30 @@ test('runner blocks early_exit when a new open proposal is created in the curren
           40
         );
       }
-      // Round 3 creates NO new proposals; P-002 is now an old open proposal
+      if (orchCalls === 3) {
+        // Round 3 leaves prior-round P-002 open -> must still block early_exit
+        return makeOpenAiJsonResponse(
+          JSON.stringify({
+            ledger_operations: [],
+            rolling_summary: 'Round 3 completed with P-002 still open.',
+          }),
+          100,
+          40
+        );
+      }
+      // Round 4 disposes P-002 -> early_exit is allowed
       return makeOpenAiJsonResponse(
         JSON.stringify({
-          ledger_operations: [],
-          rolling_summary: 'Round 3 completed with no new proposals or objections.',
+          ledger_operations: [
+            {
+              op: 'update',
+              id: 'P-002',
+              status: 'accepted',
+              text: null,
+              note: 'Accepted after disposition check.',
+            },
+          ],
+          rolling_summary: 'Round 4 accepted P-002; no open proposals remain.',
         }),
         100,
         40
@@ -1114,11 +1138,13 @@ test('runner blocks early_exit when a new open proposal is created in the curren
     assert.equal(result.end_reason, 'early_exit');
 
     const rounds = await listRounds(projectId);
-    assert.equal(rounds.length, 3, 'Round 2 new proposal must prevent early_exit; Round 3 must run');
+    assert.equal(rounds.length, 4, 'Open P-002 must block Round 2 and Round 3 until disposed in Round 4');
     const r2 = rounds.find((r) => r.number === 2);
-    assert.ok(r2?.exit_blocked_reason?.includes('new proposal'));
+    assert.ok(r2?.exit_blocked_reason?.includes('open proposal'));
     const r3 = rounds.find((r) => r.number === 3);
-    assert.equal(r3?.end_reason, 'early_exit');
+    assert.ok(r3?.exit_blocked_reason?.includes('open proposal'));
+    const r4 = rounds.find((r) => r.number === 4);
+    assert.equal(r4?.end_reason, 'early_exit');
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -1296,6 +1322,20 @@ test('empty agent turn triggers one repair retry asking for a position or sugges
       );
     }
 
+    if (user.includes('Round 2 of')) {
+      return makeOpenAiJsonResponse(
+        JSON.stringify({
+          agreements: [{ ref: 'P-001', note: 'Reviewed.' }],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          ...(isCross ? { sign_off: { verdict: 'approve', note: 'Reviewed.' } } : {}),
+        }),
+        100,
+        30
+      );
+    }
+
     if (!isCross) {
       if (isAnalyst) {
         analystFpCalls += 1;
@@ -1335,8 +1375,8 @@ test('empty agent turn triggers one repair retry asking for a position or sugges
 
   try {
     const result = await startCollaborationRun(projectId, {
-      minRounds: 1,
-      maxRounds: 1,
+      minRounds: 2,
+      maxRounds: 2,
       tokenBudget: 200_000,
     });
     assert.equal(result.status, ENGINE_RUN_STATUS.ENDED);

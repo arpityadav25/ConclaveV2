@@ -255,7 +255,8 @@ export function formatDiscussionPlainText(
 export function formatLedgerPlainText(
   projectName: string,
   items: LedgerItemRecord[],
-  date: Date | string = new Date()
+  date: Date | string = new Date(),
+  options?: { engineRulesVersion?: number | null }
 ): string {
   if (items.length === 0) return '';
 
@@ -272,6 +273,12 @@ export function formatLedgerPlainText(
     `Exported: ${formatDownloadDate(date)}`,
     `Items: ${items.length}`,
   ];
+  if (
+    typeof options?.engineRulesVersion === 'number' &&
+    Number.isFinite(options.engineRulesVersion)
+  ) {
+    lines.push(`Engine rules: v${options.engineRulesVersion}`);
+  }
 
   for (const section of typeOrder) {
     const group = items.filter((item) => item.type === section.type);

@@ -10,8 +10,16 @@ import type {
   LedgerSeverity,
 } from '@/db/types';
 import { extractJsonBlock } from '@/orchestrator/requirementsLogic';
-import { isValidStatusForType, type LedgerOperation } from './ledger';
+import {
+  computeSuggestionSimilarity,
+  isValidStatusForType,
+  type LedgerOperation,
+} from './ledger';
 import { sanitizeModelOutput } from './untrusted';
+
+const SIGN_OFF_OBJECT_MIN_NON_WS = 12;
+const CROSS_REVIEW_NEAR_COPY_JACCARD = 0.8;
+const LEDGER_ID_PATTERN = /[DIPO]-\d{3,}/;
 
 const VALID_SEVERITIES = new Set<LedgerSeverity>(['low', 'medium', 'high', 'critical']);
 const VALID_POS_CHANGES = new Set(['withdrawn', 'revised', 'maintained']);
@@ -212,6 +220,19 @@ export function parseAndValidateAgentTurn(
         VALID_SIGN_OFF_VERDICTS.has(verdict as AgentSignOffOutput['verdict']) &&
         (so.note === undefined || so.note === null || typeof so.note === 'string')
       ) {
+        if (verdict === 'object') {
+          const nonWsLen = note.replace(/\s+/g, '').length;
+          const hasExplanation = nonWsLen >= SIGN_OFF_OBJECT_MIN_NON_WS;
+          const hasBackingRef =
+            objections.length > 0 ||
+            position_changes.some((pc) => pc.change === 'maintained') ||
+            LEDGER_ID_PATTERN.test(note);
+          if (!hasExplanation || !hasBackingRef) {
+            errors.push(
+              'sign_off with verdict "object" requires a "note" with at least 12 non-whitespace characters AND at least one of: a new objection in this turn, a "maintained" entry in position_changes, or a ledger ID (e.g., O-004) in the note.'
+            );
+          }
+        }
         sign_off = {
           verdict: verdict as AgentSignOffOutput['verdict'],
           note,
@@ -441,19 +462,127 @@ export function renderAgentTurnTranscript(output: AgentStructuredOutput): string
   return parts.length > 0 ? parts.join('\n') : 'No agreements, objections, proposals, or position changes recorded.';
 }
 
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.trim().replace(/\s+/g, ' ');
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeJsonValue(item));
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      sorted[key] = canonicalizeJsonValue(record[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function tryParseJsonBlock(rawText: string): { ok: true; value: unknown } | { ok: false } {
+  const block = extractJsonBlock(rawText);
+  if (!block) return { ok: false };
+  try {
+    return { ok: true, value: JSON.parse(block) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /**
- * Detects whether a cross-review raw response is an identical copy of the same
- * agent's valid first-pass output in the same round (ignoring outer whitespace).
+ * Detects whether a cross-review raw response is an identical or near-copy of
+ * the same agent's valid first-pass output in the same round:
+ * (a) Canonical JSON match (sorted keys, trimmed and whitespace-collapsed strings),
+ *     falling back to trimmed raw text if either side cannot be parsed as JSON.
+ * (b) Near-copy rule: ALL objections and proposals in the cross-review turn are
+ *     near-duplicates (Jaccard >= 0.8) of the agent's Phase 1 items AND the turn
+ *     has no agreements, no position_changes, and no references to other items
+ *     not already targeted/revised in Phase 1.
  */
 export function isIdenticalCrossReviewCopy(
   rawText: string,
-  firstPass: { status: 'valid' | 'invalid'; raw_response?: string | null } | null | undefined
+  firstPass:
+    | {
+        status: 'valid' | 'invalid';
+        raw_response?: string | null;
+        output?: AgentStructuredOutput | null;
+      }
+    | null
+    | undefined
 ): boolean {
   if (!firstPass || firstPass.status !== 'valid') return false;
   const candidate = rawText.trim();
   const original = (firstPass.raw_response ?? '').trim();
   if (!candidate || !original) return false;
-  return candidate === original;
+
+  const parsedCandidate = tryParseJsonBlock(candidate);
+  const parsedOriginal = tryParseJsonBlock(original);
+
+  if (parsedCandidate.ok && parsedOriginal.ok) {
+    if (
+      JSON.stringify(canonicalizeJsonValue(parsedCandidate.value)) ===
+      JSON.stringify(canonicalizeJsonValue(parsedOriginal.value))
+    ) {
+      return true;
+    }
+  } else if (candidate === original) {
+    return true;
+  }
+
+  // (b) Near-copy rule on structured outputs
+  const candParsedTurn = parseAndValidateAgentTurn(candidate, { allowSignOff: true });
+  if (!candParsedTurn.ok) return false;
+  const candOut = candParsedTurn.output;
+
+  const origOut =
+    firstPass.output ??
+    (() => {
+      const p = parseAndValidateAgentTurn(original, { allowSignOff: false });
+      return p.ok ? p.output : null;
+    })();
+  if (!origOut) return false;
+
+  // Empty arrays are handled by isEmptyAgentTurn, not copy detection
+  if (candOut.objections.length === 0 && candOut.proposals.length === 0) return false;
+  if (candOut.agreements.length > 0 || candOut.position_changes.length > 0) return false;
+
+  const ownPhase1Refs = new Set<string>();
+  for (const o of origOut.objections) {
+    if (o.target?.trim()) ownPhase1Refs.add(o.target.trim());
+  }
+  for (const p of origOut.proposals) {
+    if (p.revises?.trim()) ownPhase1Refs.add(p.revises.trim());
+  }
+
+  const referencesOtherItem =
+    candOut.objections.some((o) => {
+      const target = o.target?.trim() ?? '';
+      return LEDGER_ID_PATTERN.test(target) && !ownPhase1Refs.has(target);
+    }) ||
+    candOut.proposals.some((p) => {
+      const revises = p.revises?.trim() ?? '';
+      return LEDGER_ID_PATTERN.test(revises) && !ownPhase1Refs.has(revises);
+    });
+  if (referencesOtherItem) return false;
+
+  if (candOut.objections.length > 0 && origOut.objections.length === 0) return false;
+  if (candOut.proposals.length > 0 && origOut.proposals.length === 0) return false;
+
+  const allObjectionsNearDup = candOut.objections.every((obj) =>
+    origOut.objections.some(
+      (fpObj) =>
+        computeSuggestionSimilarity(obj.text, fpObj.text) >= CROSS_REVIEW_NEAR_COPY_JACCARD
+    )
+  );
+  const allProposalsNearDup = candOut.proposals.every((prop) =>
+    origOut.proposals.some(
+      (fpProp) =>
+        computeSuggestionSimilarity(prop.text, fpProp.text) >= CROSS_REVIEW_NEAR_COPY_JACCARD
+    )
+  );
+
+  return allObjectionsNearDup && allProposalsNearDup;
 }
 
 /**

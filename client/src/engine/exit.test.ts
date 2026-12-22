@@ -116,7 +116,7 @@ test('deadlock triggers when raise_count >= threshold, position did not change, 
     number: 2,
     agent_outputs: [
       ...makeRound({ number: 2 }).agent_outputs,
-      makeResponseTurn('agent-2', 'Architect', { positionChangeRef: 'O-001' }),
+      makeResponseTurn('agent-2', 'Architect', { targetObjectionId: 'O-001' }),
     ],
   });
   const res = evaluateExit(ledger, [round], 2, 10);
@@ -351,7 +351,7 @@ test('open open_issue alone blocks exit when blockOnOpenItems is true', () => {
   assert.equal(res.openItemCount, 1);
 });
 
-test('open proposal alone does NOT block exit when blockOnOpenItems is true', () => {
+test('open proposal alone blocks exit when blockOnOpenItems is true', () => {
   const ledger: LedgerItemRecord[] = [
     {
       id: 'P-001',
@@ -374,11 +374,12 @@ test('open proposal alone does NOT block exit when blockOnOpenItems is true', ()
     5,
     { minRounds: 3, blockOnOpenItems: true }
   );
-  assert.equal(res.end, true);
-  assert.equal(res.reason, 'early_exit');
+  assert.equal(res.end, false);
+  assert.equal(res.reason, null);
+  assert.match(res.blockedReason ?? '', /1 open proposal awaiting disposition/);
 });
 
-test('deadlock still exits even when minRounds and blockOnOpenItems are set', () => {
+test('deadlock waits until minRounds, then exits even when blockOnOpenItems is set', () => {
   const ledger = [
     makeObjection({
       id: 'O-001',
@@ -386,24 +387,30 @@ test('deadlock still exits even when minRounds and blockOnOpenItems are set', ()
       position_changed_since_last_raise: false,
     }),
   ];
-  const round = makeRound({
+  const r2 = makeRound({
     number: 2,
     new_objection_severities: [],
     agent_outputs: [
       ...makeRound({ number: 2 }).agent_outputs,
-      makeResponseTurn('agent-2', 'Architect', { positionChangeRef: 'O-001' }),
+      makeResponseTurn('agent-2', 'Architect', { targetObjectionId: 'O-001' }),
     ],
   });
-  const res = evaluateExit(
-    ledger,
-    [round],
-    2,
-    8,
-    { minRounds: 4, blockOnOpenItems: true }
-  );
-  assert.equal(res.end, true);
-  assert.equal(res.reason, 'deadlock');
-  assert.deepEqual(res.deadlockedObjectionIds, ['O-001']);
+  const beforeMin = evaluateExit(ledger, [r2], 2, 8, { minRounds: 4, blockOnOpenItems: true });
+  assert.equal(beforeMin.end, false);
+  assert.equal(beforeMin.reason, null);
+
+  const r4 = makeRound({
+    number: 4,
+    new_objection_severities: [],
+    agent_outputs: [
+      ...makeRound({ number: 4 }).agent_outputs,
+      makeResponseTurn('agent-2', 'Architect', { targetObjectionId: 'O-001' }),
+    ],
+  });
+  const atMin = evaluateExit(ledger, [r4], 4, 8, { minRounds: 4, blockOnOpenItems: true });
+  assert.equal(atMin.end, true);
+  assert.equal(atMin.reason, 'deadlock');
+  assert.deepEqual(atMin.deadlockedObjectionIds, ['O-001']);
 });
 
 test('cap_reached still exits when blockOnOpenItems is true and open items remain', () => {
@@ -647,12 +654,12 @@ test('current-round open proposal does not block early_exit in Quick depth, but 
         requireCrossReviewSignOff: true,
       }
     );
-    assert.equal(blocked.end, false, `${preset.label} must block early_exit on new open proposal`);
+    assert.equal(blocked.end, false, `${preset.label} must block early_exit on open proposal`);
     assert.equal(blocked.reason, null);
-    assert.match(blocked.blockedReason ?? '', /1 new proposal awaiting response/);
+    assert.match(blocked.blockedReason ?? '', /1 open proposal awaiting disposition/);
 
-    // Old open proposal from earlier round does NOT block early_exit
-    const allowed = evaluateExit(
+    // Old open proposal from earlier round NOW ALSO blocks early_exit when blockOnOpenItems is true
+    const blockedOld = evaluateExit(
       [makeProposal('P-001', round.number - 1)],
       [round],
       round.number,
@@ -663,8 +670,9 @@ test('current-round open proposal does not block early_exit in Quick depth, but 
         requireCrossReviewSignOff: true,
       }
     );
-    assert.equal(allowed.end, true, `${preset.label} must allow early_exit when only old open proposals exist`);
-    assert.equal(allowed.reason, 'early_exit');
+    assert.equal(blockedOld.end, false, `${preset.label} must block early_exit on prior-round open proposal`);
+    assert.equal(blockedOld.reason, null);
+    assert.match(blockedOld.blockedReason ?? '', /1 open proposal awaiting disposition/);
   }
 });
 

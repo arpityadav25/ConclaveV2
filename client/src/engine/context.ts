@@ -12,7 +12,7 @@ import { estimateTokens } from '@/orchestrator/context';
 import { formatRequirementsForContext } from '@/orchestrator/requirementsLogic';
 import type { ProviderMessage } from '@/providers/types';
 import { formatHandoffNotice } from './failover';
-import { formatLedgerForContext } from './ledger';
+import { formatLedgerForContext, isOpenProposalStatus } from './ledger';
 import {
   AGENT_COLLAB_PROTOCOL,
   AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER,
@@ -194,8 +194,8 @@ export function getOwnOpenRaisedItems(
     .filter(
       (item) =>
         item.author_agent === agentId &&
-        item.status === 'open' &&
-        item.type === 'proposal'
+        item.type === 'proposal' &&
+        isOpenProposalStatus(item.status)
     )
     .sort((a, b) => {
       if (a.round !== b.round) return a.round - b.round;
@@ -277,7 +277,7 @@ export function getAwaitingResponseItems(
     .filter(
       (item) =>
         item.type === 'proposal' &&
-        item.status === 'open' &&
+        isOpenProposalStatus(item.status) &&
         item.author_agent !== agentId &&
         !stanceReferenced.has(item.id)
     )
@@ -622,7 +622,11 @@ export function computeMinimumHandoffTokens(
     agentHistoryOutputs: input.agentHistoryOutputs
       ? input.agentHistoryOutputs.filter((t) => t.agent_id === input.agent.id)
       : undefined,
-    ledger: input.ledger.filter((i) => i.status === 'open' || i.status === 'active'),
+    ledger: input.ledger.filter((i) =>
+      i.type === 'proposal'
+        ? isOpenProposalStatus(i.status)
+        : i.status === 'open' || i.status === 'active'
+    ),
     handoff: input.handoff
       ? {
           ...input.handoff,
@@ -705,6 +709,32 @@ export function buildOrchestratorUpdateContext(
     outputsBody
   );
 
+  const awaitingDisposition = input.ledger
+    .filter(
+      (item) =>
+        item.type === 'proposal' &&
+        isOpenProposalStatus(item.status) &&
+        item.round < input.round.number
+    )
+    .sort((a, b) => {
+      if (a.round !== b.round) return a.round - b.round;
+      if (a.created_at !== b.created_at) return a.created_at - b.created_at;
+      return a.id.localeCompare(b.id);
+    });
+
+  const proposalsAwaitingBlock =
+    awaitingDisposition.length > 0
+      ? wrapUntrustedData(
+          'Proposals awaiting disposition',
+          awaitingDisposition
+            .map((item) => {
+              const roundsOpen = Math.max(1, input.round.number - item.round);
+              return `- ${item.id} (${item.status}, by ${item.author_name}, open ${roundsOpen} round${roundsOpen === 1 ? '' : 's'}): ${getOneLineSnippet(item.text)}`;
+            })
+            .join('\n')
+        )
+      : null;
+
   let includeResolvedLedger = true;
   let summaryMode: 'full' | 'short' | 'none' = 'full';
 
@@ -728,7 +758,12 @@ export function buildOrchestratorUpdateContext(
     sections.push(
       `End of Round ${input.round.number} of ${input.round.max_rounds}. Produce ledger_operations and an updated rolling_summary (max 300 words).`,
       reqBlock,
-      ledgerBlock,
+      ledgerBlock
+    );
+    if (proposalsAwaitingBlock) {
+      sections.push(proposalsAwaitingBlock);
+    }
+    sections.push(
       wrapUntrustedData('Previous Rolling Summary', summaryText),
       outputsBlock
     );
@@ -805,7 +840,11 @@ export function computeMinimumOrchestratorHandoffTokens(
     ...input,
     contextWindow: 10_000_000,
     previousSummary: '',
-    ledger: input.ledger.filter((i) => i.status === 'open' || i.status === 'active'),
+    ledger: input.ledger.filter((i) =>
+      i.type === 'proposal'
+        ? isOpenProposalStatus(i.status)
+        : i.status === 'open' || i.status === 'active'
+    ),
     handoff: input.handoff ?? { step: 'orchestrator_update' },
   });
   return probe.ok ? probe.trim.estimatedTokens : probe.estimatedTokens;

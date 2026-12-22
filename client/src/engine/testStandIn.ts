@@ -64,6 +64,13 @@ export function generateTestAgentResponse(input: {
           note: 'Open timeout concern and question still unresolved.',
         };
       } else {
+        if (roundNumber >= 4 && agentIndex === 1 && firstObjId) {
+          output.position_changes.push({
+            ref: firstObjId,
+            change: 'withdrawn',
+            note: 'Timeout concern addressed; withdrawing objection.',
+          });
+        }
         output.agreements.push({
           ref: firstPropId,
           note: roundNumber >= 4
@@ -79,7 +86,7 @@ export function generateTestAgentResponse(input: {
       if (roundNumber === 1 && agentIndex === 1) {
         output.sign_off = {
           verdict: 'object',
-          note: 'Recovery objection raised in round 1 awaits revision.',
+          note: `Recovery objection ${firstObjId ?? 'O-001'} raised in round 1 awaits revision.`,
         };
       } else {
         output.agreements.push({
@@ -119,7 +126,7 @@ export function generateTestAgentResponse(input: {
       if (agentIndex === 1) {
         output.sign_off = {
           verdict: 'object',
-          note: `Round ${roundNumber} edge case still requires resolution.`,
+          note: `Round ${roundNumber} edge case ${firstObjId ?? 'O-001'} still requires resolution.`,
         };
       } else {
         output.agreements.push({
@@ -472,14 +479,16 @@ export function generateTestOrchestratorResponse(input: {
       });
     } else if (roundNumber >= 4) {
       const fallbackRefProp = resolvedRefProp ?? ledger.find((i) => i.type === 'proposal');
-      if (fallbackRefProp && fallbackRefProp.status === 'open') {
-        ops.push({
-          op: 'update',
-          id: fallbackRefProp.id,
-          status: 'accepted',
-          text: null,
-          note: `Accepted in round ${roundNumber} to address open items.`,
-        });
+      for (const item of ledger) {
+        if (item.type === 'proposal' && (item.status === 'open' || item.status === 'revised')) {
+          ops.push({
+            op: 'update',
+            id: item.id,
+            status: 'accepted',
+            text: null,
+            note: `Accepted in round ${roundNumber} to address open items.`,
+          });
+        }
       }
       for (const item of ledger) {
         if ((item.type === 'objection' || item.type === 'open_issue') && item.status === 'open') {

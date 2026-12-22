@@ -2,6 +2,17 @@ import type { CollabDepth, CollabRunRecord } from '@/db/types';
 
 export const COLLAB_DEPTH_SETTING_KEY = 'collab_depth';
 export const MAX_ROUNDS_HARD_LIMIT = 10;
+export const MIN_ROUNDS_HARD_LIMIT = 2;
+export const ENGINE_RULES_VERSION = 2;
+
+export function getEngineRulesVersion(
+  state: Pick<CollabRunRecord, 'engine_rules_version'> | null | undefined
+): number {
+  return typeof state?.engine_rules_version === 'number' &&
+    Number.isFinite(state.engine_rules_version)
+    ? state.engine_rules_version
+    : 1;
+}
 
 export interface DepthPreset {
   id: CollabDepth;
@@ -58,8 +69,8 @@ export interface ResolvedDepthLimits {
 
 /**
  * Clamps user/caller depth limits:
- * - maxRounds in 1..10
- * - minRounds in 1..maxRounds
+ * - minRounds in 2..10
+ * - maxRounds in minRounds..10 (guaranteed >= minRounds)
  * - tokenBudget >= 0 (0 means no cap)
  */
 export function clampDepthLimits(input: {
@@ -75,13 +86,13 @@ export function clampDepthLimits(input: {
     typeof input.maxRounds === 'number' && Number.isFinite(input.maxRounds)
       ? Math.round(input.maxRounds)
       : preset.maxRounds;
-  const maxRounds = Math.min(MAX_ROUNDS_HARD_LIMIT, Math.max(1, rawMax));
+  const maxRounds = Math.min(MAX_ROUNDS_HARD_LIMIT, Math.max(MIN_ROUNDS_HARD_LIMIT, rawMax));
 
   const rawMin =
     typeof input.minRounds === 'number' && Number.isFinite(input.minRounds)
       ? Math.round(input.minRounds)
       : preset.minRounds;
-  const minRounds = Math.min(maxRounds, Math.max(1, rawMin));
+  const minRounds = Math.min(maxRounds, Math.max(MIN_ROUNDS_HARD_LIMIT, rawMin));
 
   const rawBudget =
     typeof input.tokenBudget === 'number' && Number.isFinite(input.tokenBudget)
@@ -114,6 +125,21 @@ export function formatDepthSummary(limits: {
       ? `up to ${limits.tokenBudget.toLocaleString()} tokens`
       : 'no token cap';
   return `${label}: at least ${limits.minRounds} round${limits.minRounds === 1 ? '' : 's'}, up to ${limits.maxRounds}, ${capText}`;
+}
+
+/**
+ * Non-blocking note shown under the depth selector when the user lowers
+ * minRounds below the selected preset's default minimum.
+ */
+export function getBelowPresetMinRoundsNote(
+  depth: CollabDepth,
+  minRounds: number
+): string | null {
+  const preset = DEPTH_PRESETS[depth];
+  if (minRounds < preset.minRounds) {
+    return `Below the ${preset.label} preset minimum of ${preset.minRounds}: runs may end earlier.`;
+  }
+  return null;
 }
 
 /**

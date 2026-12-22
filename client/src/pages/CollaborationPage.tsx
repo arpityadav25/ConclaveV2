@@ -33,12 +33,14 @@ import {
   ENGINE_RUN_STATUS,
   RUN_DISPLAY_STATUS_META,
   RUN_END_REASON_LABELS,
+  buildRunFixture,
   clampDepthLimits,
   confirmThrashContinue,
   deriveRunDisplayStatus,
   dismissCompletionBanner,
   evaluateRunPrerequisites,
   formatDepthSummary,
+  getBelowPresetMinRoundsNote,
   getProjectRunSnapshot,
   getRunState,
   getSavedCollabDepth,
@@ -85,6 +87,8 @@ import { FinalOutputTab } from './collaboration/FinalOutputTab';
 import { PreviewNextTurnModal } from './collaboration/PreviewNextTurnModal';
 import { ProgressTicker } from './collaboration/ProgressTicker';
 import { severityBadgeClasses } from './collaboration/utils';
+import { buildTextDownloadFilename } from '@/utils/plainText';
+import { triggerFileDownload } from '@/utils/download';
 
 interface CollaborationPageProps {
   project: ProjectRecord | null;
@@ -1369,6 +1373,12 @@ function CollaborationPageInner({
               <span className="ui-text-muted text-[11px]">
                 {formatDepthSummary({ depth, minRounds, maxRounds, tokenBudget })}
               </span>
+              {(() => {
+                const belowMinNote = getBelowPresetMinRoundsNote(depth, minRounds);
+                return belowMinNote ? (
+                  <span className="ui-text-muted text-[11px]">{belowMinNote}</span>
+                ) : null;
+              })()}
             </div>
 
             <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
@@ -1668,6 +1678,7 @@ function CollaborationPageInner({
         {activeTab === 'ledger' && (
           <LedgerTab
             projectName={project.name}
+            engineRulesVersion={runState?.engine_rules_version ?? null}
             allLedger={ledger}
             ledgerTypeFilter={ledgerTypeFilter}
             onTypeFilterChange={setLedgerTypeFilter}
@@ -1687,6 +1698,33 @@ function CollaborationPageInner({
             onSelectLedgerId={setSelectedLedgerId}
             selectedLedgerItem={selectedLedgerItem}
             relatedLedgerItems={relatedLedgerItems}
+            onDownloadFixture={
+              runState &&
+              (runState.status === 'ended' || runState.status === 'paused') &&
+              prereq?.approvedReq
+                ? () => {
+                    const fixture = buildRunFixture({
+                      projectName: project.name,
+                      runState,
+                      requirements: prereq.approvedReq!,
+                      agents,
+                      rounds,
+                      messages,
+                      models,
+                      ledger,
+                    });
+                    const filename = buildTextDownloadFilename(
+                      project.name,
+                      'run-fixture'
+                    ).replace(/\.txt$/, '.json');
+                    triggerFileDownload(
+                      filename,
+                      JSON.stringify(fixture, null, 2),
+                      'application/json;charset=utf-8'
+                    );
+                  }
+                : undefined
+            }
           />
         )}
 

@@ -94,6 +94,8 @@ export const ORCHESTRATOR_LEDGER_PROTOCOL = [
   '  - decision: active | superseded',
   '- For EVERY objection raised this round, emit a "create" operation with "matches" set to an existing open objection ID (e.g. O-001) if it is the same objection repeated, or null if it is genuinely new. Set "target" to the exact ledger ID the objection critiques, or null for requirement-level concerns (never attach to an unrelated proposal or the author\'s own same-turn proposal).',
   '- Mark an objection "resolved" ONLY if its author withdrew/revised it OR a concrete accepted/revised proposal (P-xxx) or active decision (D-xxx) actually fixes it — always cite that exact ID in "note". Agreeing to "address it later in the final plan" is NOT a resolution; keep the objection "open" until a concrete proposal exists.',
+  '- For each proposal listed under "Proposals awaiting disposition", either accept, reject, revise, or withdraw it, or keep it open with a one-line reason (never accept proposals requiring user approval).',
+  '- When creating a proposal that revises or supersedes an existing proposal (from the agent\'s "revises" field), set the create op\'s "target" to that proposal\'s ID; otherwise leave "target" null.',
   '- Rewrite "rolling_summary" in 300 words or fewer covering: current direction, agreed points, live disagreements, and what changed this round.',
   '- Never fabricate agreement or claim unresolved objections are settled.',
   '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose or markdown code fences.',

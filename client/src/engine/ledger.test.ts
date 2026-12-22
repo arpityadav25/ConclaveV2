@@ -1041,7 +1041,7 @@ test('ensureObjectionCoverage dedupes when existing item has no target and backf
   assert.equal(secondRun.nextLedger.length, 3);
 });
 
-test('non-author withdrawal on an objection is ignored for status, adds history note, and still counts as a response', () => {
+test('non-author withdrawal on an objection is ignored for status, adds history note, and does not count as a deadlock response', () => {
   const existingObj: LedgerItemRecord = {
     id: 'O-001',
     project_id: 'p1',
@@ -1118,11 +1118,11 @@ test('non-author withdrawal on an objection is ignored for status, adds history 
   assert.deepEqual(getAwaitingResponseObjections('a1', [o1After], [nonAuthorTurn]), []);
   assert.equal(
     evaluateExit([o1After], [makeRoundRecord(2, [nonAuthorTurn])], 2, 5).reason,
-    'deadlock'
+    'early_exit'
   );
-  assert.equal(
-    evaluateExit([o1After], [makeRoundRecord(2, [nonAuthorTurn])], 2, 5).end,
-    true
+  assert.deepEqual(
+    evaluateExit([o1After], [makeRoundRecord(2, [nonAuthorTurn])], 2, 5).deadlockedObjectionIds,
+    []
   );
 
   // Author withdrawal plus Orchestrator update transitions O-001 to withdrawn

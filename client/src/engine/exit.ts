@@ -1,8 +1,10 @@
 import type { LedgerItemRecord, RoundRecord, RunEndReason } from '@/db/types';
+import { MIN_ROUNDS_HARD_LIMIT } from './depth';
 import {
   getOpenAuthorObjectionIdsForRound,
   getRaisesByAgent,
   isObjectionOpenAtEndOfRound,
+  isOpenProposalStatus,
 } from './ledger';
 
 export const DEADLOCK_REPEAT_THRESHOLD = 2;
@@ -47,6 +49,22 @@ function getOpenBlockingItemCounts(ledger: LedgerItemRecord[]): {
   return { openObjections, openIssues, total, summary };
 }
 
+function isSubstantiveObjectionSeverity(
+  severity: LedgerItemRecord['severity']
+): boolean {
+  const effective = severity ?? 'medium';
+  return effective === 'medium' || effective === 'high' || effective === 'critical';
+}
+
+/**
+ * Counts only substantive responses by an agent OTHER than raisingAgentId:
+ * - objections[].target === objectionId (counter-objection / critique targeting it)
+ * - proposals[].revises === objectionId (proposal targeting / revising it)
+ * - agreements[].ref === objectionId (explicit agreement entry on it)
+ * Excludes objections[].repeats (echo) and all position_changes[] entries
+ * ('maintained' is not a response, and non-author 'withdrawn'/'revised' claims
+ * are ignored by applyLedgerOperations).
+ */
 function hasOtherAgentRespondedToObjection(
   objectionId: string,
   raisingAgentId: string,
@@ -61,10 +79,14 @@ function hasOtherAgentRespondedToObjection(
         (obj) => obj.target?.trim() === objectionId
       );
       if (targetedByObjection) return true;
-      const referencedByPositionChange = turn.output.position_changes.some(
-        (pc) => pc.ref?.trim() === objectionId
+      const targetedByProposal = turn.output.proposals.some(
+        (prop) => prop.revises?.trim() === objectionId
       );
-      if (referencedByPositionChange) return true;
+      if (targetedByProposal) return true;
+      const referencedByAgreement = turn.output.agreements.some(
+        (ag) => ag.ref?.trim() === objectionId
+      );
+      if (referencedByAgreement) return true;
     }
   }
   return false;
@@ -75,6 +97,7 @@ function isObjectionDeadlocked(
   rounds: RoundRecord[]
 ): boolean {
   if (item.type !== 'objection' || item.status !== 'open') return false;
+  if (!isSubstantiveObjectionSeverity(item.severity)) return false;
   const raisesByAgent = getRaisesByAgent(item);
   for (const [agentId, count] of Object.entries(raisesByAgent)) {
     if (count < DEADLOCK_REPEAT_THRESHOLD) continue;
@@ -93,15 +116,16 @@ function isObjectionDeadlocked(
 /**
  * Pure, code-driven exit evaluation executed at the end of every round.
  * Evaluated strictly in order:
- * 1. Deadlock: same agent raised same open objection >= DEADLOCK_REPEAT_THRESHOLD times
- *    with position_changed_since_last_raise === false for that agent's last raise
- *    AND at least one OTHER agent has responded to it (an objection targeting its ID
- *    or a position_change referencing it) without it being resolved.
- *    An objection that nobody else has answered is "unanswered", not deadlocked.
- * 2. Early exit: allowed ONLY from round max(2, minRounds) onwards, when the round
+ * 1. Deadlock (checked ONLY when roundNumber >= effectiveMinRounds): same agent
+ *    raised the same open medium/high/critical objection (null treated as medium)
+ *    >= DEADLOCK_REPEAT_THRESHOLD times with position_changed_since_last_raise === false
+ *    for that agent's last raise AND at least one OTHER agent has substantively
+ *    responded (objection targeting it, proposal revising it, or agreement on it)
+ *    without it being resolved.
+ * 2. Early exit: allowed ONLY from effectiveMinRounds onwards, when the round
  *    created NO new objections of severity medium|high|critical, NO turn in the round
- *    was invalid, and (when blockOnOpenItems is true) zero objections and open_issues
- *    remain open. Open proposals do not block exit.
+ *    was invalid, and (when blockOnOpenItems is true) zero objections, open_issues,
+ *    and open or revised non-approval proposals remain open.
  * 3. Cap: roundNumber >= maxRounds.
  */
 export function evaluateExit(
@@ -111,27 +135,30 @@ export function evaluateExit(
   maxRounds: number,
   options: EvaluateExitOptions = {}
 ): ExitEvaluation {
-  // 1. Deadlock check
-  const deadlockedObjectionIds = ledger
-    .filter((item) => isObjectionDeadlocked(item, rounds))
-    .map((item) => item.id);
-
-  if (deadlockedObjectionIds.length > 0) {
-    return {
-      end: true,
-      reason: 'deadlock',
-      deadlockedObjectionIds,
-      explanation: `Deadlock detected: objection(s) ${deadlockedObjectionIds.join(', ')} repeated unchanged by the same agent at least ${DEADLOCK_REPEAT_THRESHOLD} times after another agent responded without resolving it.`,
-    };
-  }
-
-  // 2. Early exit check (round max(2, minRounds) onwards only)
   const effectiveMinRounds = Math.max(
-    2,
+    MIN_ROUNDS_HARD_LIMIT,
     typeof options.minRounds === 'number' && Number.isFinite(options.minRounds)
       ? Math.round(options.minRounds)
-      : 2
+      : MIN_ROUNDS_HARD_LIMIT
   );
+
+  // 1. Deadlock check (only from effectiveMinRounds onwards)
+  if (roundNumber >= effectiveMinRounds) {
+    const deadlockedObjectionIds = ledger
+      .filter((item) => isObjectionDeadlocked(item, rounds))
+      .map((item) => item.id);
+
+    if (deadlockedObjectionIds.length > 0) {
+      return {
+        end: true,
+        reason: 'deadlock',
+        deadlockedObjectionIds,
+        explanation: `Deadlock detected: objection(s) ${deadlockedObjectionIds.join(', ')} repeated unchanged by the same agent at least ${DEADLOCK_REPEAT_THRESHOLD} times after another agent responded without resolving it.`,
+      };
+    }
+  }
+
+  // 2. Early exit check (round effectiveMinRounds onwards only)
   const blockOnOpenItems = Boolean(options.blockOnOpenItems);
   const requireCrossReviewSignOff = Boolean(options.requireCrossReviewSignOff);
   let blockedReason: string | null = null;
@@ -159,18 +186,17 @@ export function evaluateExit(
           openItemCount = openCounts.total;
         }
 
-        const newOpenProposals = ledger.filter(
+        const openProposals = ledger.filter(
           (item) =>
             item.type === 'proposal' &&
-            item.status === 'open' &&
-            item.round === roundNumber &&
+            isOpenProposalStatus(item.status) &&
             !item.requires_user_approval
         );
-        if (newOpenProposals.length > 0) {
+        if (openProposals.length > 0) {
           blockParts.push(
-            `${newOpenProposals.length} new proposal${newOpenProposals.length === 1 ? '' : 's'} awaiting response`
+            `${openProposals.length} open proposal${openProposals.length === 1 ? '' : 's'} awaiting disposition`
           );
-          openItemCount += newOpenProposals.length;
+          openItemCount += openProposals.length;
         }
       }
 

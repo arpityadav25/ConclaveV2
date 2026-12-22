@@ -54,11 +54,14 @@ import {
   DEFAULT_DEPTH,
   DEFAULT_TEST_DEPTH,
   DEPTH_PRESETS,
+  ENGINE_RULES_VERSION,
   clampDepthLimits,
+  getEngineRulesVersion,
   isCollabDepth,
   isCrossReviewEnabled,
   totalRunTokens,
 } from './depth';
+export { ENGINE_RULES_VERSION, getEngineRulesVersion };
 import { evaluateExit, type EvaluateExitOptions } from './exit';
 import {
   applyLedgerOperations,
@@ -1604,6 +1607,7 @@ export async function startCollaborationRun(
         depth: limits.depth,
         min_rounds: limits.minRounds,
         max_rounds: clampedMax,
+        engine_rules_version: ENGINE_RULES_VERSION,
         token_budget: limits.tokenBudget,
         token_budget_warned: false,
         current_round: 0, // Set only when a round is actually created (L-03)
@@ -3494,7 +3498,9 @@ async function executeCollaborationLoopInner(
           ledger,
           validation.operations,
           agentsById,
-          combinedRoundOutputs
+          combinedRoundOutputs,
+          Date.now(),
+          allRounds
         );
 
         const coverage = ensureObjectionCoverage(
@@ -3554,6 +3560,7 @@ async function executeCollaborationLoopInner(
           new_objection_severities: allNewObjections.map((o) => o.severity),
           ...(combinedCoverageNote ? { coverage_note: combinedCoverageNote } : {}),
           ...(consistencyNote ? { consistency_note: consistencyNote } : {}),
+          raw_response: rawText,
           completed_at: Date.now(),
         };
 

@@ -393,6 +393,7 @@ export interface RoundRecord {
   exit_blocked_reason?: string | null;
   coverage_note?: string | null;
   consistency_note?: string | null;
+  raw_response?: string;
   started_at: number;
   completed_at: number | null;
 }
@@ -448,6 +449,7 @@ export interface CollabRunRecord {
   depth?: CollabDepth;
   min_rounds?: number;
   max_rounds: number;
+  engine_rules_version?: number;
   token_budget?: number;
   token_budget_warned?: boolean;
   current_round: number;
