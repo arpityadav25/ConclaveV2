@@ -6,6 +6,7 @@ import type {
   RoundAgentOutputRecord,
 } from '@/db/types';
 import type { LedgerOperation } from './ledger';
+import { scanClaimCandidates } from './claimsScan';
 
 export const FAILOVER_TEST_PRIMARY_ID = 'test-model-primary-quota';
 export const FAILOVER_TEST_FALLBACK1_ID = 'test-model-fallback-1';
@@ -36,7 +37,9 @@ export function generateTestAgentResponse(input: {
 }): { rawText: string; tokensIn: number; tokensOut: number; latencyMs: number } {
   const { scenario, roundNumber, agentIndex, ledger, phase = 'agent_turn' } = input;
   const openProposals = ledger.filter((i) => i.type === 'proposal' && i.status === 'open');
-  const openObjections = ledger.filter((i) => i.type === 'objection' && i.status === 'open');
+  const openObjections = ledger.filter(
+    (i) => i.type === 'objection' && i.status === 'open' && !i.escalated
+  );
   const firstPropId = openProposals[0]?.id ?? 'P-001';
   const firstObjId = openObjections[0]?.id ?? null;
 
@@ -291,25 +294,46 @@ export function generateTestAgentResponse(input: {
         });
       }
     } else {
-      // Round 3: Repeat the exact same objection unchanged after agent 0 responds without resolving it -> deadlock!
+      // Round 3+: Repeat the exact same open non-escalated objection unchanged -> deadlock!
+      // If a stall ruling escalated the prior objection, raise a fresh one so deadlock can persist.
       if (agentIndex === 0) {
+        if (firstObjId) {
+          output.agreements.push({
+            ref: firstObjId,
+            note: 'Acknowledged objection; still keeping synchronous validation unchanged.',
+          });
+        }
         output.position_changes.push({
           ref: firstObjId ?? firstPropId,
           change: 'maintained',
           note: 'Still keeping synchronous validation unchanged despite the objection.',
         });
-      } else if (agentIndex === 1 && firstObjId) {
-        output.objections.push({
-          target: firstPropId,
-          text: 'Synchronous validation on large payloads risks blocking responsiveness.',
-          severity: 'high',
-          evidence: 'Proposal has not changed; large imports will still stall the interface.',
-          fix: 'Move heavy validation into bounded incremental chunks with progress feedback.',
-          repeats: firstObjId,
-        });
+      } else if (agentIndex === 1) {
+        if (firstObjId) {
+          const activeObj = openObjections[0];
+          output.objections.push({
+            target: activeObj?.target_id ?? firstPropId,
+            text:
+              activeObj?.text ??
+              'Synchronous validation on large payloads risks blocking responsiveness.',
+            severity: activeObj?.severity ?? 'high',
+            evidence: 'Proposal has not changed; large imports will still stall the interface.',
+            fix: 'Move heavy validation into bounded incremental chunks with progress feedback.',
+            repeats: firstObjId,
+          });
+        } else {
+          output.objections.push({
+            target: firstPropId,
+            text: `Unresolved follow-up #${roundNumber}: synchronous validation still stalls batch imports without bounded chunks.`,
+            severity: 'high',
+            evidence: `Prior objection was escalated in round ${roundNumber - 1} while ${firstPropId} stayed unchanged.`,
+            fix: 'Chunk batch import validation off the main path with cancellation support.',
+            repeats: null,
+          });
+        }
       } else {
         output.agreements.push({
-          ref: firstPropId,
+          ref: firstObjId ?? firstPropId,
           note: 'No change observed since prior round.',
         });
       }
@@ -530,3 +554,202 @@ export function generateTestOrchestratorResponse(input: {
     latencyMs: 30,
   };
 }
+
+/**
+ * Deterministic test-mode stand-in for Orchestrator stall rulings.
+ * Escalates every listed stalled item with a concise one-line note.
+ */
+export function generateTestStallRulingResponse(input: {
+  roundNumber: number;
+  stalledItems: LedgerItemRecord[];
+}): { rawText: string; tokensIn: number; tokensOut: number; latencyMs: number } {
+  const { roundNumber, stalledItems } = input;
+  const rulings = stalledItems.map((item) => ({
+    item_id: item.id,
+    decision: 'escalate' as const,
+    note: `Test stand-in escalated ${item.id} (${item.type}) for user review in round ${roundNumber}.`,
+  }));
+  const summary =
+    stalledItems.length > 0
+      ? `Test mode stall ruling (Round ${roundNumber}): Escalated ${stalledItems.map((i) => i.id).join(', ')} to the user.`
+      : `Test mode stall ruling (Round ${roundNumber}): No stalled items to escalate.`;
+
+  return {
+    rawText: JSON.stringify({ rulings, summary }, null, 2),
+    tokensIn: 160 + stalledItems.length * 40,
+    tokensOut: 80 + stalledItems.length * 25,
+    latencyMs: 25,
+  };
+}
+
+/**
+ * Deterministic test-mode stand-in for focused-pass agent turns.
+ * Returns `no_findings: true` by default; when `emitFinding` is true, returns
+ * one scripted proposal (coverage lens) or objection (other lenses).
+ */
+export function generateTestFocusedPassResponse(input: {
+  roundNumber: number;
+  lens: import('@/db/types').FocusedPassLens;
+  emitFinding?: boolean;
+  approvedReq?: import('@/db/types').RequirementsContent | Pick<import('@/db/types').RequirementRecord, 'content'>;
+  ledger?: LedgerItemRecord[];
+}): { rawText: string; tokensIn: number; tokensOut: number; latencyMs: number } {
+  const { roundNumber, lens, emitFinding = false, approvedReq, ledger = [] } = input;
+  let payload: Record<string, unknown>;
+
+  if (lens === 'coverage') {
+    const parts = (approvedReq
+      ? listRequirementPartsForStandIn(approvedReq)
+      : ['Core objective', 'Functional requirements', 'Constraints']
+    ).slice(0, 15);
+    const validIds = ledger
+      .filter((item) => item.status !== 'withdrawn' && item.status !== 'rejected')
+      .map((item) => item.id);
+    const hasLedgerBacking = validIds.length > 0;
+    const mustEmitGap = emitFinding || !hasLedgerBacking;
+
+    const coverage_check = parts.map((part, idx) => {
+      const part_id = `R${idx + 1}`;
+      if (mustEmitGap && (!hasLedgerBacking || idx === 0)) {
+        return {
+          part_id,
+          part,
+          status: hasLedgerBacking ? 'partial' : 'not_covered',
+          ledger_ids: hasLedgerBacking ? [validIds[0]] : [],
+        };
+      }
+      return {
+        part_id,
+        part,
+        status: 'covered',
+        ledger_ids: [validIds[idx % validIds.length]],
+      };
+    });
+
+    payload = mustEmitGap
+      ? {
+          agreements: [],
+          objections: [],
+          proposals: [
+            {
+              text: `Examine unaddressed failure-recovery requirements for round ${roundNumber}.`,
+              rationale: 'Coverage pass detected an unexamined deliverable area.',
+              revises: null,
+            },
+          ],
+          position_changes: [],
+          coverage_check,
+        }
+      : {
+          agreements: [],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          coverage_check,
+          no_findings: true,
+          no_findings_note: `All ${coverage_check.length} checked requirement parts are covered in round ${roundNumber}.`,
+        };
+  } else {
+    payload = emitFinding
+      ? {
+          agreements: [],
+          objections: [
+            {
+              target: 'requirements',
+              text: `Focused (${lens}) finding in round ${roundNumber}: unverified assumption requires review.`,
+              severity: 'medium',
+              evidence: `Flagged during round ${roundNumber} ${lens} pass.`,
+              fix: `Clarify or label the assumption explicitly before finalizing.`,
+              repeats: null,
+            },
+          ],
+          proposals: [],
+          position_changes: [],
+        }
+      : {
+          agreements: [],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          no_findings: true,
+          no_findings_note: `No new ${lens} issues found in round ${roundNumber}.`,
+        };
+  }
+
+  return {
+    rawText: JSON.stringify(payload, null, 2),
+    tokensIn: 90,
+    tokensOut: emitFinding ? 95 : lens === 'coverage' ? 75 : 35,
+    latencyMs: 20,
+  };
+}
+
+function listRequirementPartsForStandIn(
+  requirements:
+    | import('@/db/types').RequirementsContent
+    | Pick<import('@/db/types').RequirementRecord, 'content'>
+): string[] {
+  const content = 'content' in requirements ? requirements.content : requirements;
+  const raw: string[] = [];
+  if (content.project_overview?.objective) raw.push(content.project_overview.objective);
+  if (content.project_overview?.intended_outcome) {
+    raw.push(content.project_overview.intended_outcome);
+  }
+  if (content.final_output?.deliverable) raw.push(content.final_output.deliverable);
+  for (const item of content.functional_requirements ?? []) raw.push(item);
+  for (const group of content.non_functional_requirements ?? []) {
+    for (const item of group?.items ?? []) raw.push(item);
+  }
+  for (const item of content.constraints ?? []) raw.push(item);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = item.trim().replace(/\s+/g, ' ');
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Deterministic stand-in for the post-deliverable claims audit in Developer Test Mode.
+ * Returns 1-2 items whose quotes are verbatim substrings from scanner candidates.
+ */
+export function generateTestClaimsAuditResponse(input: {
+  deliverableText: string;
+}): { rawText: string; tokensIn: number; tokensOut: number; latencyMs: number } {
+  const candidates = scanClaimCandidates(input.deliverableText, { max: 2 });
+  const truncateWords = (text: string, maxWords: number) => {
+    const words = text.trim().split(/\s+/).filter(Boolean);
+    return words.length <= maxWords ? text.trim() : words.slice(0, maxWords).join(' ');
+  };
+
+  const items = candidates.map((c, idx) => ({
+    quote: truncateWords(c.sentence, 25),
+    kind: c.kind,
+    issue: idx === 0 ? 'unverifiable' : 'overstated',
+    explanation: `Test stand-in flagged this ${c.kind.replace(/_/g, ' ')} statement for user verification.`,
+    suggested_fix: 'Verify against a primary source, soften, or label as approximate.',
+    confidence: idx === 0 ? 'medium' : 'low',
+  }));
+
+  const payload = {
+    items,
+    summary:
+      items.length > 0
+        ? `Test stand-in flagged ${items.length} statement${items.length === 1 ? '' : 's'} to verify.`
+        : 'Test stand-in found no numeric or attributed statements to flag.',
+  };
+
+  return {
+    rawText: JSON.stringify(payload, null, 2),
+    tokensIn: 140,
+    tokensOut: items.length > 0 ? 110 : 40,
+    latencyMs: 15,
+  };
+}
+
+

@@ -362,9 +362,14 @@ test('7. clampDepthLimits enforces floor 2 and max >= min', () => {
   assert.equal(bothOne.maxRounds, 2);
 });
 
-test('8. engine_rules_version stamps 2, reads absent as 1, and export header shows it only when present', () => {
-  assert.equal(ENGINE_RULES_VERSION, 2);
+test('8. engine_rules_version stamps 7, reads absent as 1, and export header shows it only when present', () => {
+  assert.equal(ENGINE_RULES_VERSION, 7);
   assert.equal(getEngineRulesVersion({ engine_rules_version: 2 }), 2);
+  assert.equal(getEngineRulesVersion({ engine_rules_version: 3 }), 3);
+  assert.equal(getEngineRulesVersion({ engine_rules_version: 4 }), 4);
+  assert.equal(getEngineRulesVersion({ engine_rules_version: 5 }), 5);
+  assert.equal(getEngineRulesVersion({ engine_rules_version: 6 }), 6);
+  assert.equal(getEngineRulesVersion({ engine_rules_version: 7 }), 7);
   assert.equal(getEngineRulesVersion({}), 1);
   assert.equal(getEngineRulesVersion(undefined), 1);
 

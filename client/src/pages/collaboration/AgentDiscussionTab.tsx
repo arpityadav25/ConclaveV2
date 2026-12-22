@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronRight, Download } from 'lucide-react';
 import type { LedgerItemRecord, MessageRecord, RoundRecord } from '@/db/types';
+import { getRoundCoverageCheckLine } from '@/engine/focusedPass';
 import { getOpenAuthorObjectionIdsForRound } from '@/engine/ledger';
+import { formatRoundProgressLine } from '@/engine/progress';
 import { groupDiscussionMessages } from '@/engine/runStore';
 import { LoadingBlock } from '@/components/Loading';
 import { MarkdownContent } from '@/components/MarkdownContent';
@@ -222,6 +224,9 @@ export function AgentDiscussionTab({
               {isGroupOpen && group.items.map((msg) => {
                 const isOrchestratorEvent = msg.author === 'orchestrator';
                 const isCrossReviewMsg = msg.turn_phase === 'cross_review';
+                const isFocusedMsg = msg.turn_phase === 'focused';
+                const msgRound = msg.round !== null ? roundByNumber.get(msg.round) : undefined;
+                const focusedLensText = msgRound?.lens ? msgRound.lens[0].toUpperCase() + msgRound.lens.slice(1) : null;
                 const structured =
                   msg.round !== null && msg.author_agent_id
                     ? roundOutputLookup.get(
@@ -243,6 +248,20 @@ export function AgentDiscussionTab({
                     <article key={msg.id} className={`rounded-2xl px-4 py-3 text-sm ${eventTone}`}>
                       <div className="mb-1 flex flex-wrap items-center gap-x-2 text-xs font-medium opacity-85">
                         <span>Orchestrator</span>
+                        {msg.turn_phase === 'stall_ruling' && (
+                          <>
+                            <span>·</span>
+                            <span className="font-semibold">Orchestrator ruling</span>
+                          </>
+                        )}
+                        {msg.event_kind === 'round_summary' &&
+                          msgRound?.kind === 'focused' &&
+                          focusedLensText && (
+                            <>
+                              <span>·</span>
+                              <span className="font-semibold">Focused pass: {focusedLensText}</span>
+                            </>
+                          )}
                         {msg.event_kind && (
                           <>
                             <span>·</span>
@@ -271,6 +290,23 @@ export function AgentDiscussionTab({
                         )}
                       </div>
                       <MarkdownContent text={msg.content} />
+                      {msg.event_kind === 'round_summary' &&
+                        msg.round !== null &&
+                        msgRound?.progress && (
+                          <p className="mt-2 text-xs font-medium opacity-80 tabular-nums">
+                            {formatRoundProgressLine(msg.round, msgRound.progress, {
+                              kind: msgRound.kind,
+                              lens: msgRound.lens,
+                            })}
+                          </p>
+                        )}
+                      {msg.event_kind === 'round_summary' &&
+                        msg.round !== null &&
+                        getRoundCoverageCheckLine(msgRound) && (
+                          <p className="mt-1 text-xs font-medium opacity-85 tabular-nums">
+                            {getRoundCoverageCheckLine(msgRound)}
+                          </p>
+                        )}
                       {msg.event_kind === 'round_summary' &&
                         msg.round !== null &&
                         roundByNumber.get(msg.round)?.consistency_note?.trim() && (
@@ -348,6 +384,16 @@ export function AgentDiscussionTab({
                             {msg.round !== null
                               ? `Round ${msg.round}, Cross-review`
                               : 'Cross-review'}
+                          </span>
+                        ) : isFocusedMsg ? (
+                          <span className="notice-info rounded-md px-1.5 py-0.5 font-medium">
+                            {focusedLensText
+                              ? msg.round !== null
+                                ? `Round ${msg.round}, Focused pass: ${focusedLensText}`
+                                : `Focused pass: ${focusedLensText}`
+                              : msg.round !== null
+                                ? `Round ${msg.round}, Focused pass`
+                                : 'Focused pass'}
                           </span>
                         ) : (
                           <span className="glass-inset ui-text-muted rounded-md px-1.5 py-0.5 font-medium">

@@ -15,6 +15,8 @@ import {
   getOpenAuthorObjectionIdsForRound,
   hasRequirementChangePrefix,
 } from '@/engine/ledger';
+import { getRoundCoverageCheckLine } from '@/engine/focusedPass';
+import { formatRoundProgressLine } from '@/engine/progress';
 import { hasFinalOutputRequirement } from '@/orchestrator/requirementsLogic';
 import type { DiscussionMessageGroup } from '@/engine/runStore';
 import { sanitizeModelOutput } from '@/engine/untrusted';
@@ -94,6 +96,7 @@ export function formatDiscussionPlainText(
   const phaseTotals = {
     firstPass: { in: 0, out: 0, thinking: 0 },
     crossReview: { in: 0, out: 0, thinking: 0 },
+    focused: { in: 0, out: 0, thinking: 0 },
     orchestrator: { in: 0, out: 0, thinking: 0 },
   };
   for (const group of groups) {
@@ -103,7 +106,9 @@ export function formatDiscussionPlainText(
           ? phaseTotals.orchestrator
           : msg.turn_phase === 'cross_review'
             ? phaseTotals.crossReview
-            : phaseTotals.firstPass;
+            : msg.turn_phase === 'focused'
+              ? phaseTotals.focused
+              : phaseTotals.firstPass;
       target.in += msg.tokens_in || 0;
       target.out += msg.tokens_out || 0;
       target.thinking += msg.tokens_thinking || 0;
@@ -123,6 +128,7 @@ export function formatDiscussionPlainText(
   };
   pushPhaseTotal('first pass', phaseTotals.firstPass);
   pushPhaseTotal('cross-review', phaseTotals.crossReview);
+  pushPhaseTotal('focused pass', phaseTotals.focused);
   pushPhaseTotal('orchestrator', phaseTotals.orchestrator);
 
   const lines: string[] = [
@@ -142,6 +148,11 @@ export function formatDiscussionPlainText(
     for (const msg of group.items) {
       const isOrchestrator = msg.author === 'orchestrator';
       const isCrossReviewMsg = !isOrchestrator && msg.turn_phase === 'cross_review';
+      const isFocusedMsg = !isOrchestrator && msg.turn_phase === 'focused';
+      const msgRound = msg.round !== null ? roundByNumber.get(msg.round) : undefined;
+      const focusedLensText = msgRound?.lens
+        ? msgRound.lens[0].toUpperCase() + msgRound.lens.slice(1)
+        : null;
       const structured =
         !isOrchestrator && msg.round !== null && msg.author_agent_id
           ? roundOutputLookup.get(
@@ -159,8 +170,20 @@ export function formatDiscussionPlainText(
         metaParts.push(msg.author_primary_tag);
       }
       if (!isOrchestrator) {
-        const phaseText = isCrossReviewMsg ? 'cross-review' : 'first pass';
+        const phaseText = isCrossReviewMsg
+          ? 'cross-review'
+          : isFocusedMsg
+            ? focusedLensText
+              ? `Focused pass: ${focusedLensText}`
+              : 'Focused pass'
+            : 'first pass';
         metaParts.push(msg.round !== null ? `Round ${msg.round}, ${phaseText}` : phaseText);
+      }
+      if (isOrchestrator && msg.turn_phase === 'stall_ruling') {
+        metaParts.push('Orchestrator ruling');
+      }
+      if (isOrchestrator && msg.event_kind === 'round_summary' && msgRound?.kind === 'focused' && focusedLensText) {
+        metaParts.push(`Focused pass: ${focusedLensText}`);
       }
       if (isOrchestrator && msg.event_kind) {
         metaParts.push(msg.event_kind.replace(/_/g, ' '));
@@ -240,7 +263,20 @@ export function formatDiscussionPlainText(
         const body = markdownToPlainText(msg.content).trimEnd();
         if (body) lines.push(body);
         if (isOrchestrator && msg.event_kind === 'round_summary' && msg.round !== null) {
-          const consistencyNote = roundByNumber.get(msg.round)?.consistency_note?.trim();
+          const roundRec = roundByNumber.get(msg.round);
+          if (roundRec?.progress) {
+            lines.push(
+              formatRoundProgressLine(msg.round, roundRec.progress, {
+                kind: roundRec.kind,
+                lens: roundRec.lens,
+              })
+            );
+          }
+          const coverageLine = getRoundCoverageCheckLine(roundRec);
+          if (coverageLine && !body.includes(coverageLine)) {
+            lines.push(coverageLine);
+          }
+          const consistencyNote = roundRec?.consistency_note?.trim();
           if (consistencyNote) {
             lines.push(`Consistency note: ${sanitizeModelOutput(consistencyNote)}`);
           }

@@ -22,11 +22,14 @@ import type {
   RoundRecord,
 } from '@/db/types';
 import {
+  CLAIMS_AUDIT_DISCLAIMER,
   FINAL_OUTPUT_MODE_LABELS,
   FINAL_OUTPUT_PART_KEYS,
   buildExportFilename,
   buildStructuredExportJson,
   buildUnresolvedLedgerList,
+  formatClaimAuditIssueLabel,
+  formatClaimsAuditText,
   formatConsolidatedPromptMarkdown,
   formatFullResultMarkdown,
   generateFinalOutput,
@@ -41,6 +44,7 @@ import {
   inferFinalOutputMode,
   regenerateFinalOutputPart,
   retryMissingFinalOutputParts,
+  runClaimsAudit,
   saveFinalOutputPartEdit,
 } from '@/engine';
 import { estimateTokens } from '@/orchestrator/context';
@@ -147,6 +151,8 @@ export function FinalOutputTab({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [regenPart, setRegenPart] = useState<FinalOutputPartKey | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [auditRunning, setAuditRunning] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(true);
   const [pendingNav, setPendingNav] = useState<
     | { kind: 'version'; id: string }
     | { kind: 'part'; part: FinalOutputPartKey }
@@ -306,6 +312,46 @@ export function FinalOutputTab({
     setCancelling(true);
     setLiveStatus('Cancelling final plan generation...');
     abortRef.current.abort();
+  }
+
+  async function handleRunClaimsAudit() {
+    if (!currentRecord || auditRunning || generating) return;
+    setAuditRunning(true);
+    setAuditOpen(true);
+    setFeedback(null);
+    setLiveStatus('Checking claims to verify...');
+    try {
+      const result = await runClaimsAudit(projectId, currentRecord.id, {
+        onStatus: (msg) => setLiveStatus(msg),
+      });
+      await onRefresh();
+      if (result.status === 'fallback') {
+        setFeedback({
+          tone: 'error',
+          text: 'Claims audit fell back to an automatic scan. You can retry below.',
+        });
+      } else {
+        setFeedback({
+          tone: 'ok',
+          text: `Claims audit ready for v${currentRecord.version} (${result.items.length} item${result.items.length === 1 ? '' : 's'}).`,
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not run claims audit.',
+      });
+    } finally {
+      setAuditRunning(false);
+      setLiveStatus('');
+    }
+  }
+
+  function handleDownloadClaimsText() {
+    if (!currentRecord?.claims_audit) return;
+    const text = formatClaimsAuditText(currentRecord.claims_audit, currentRecord.version);
+    const filename = buildTextDownloadFilename(projectName, `v${currentRecord.version}-claims-to-check`);
+    triggerTextDownload(filename, text);
   }
 
   async function handleGenerateNew() {
@@ -1261,6 +1307,167 @@ export function FinalOutputTab({
               )}
             </div>
           </section>
+
+          {(currentRecord.status === 'complete' || currentRecord.claims_audit) && (() => {
+            const audit = currentRecord.claims_audit;
+            const auditCount = audit?.items.length ?? 0;
+            const canRunAudit =
+              currentRecord.status === 'complete' &&
+              !auditRunning &&
+              !generating &&
+              !isRunActive &&
+              (collabTestMode || hasOrchestratorModel);
+
+            return (
+              <section
+                aria-label="Claims to check"
+                className="glass-panel rounded-2xl overflow-hidden"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line-soft)] px-4 py-3">
+                  <button
+                    type="button"
+                    aria-expanded={auditOpen}
+                    onClick={() => setAuditOpen((prev) => !prev)}
+                    className="flex min-w-0 items-center gap-2 text-left text-sm font-semibold ui-text-primary"
+                  >
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 transition-transform ${auditOpen ? '' : '-rotate-90'}`}
+                    />
+                    <span className="truncate">
+                      Claims to check ({auditCount})
+                    </span>
+                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {audit && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopy(
+                              'claims_audit',
+                              formatClaimsAuditText(audit, currentRecord.version)
+                            )
+                          }
+                          className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                        >
+                          {copiedKey === 'claims_audit' ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {copiedKey === 'claims_audit' ? 'Copied' : 'Copy list'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDownloadClaimsText}
+                          className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download claims list (.txt)
+                        </button>
+                      </>
+                    )}
+                    {currentRecord.status === 'complete' && (
+                      <LoadingButton
+                        type="button"
+                        loading={auditRunning}
+                        disabled={!canRunAudit}
+                        onClick={() => void handleRunClaimsAudit()}
+                        className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        {audit ? 'Re-run claims audit' : 'Run claims audit'}
+                      </LoadingButton>
+                    )}
+                  </div>
+                </div>
+
+                {auditOpen && (
+                  <div className="space-y-3 p-4">
+                    <p className="ui-text-muted text-xs leading-relaxed">
+                      {CLAIMS_AUDIT_DISCLAIMER}
+                    </p>
+
+                    {audit?.truncated_note && (
+                      <p className="ui-text-muted text-xs italic">{audit.truncated_note}</p>
+                    )}
+
+                    {(audit?.status === 'fallback' || audit?.status === 'failed') && (
+                      <div
+                        role="status"
+                        className="notice-warn flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                      >
+                        <span className="min-w-0 break-words">
+                          <strong className="font-semibold">
+                            {audit.status === 'fallback'
+                              ? 'Automatic scan used:'
+                              : 'Claims audit could not finish:'}
+                          </strong>{' '}
+                          {audit.error
+                            ? humanizeErrorMessage(audit.error, 'Model audit was unavailable.')
+                            : 'Model audit was unavailable.'}
+                        </span>
+                        {currentRecord.status === 'complete' && (
+                          <button
+                            type="button"
+                            disabled={!canRunAudit}
+                            onClick={() => void handleRunClaimsAudit()}
+                            className="btn-secondary shrink-0 rounded-lg px-2 py-1 font-medium disabled:opacity-50"
+                          >
+                            Retry
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {!audit ? (
+                      <p className="ui-text-muted text-xs">
+                        No claims audit has been run for v{currentRecord.version} yet.
+                      </p>
+                    ) : audit.items.length === 0 ? (
+                      <p className="glass-inset ui-text-secondary rounded-xl px-3 py-3 text-xs">
+                        No concerns flagged. This is not verification.
+                      </p>
+                    ) : (
+                      <ul className="space-y-2.5">
+                        {audit.items.map((item) => (
+                          <li
+                            key={item.id}
+                            className="glass-inset space-y-1.5 rounded-xl p-3 text-xs leading-relaxed"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="ui-text-primary font-mono text-[11px] font-semibold">
+                                {item.id}
+                              </span>
+                              <span className="rounded-md bg-[var(--surface-hover)] px-2 py-0.5 text-[11px] font-medium ui-text-primary">
+                                {formatClaimAuditIssueLabel(item.issue)}
+                              </span>
+                              <span className="ui-text-muted text-[11px]">
+                                Confidence: {item.confidence}
+                              </span>
+                              {item.from_scan && (
+                                <span className="notice-warn rounded-md px-2 py-0.5 text-[11px] font-medium">
+                                  Automatic scan
+                                </span>
+                              )}
+                            </div>
+                            <blockquote className="border-l-2 border-[var(--line-strong)] pl-2.5 font-medium ui-text-primary break-words">
+                              &ldquo;{item.quote}&rdquo;
+                            </blockquote>
+                            <p className="ui-text-secondary break-words">{item.explanation}</p>
+                            <p className="ui-text-muted break-words">
+                              <span className="font-medium ui-text-secondary">Suggested fix:</span>{' '}
+                              {item.suggested_fix}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
         </div>
       )}
 

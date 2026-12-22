@@ -1,0 +1,853 @@
+import { changeAgentModel, listProjectAgents } from '@/agents';
+import { collabRunSettingKey, db, getSetting, SETTING_KEYS } from '@/db';
+import type {
+  AgentRecord,
+  ClaimAuditConfidence,
+  ClaimAuditIssue,
+  ClaimAuditItem,
+  ClaimAuditKind,
+  ClaimsAuditResult,
+  CollabRunRecord,
+  FinalOutputMode,
+  FinalOutputRecord,
+  ModelRecord,
+  RequirementRecord,
+} from '@/db/types';
+import { estimateTokens } from '@/orchestrator/context';
+import { getLatestApprovedRequirements } from '@/orchestrator/requirements';
+import { extractJsonBlock } from '@/orchestrator/requirementsLogic';
+import type { ProviderMessage } from '@/providers/types';
+import { getModelKey, isVaultUnlocked } from '@/vault';
+import { DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
+import { callAgentModel, type CallAgentModelDeps, type CallAgentModelInput } from './callAgentModel';
+import { formatClaimCandidates, scanClaimCandidates } from './claimsScan';
+import { resolveContextWindow } from './context';
+import { formatHandoffNotice, type RunFailedModelEntry } from './failover';
+import { getFinalOutputMode } from './finalOutputLogic';
+import { withProjectOperationLock } from './locks';
+import { AGENT_SOURCE_POLICY, CLAIMS_AUDIT_PROTOCOL } from './prompts';
+import { getCollabTestMode, getRunState } from './runner';
+import { appendTickerEvent, notifyProjectStoresChanged } from './runStore';
+import { generateTestClaimsAuditResponse } from './testStandIn';
+import { executeWithTruncationRetries } from './truncation';
+import { sanitizeModelOutput, wrapUntrustedData } from './untrusted';
+
+export const CLAIMS_AUDIT_DISCLAIMER =
+  'Generated from model memory without sources. This is a list of statements to verify, not a fact-check.';
+export const CLAIMS_AUDIT_MAX_CHARS = 12_000;
+export const CLAIMS_AUDIT_MAX_ITEMS = 15;
+export const CLAIMS_AUDIT_MAX_QUOTE_WORDS = 25;
+export const CLAIMS_AUDIT_MAX_EXPLANATION_CHARS = 300;
+export const CLAIMS_AUDIT_MAX_SUGGESTED_FIX_CHARS = 200;
+export const CLAIMS_AUDIT_TEMPERATURE = 0.2;
+
+const VALID_KINDS = new Set<ClaimAuditKind>([
+  'figure',
+  'year',
+  'percentage',
+  'margin',
+  'attribution',
+  'acronym_expansion',
+  'repeated_qualifier',
+  'strategic_claim',
+  'other',
+]);
+
+const VALID_ISSUES = new Set<ClaimAuditIssue>([
+  'likely_wrong',
+  'unverifiable',
+  'invented_precision',
+  'inconsistent',
+  'overstated',
+]);
+
+const VALID_CONFIDENCES = new Set<ClaimAuditConfidence>(['low', 'medium', 'high']);
+
+const ISSUE_PRIORITY: Record<ClaimAuditIssue, number> = {
+  likely_wrong: 0,
+  invented_precision: 1,
+  inconsistent: 2,
+  overstated: 3,
+  unverifiable: 4,
+};
+
+const CONFIDENCE_PRIORITY: Record<ClaimAuditConfidence, number> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+};
+
+export function getDeliverablePartKey(mode: FinalOutputMode): 'architecture' | 'development_prompt' {
+  return mode === 'document' ? 'architecture' : 'development_prompt';
+}
+
+export function getDeliverableText(
+  record: Pick<FinalOutputRecord, 'mode' | 'source' | 'architecture' | 'development_prompt'>
+): string {
+  const mode = getFinalOutputMode(record);
+  const key = getDeliverablePartKey(mode);
+  const raw = record[key] ?? '';
+  return sanitizeModelOutput(raw) || raw.trim();
+}
+
+export function truncateDeliverableForAudit(text: string): {
+  auditedText: string;
+  truncatedNote?: string;
+} {
+  const clean = text.trim();
+  if (clean.length <= CLAIMS_AUDIT_MAX_CHARS) {
+    return { auditedText: clean };
+  }
+  return {
+    auditedText: clean.slice(0, CLAIMS_AUDIT_MAX_CHARS),
+    truncatedNote: `Deliverable truncated to first ${CLAIMS_AUDIT_MAX_CHARS.toLocaleString()} of ${clean.length.toLocaleString()} characters for audit.`,
+  };
+}
+
+function truncateWords(text: string, maxWords: number): string {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return text.trim();
+  return words.slice(0, maxWords).join(' ');
+}
+
+function truncateChars(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars - 3).trimEnd()}...`;
+}
+
+/**
+ * Normalizes markdown formatting, quotes, and whitespace for verbatim quote matching.
+ */
+export function normalizeForQuoteMatch(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .replace(/(^|\s)[*_](?=\S)|(?<=\S)[*_](\s|$|[.,;:!?])/g, '$1$2')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[–—]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function formatShortRequirementsForAudit(approvedReq: RequirementRecord | null): string {
+  if (!approvedReq?.content) return 'No approved requirements supplied.';
+  const c = approvedReq.content;
+  const lines: string[] = [];
+  if (c.project_overview?.objective) lines.push(`Objective: ${c.project_overview.objective}`);
+  if (c.project_overview?.intended_outcome) {
+    lines.push(`Intended outcome: ${c.project_overview.intended_outcome}`);
+  }
+  if (c.final_output?.deliverable) {
+    lines.push(`Deliverable: ${c.final_output.deliverable}`);
+  }
+  if ((c.functional_requirements ?? []).length > 0) {
+    lines.push('Key requirements:');
+    for (const fr of c.functional_requirements.slice(0, 8)) {
+      lines.push(`- ${fr}`);
+    }
+  }
+  if ((c.constraints ?? []).length > 0) {
+    lines.push('Constraints:');
+    for (const con of c.constraints.slice(0, 5)) {
+      lines.push(`- ${con}`);
+    }
+  }
+  return lines.join('\n') || 'No structured requirements details available.';
+}
+
+export interface BuildClaimsAuditContextInput {
+  approvedReq: RequirementRecord | null;
+  deliverableText: string;
+  contextWindow: number;
+  repairErrors?: string[];
+  handoff?: { previousModelName?: string | null } | null;
+}
+
+export type BuildClaimsAuditContextResult =
+  | {
+      ok: true;
+      messages: ProviderMessage[];
+      auditedText: string;
+      truncatedNote?: string;
+      scannerCandidatesCount: number;
+      estimatedTokens: number;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+/**
+ * Pure context builder for the claims audit call.
+ * Includes: short approved requirements, capped deliverable text, deterministic
+ * scanner candidates, and source-policy reminder. Excludes ledger and transcripts.
+ */
+export function buildClaimsAuditContext(
+  input: BuildClaimsAuditContextInput
+): BuildClaimsAuditContextResult {
+  const { auditedText, truncatedNote } = truncateDeliverableForAudit(input.deliverableText);
+  if (!auditedText) {
+    return { ok: false, error: 'Deliverable text is empty; nothing to audit.' };
+  }
+
+  const candidates = scanClaimCandidates(auditedText);
+  const formattedCandidates = formatClaimCandidates(candidates);
+  const shortReqs = formatShortRequirementsForAudit(input.approvedReq);
+
+  const systemPrompt = `${CLAIMS_AUDIT_PROTOCOL}\n\n${AGENT_SOURCE_POLICY}`;
+
+  const sections: string[] = [];
+  if (input.handoff) {
+    sections.push(
+      formatHandoffNotice({
+        agentName: 'Orchestrator',
+        primaryTagName: 'Claims Audit',
+        roundNumber: null,
+        step: 'orchestrator_update',
+        previousModelName: input.handoff.previousModelName ?? null,
+      })
+    );
+  }
+  if (input.repairErrors && input.repairErrors.length > 0) {
+    sections.push(
+      wrapUntrustedData(
+        'JSON Validation Errors From Previous Attempt',
+        `- ${input.repairErrors.join('\n- ')}\n\nFix these errors and return ONLY valid JSON matching the Claims Audit schema. Every quote must be copied verbatim from the deliverable.`
+      )
+    );
+  }
+  sections.push(
+    wrapUntrustedData('1. Approved Requirements (short form)', shortReqs),
+    wrapUntrustedData(
+      truncatedNote
+        ? `2. Deliverable Text (${truncatedNote})`
+        : '2. Deliverable Text',
+      auditedText
+    ),
+    wrapUntrustedData(
+      '3. Deterministic Scanner Candidates (anchors)',
+      formattedCandidates || 'No automated scanner candidates detected.'
+    ),
+    'Remember: you cannot browse or verify external sources. Return JSON only: { "items": [...], "summary": "..." }.'
+  );
+
+  const userContent = sections.join('\n\n');
+  const estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  const safeWindow =
+    Number.isFinite(input.contextWindow) && input.contextWindow > 0
+      ? input.contextWindow
+      : 16_000;
+  const budgetTokens = Math.floor(safeWindow * 0.85);
+  if (estimated > budgetTokens) {
+    return {
+      ok: false,
+      error: `Context window too small for claims audit (estimated ${estimated.toLocaleString()} tokens exceeds budget of ${budgetTokens.toLocaleString()} tokens).`,
+    };
+  }
+
+  return {
+    ok: true,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    auditedText,
+    ...(truncatedNote ? { truncatedNote } : {}),
+    scannerCandidatesCount: candidates.length,
+    estimatedTokens: estimated,
+  };
+}
+
+export type ParseClaimsAuditResult =
+  | {
+      ok: true;
+      items: ClaimAuditItem[];
+      summary: string;
+      droppedQuotes: number;
+    }
+  | {
+      ok: false;
+      errors: string[];
+      droppedQuotes: number;
+      allQuotesDropped?: boolean;
+    };
+
+/**
+ * Strictly parses and validates the model's claims-audit JSON response.
+ * Drops items whose quote is not a verbatim substring of `auditedText` after
+ * whitespace/markdown normalization. If the model returned items and ALL were
+ * dropped, treats the response as invalid so a repair retry can run.
+ */
+export function parseAndValidateClaimsAudit(
+  rawText: string,
+  auditedText: string
+): ParseClaimsAuditResult {
+  const jsonBlock = extractJsonBlock(rawText);
+  if (!jsonBlock) {
+    return {
+      ok: false,
+      errors: ['Response did not contain a valid JSON object.'],
+      droppedQuotes: 0,
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonBlock);
+  } catch (err) {
+    return {
+      ok: false,
+      errors: [`Invalid JSON: ${err instanceof Error ? err.message : 'parse error'}.`],
+      droppedQuotes: 0,
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      errors: ['Root JSON value must be an object with "items" and "summary".'],
+      droppedQuotes: 0,
+    };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const errors: string[] = [];
+
+  if (!Array.isArray(obj.items)) {
+    errors.push('"items" must be an array.');
+  }
+  if (typeof obj.summary !== 'string' || !sanitizeModelOutput(obj.summary).trim()) {
+    errors.push('"summary" must be a non-empty string.');
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors, droppedQuotes: 0 };
+  }
+
+  const rawItems = obj.items as unknown[];
+  const normDeliverable = normalizeForQuoteMatch(auditedText);
+  const kept: ClaimAuditItem[] = [];
+  let droppedQuotes = 0;
+
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const raw = rawItems[i];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      errors.push(`items[${i}] must be an object.`);
+      continue;
+    }
+    const e = raw as Record<string, unknown>;
+    const rawQuote = typeof e.quote === 'string' ? sanitizeModelOutput(e.quote).trim() : '';
+    const rawKind = typeof e.kind === 'string' ? e.kind.trim().toLowerCase() : '';
+    const rawIssue = typeof e.issue === 'string' ? e.issue.trim().toLowerCase() : '';
+    const rawExplanation =
+      typeof e.explanation === 'string' ? sanitizeModelOutput(e.explanation).trim() : '';
+    const rawFix =
+      typeof e.suggested_fix === 'string' ? sanitizeModelOutput(e.suggested_fix).trim() : '';
+    const rawConfidence =
+      typeof e.confidence === 'string' ? e.confidence.trim().toLowerCase() : '';
+
+    if (!rawQuote) {
+      errors.push(`items[${i}].quote must be a non-empty string.`);
+      continue;
+    }
+    if (!VALID_KINDS.has(rawKind as ClaimAuditKind)) {
+      errors.push(`items[${i}].kind is invalid (got "${rawKind}").`);
+      continue;
+    }
+    if (!VALID_ISSUES.has(rawIssue as ClaimAuditIssue)) {
+      errors.push(`items[${i}].issue is invalid (got "${rawIssue}").`);
+      continue;
+    }
+    if (!rawExplanation) {
+      errors.push(`items[${i}].explanation must be a non-empty string.`);
+      continue;
+    }
+    if (!rawFix) {
+      errors.push(`items[${i}].suggested_fix must be a non-empty string.`);
+      continue;
+    }
+    if (!VALID_CONFIDENCES.has(rawConfidence as ClaimAuditConfidence)) {
+      errors.push(`items[${i}].confidence must be "low", "medium", or "high" (got "${rawConfidence}").`);
+      continue;
+    }
+
+    const normQuote = normalizeForQuoteMatch(rawQuote);
+    if (!normQuote || !normDeliverable.includes(normQuote)) {
+      droppedQuotes += 1;
+      continue;
+    }
+
+    kept.push({
+      id: '',
+      quote: truncateWords(rawQuote, CLAIMS_AUDIT_MAX_QUOTE_WORDS),
+      kind: rawKind as ClaimAuditKind,
+      issue: rawIssue as ClaimAuditIssue,
+      explanation: truncateChars(rawExplanation, CLAIMS_AUDIT_MAX_EXPLANATION_CHARS),
+      suggested_fix: truncateChars(rawFix, CLAIMS_AUDIT_MAX_SUGGESTED_FIX_CHARS),
+      confidence: rawConfidence as ClaimAuditConfidence,
+    });
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors, droppedQuotes };
+  }
+
+  if (rawItems.length > 0 && kept.length === 0) {
+    return {
+      ok: false,
+      errors: [
+        `All ${droppedQuotes} returned quote(s) failed verbatim matching against the deliverable text. Copy every quote verbatim from the deliverable.`,
+      ],
+      droppedQuotes,
+      allQuotesDropped: true,
+    };
+  }
+
+  kept.sort((a, b) => {
+    const issueDiff = ISSUE_PRIORITY[a.issue] - ISSUE_PRIORITY[b.issue];
+    if (issueDiff !== 0) return issueDiff;
+    return CONFIDENCE_PRIORITY[a.confidence] - CONFIDENCE_PRIORITY[b.confidence];
+  });
+
+  const finalItems = kept.slice(0, CLAIMS_AUDIT_MAX_ITEMS).map((item, idx) => ({
+    ...item,
+    id: `C-${idx + 1}`,
+  }));
+
+  return {
+    ok: true,
+    items: finalItems,
+    summary: truncateChars(sanitizeModelOutput(obj.summary as string).trim(), 320),
+    droppedQuotes,
+  };
+}
+
+/**
+ * Deterministic fallback audit built solely from claimsScan.ts candidates.
+ */
+export function fallbackFromScan(
+  auditedText: string,
+  error: string,
+  options: { truncatedNote?: string; now?: number } = {}
+): ClaimsAuditResult {
+  const candidates = scanClaimCandidates(auditedText, { max: CLAIMS_AUDIT_MAX_ITEMS });
+  const items: ClaimAuditItem[] = candidates.map((c, idx) => ({
+    id: `C-${idx + 1}`,
+    quote: truncateWords(c.sentence, CLAIMS_AUDIT_MAX_QUOTE_WORDS),
+    kind: c.kind,
+    issue: 'unverifiable',
+    explanation: truncateChars(
+      c.note
+        ? `Automatic scan: please verify this statement (${c.note}).`
+        : 'Automatic scan: please verify this statement.',
+      CLAIMS_AUDIT_MAX_EXPLANATION_CHARS
+    ),
+    suggested_fix: 'Verify against a reliable source, soften, or label as approximate.',
+    confidence: 'low',
+    from_scan: true,
+  }));
+
+  return {
+    status: 'fallback',
+    source: 'scan_only',
+    generated_at: options.now ?? Date.now(),
+    items,
+    summary:
+      items.length > 0
+        ? `Automatic scan found ${items.length} statement${items.length === 1 ? '' : 's'} to verify.`
+        : 'Automatic scan found no numeric or attributed statements to flag.',
+    ...(options.truncatedNote ? { truncated_note: options.truncatedNote } : {}),
+    error: truncateChars(error, 300),
+  };
+}
+
+const ISSUE_LABELS: Record<ClaimAuditIssue, string> = {
+  likely_wrong: 'Likely wrong',
+  invented_precision: 'Invented precision',
+  inconsistent: 'Inconsistent',
+  overstated: 'Overstated',
+  unverifiable: 'Unverifiable',
+};
+
+export function formatClaimAuditIssueLabel(issue: ClaimAuditIssue): string {
+  return ISSUE_LABELS[issue] ?? issue;
+}
+
+/**
+ * Formats a ClaimsAuditResult as plain text for copy and `.txt` download.
+ * Always includes the disclaimer and Final Output version.
+ */
+export function formatClaimsAuditText(
+  audit: ClaimsAuditResult,
+  version: number
+): string {
+  const lines: string[] = [
+    `Claims to Check — Final Output v${version}`,
+    CLAIMS_AUDIT_DISCLAIMER,
+    `Source: ${audit.source === 'scan_only' ? 'Automatic scan (fallback)' : 'Model audit'} | Status: ${audit.status}`,
+  ];
+  if (audit.truncated_note) lines.push(audit.truncated_note);
+  if (audit.error) lines.push(`Note: ${audit.error}`);
+  if (audit.summary) lines.push('', `Summary: ${audit.summary}`);
+
+  lines.push('');
+  if (audit.items.length === 0) {
+    lines.push('No concerns flagged. This is not verification.');
+    return lines.join('\n');
+  }
+
+  for (const item of audit.items) {
+    const tags = [
+      formatClaimAuditIssueLabel(item.issue),
+      `confidence: ${item.confidence}`,
+      ...(item.from_scan ? ['Automatic scan'] : []),
+    ];
+    lines.push(`${item.id} [${tags.join(' | ')}]`);
+    lines.push(`Quote: "${item.quote}"`);
+    lines.push(`Why: ${item.explanation}`);
+    lines.push(`Fix: ${item.suggested_fix}`);
+    lines.push('');
+  }
+  return lines.join('\n').trimEnd();
+}
+
+function defaultHasModelKey(model: ModelRecord): boolean {
+  if (!model.has_key) return false;
+  if (!isVaultUnlocked()) return true;
+  return Boolean(getModelKey(model.id));
+}
+
+export interface RunClaimsAuditCallbacks {
+  onStatus?: (message: string) => void;
+  onTicker?: CallAgentModelInput['onTicker'];
+  onSwap?: CallAgentModelInput['onSwap'];
+  signal?: AbortSignal;
+}
+
+export interface RunClaimsAuditDeps {
+  callAgentModelDeps?: CallAgentModelDeps;
+  now?: () => number;
+}
+
+export interface RunClaimsAuditOptions {
+  skipLock?: boolean;
+}
+
+/**
+ * Runs a claims audit against the finished deliverable of a Final Output record.
+ * Never modifies the deliverable content or the FinalOutputRecord's own status.
+ * On failure after retries, saves a 'fallback' result built from claimsScan.ts.
+ */
+export async function runClaimsAudit(
+  projectId: string,
+  finalOutputId: string,
+  callbacks: RunClaimsAuditCallbacks = {},
+  deps: RunClaimsAuditDeps = {},
+  options: RunClaimsAuditOptions = {}
+): Promise<ClaimsAuditResult> {
+  const execute = async (): Promise<ClaimsAuditResult> => {
+    const nowFn = deps.now ?? (() => Date.now());
+    const [project, runState, record, approvedReq, agents, orchPrompt, testMode] =
+      await Promise.all([
+        db.projects.get(projectId),
+        getRunState(projectId),
+        db.final_outputs.get(finalOutputId),
+        getLatestApprovedRequirements(projectId),
+        listProjectAgents(projectId),
+        getSetting(SETTING_KEYS.ORCHESTRATOR_PROMPT),
+        getCollabTestMode(),
+      ]);
+
+    if (!project || !record || record.project_id !== projectId) {
+      throw new Error('Final output version not found for claims audit.');
+    }
+
+    const deliverableText = getDeliverableText(record);
+    const { auditedText, truncatedNote } = truncateDeliverableForAudit(deliverableText);
+
+    const persistAudit = async (audit: ClaimsAuditResult): Promise<ClaimsAuditResult> => {
+      const latest = await db.final_outputs.get(finalOutputId);
+      if (latest && latest.project_id === projectId) {
+        const updated: FinalOutputRecord = {
+          ...latest,
+          claims_audit: audit,
+        };
+        await db.final_outputs.put(updated);
+        notifyProjectStoresChanged(projectId, ['final_outputs']);
+      }
+      return audit;
+    };
+
+    if (!auditedText) {
+      return persistAudit(
+        fallbackFromScan('', 'Deliverable text is empty.', { now: nowFn() })
+      );
+    }
+
+    const orchestrator = agents.find((a) => a.kind === 'orchestrator');
+    if (!orchestrator && !deps.callAgentModelDeps?.invokeModel && !testMode) {
+      return persistAudit(
+        fallbackFromScan(auditedText, 'Orchestrator slot not found.', {
+          truncatedNote,
+          now: nowFn(),
+        })
+      );
+    }
+
+    const testModel: ModelRecord = {
+      id: 'test-standin-orchestrator',
+      display_name: 'Test stand-in',
+      provider_type: 'openai_compatible',
+      base_url: 'https://test-standin.local',
+      model_id: 'standin-v1',
+      key_last4: '',
+      has_key: false,
+      context_window: 32_000,
+      status: 'active',
+      cooldown_until: null,
+      last_error: null,
+      total_tokens_in: 0,
+      total_tokens_out: 0,
+      created_at: 0,
+      updated_at: 0,
+    };
+
+    const allModels = await db.models.toArray();
+    let activeAgent: AgentRecord =
+      orchestrator ?? {
+        id: 'orch-fallback',
+        project_id: projectId,
+        kind: 'orchestrator',
+        name: 'Orchestrator',
+        primary_tag: null,
+        secondary_tags: [],
+        model_id: testModel.id,
+        position: 0,
+        created_at: 0,
+        updated_at: 0,
+      };
+    let activeModel: ModelRecord | null =
+      testMode && !deps.callAgentModelDeps?.invokeModel
+        ? testModel
+        : (activeAgent.model_id
+            ? allModels.find((m) => m.id === activeAgent.model_id)
+            : null) ?? null;
+
+    const effectiveDeps: CallAgentModelDeps = testMode && !deps.callAgentModelDeps?.invokeModel
+      ? {
+          loadModels: async () => [testModel],
+          invokeModel: async () => {
+            const standIn = generateTestClaimsAuditResponse({ deliverableText: auditedText });
+            return {
+              text: standIn.rawText,
+              usage: {
+                inputTokens: standIn.tokensIn,
+                outputTokens: standIn.tokensOut,
+                totalTokens: standIn.tokensIn + standIn.tokensOut,
+              },
+              modelId: testModel.id,
+              modelDisplayName: testModel.display_name,
+              latencyMs: standIn.latencyMs,
+              error: null,
+            };
+          },
+          ...(deps.callAgentModelDeps ?? {}),
+        }
+      : {
+          hasModelKey: defaultHasModelKey,
+          commitSwap:
+            deps.callAgentModelDeps?.commitSwap ??
+            ((agentId, newModelId, reason, details) =>
+              changeAgentModel(agentId, newModelId, reason, {
+                ...details,
+                allowedRunStatuses: ['ended'],
+                incrementRunSwapCount: true,
+                canCommit: () => !callbacks.signal?.aborted,
+              })),
+          ...(deps.callAgentModelDeps ?? {}),
+        };
+
+    const canSwapGuard = async () => !callbacks.signal?.aborted;
+    const getRunFailedModels = async () => {
+      const fresh = await getRunState(projectId);
+      return fresh.tried_failed_models ?? {};
+    };
+    const onModelFailedInRun = async (modelId: string, entry: RunFailedModelEntry) => {
+      const fresh = await getRunState(projectId);
+      if (fresh.status !== 'ended') return;
+      const next: CollabRunRecord = {
+        ...fresh,
+        tried_failed_models: {
+          ...(fresh.tried_failed_models ?? {}),
+          [modelId]: { ...entry, at: nowFn() },
+        },
+        updated_at: nowFn(),
+      };
+      await db.settings.put({
+        key: collabRunSettingKey(projectId),
+        value: JSON.stringify(next),
+        updated_at: next.updated_at,
+      });
+    };
+
+    const tickerKey = `claims-audit-${finalOutputId}`;
+    appendTickerEvent(projectId, 'Checking claims to verify', 'in_progress', {
+      key: tickerKey,
+      setLiveStatus: false,
+    });
+    callbacks.onTicker?.('Checking claims to verify', 'in_progress', {
+      key: tickerKey,
+    });
+    callbacks.onStatus?.('Running claims audit...');
+
+    void orchPrompt;
+
+    let repairErrors: string[] | undefined;
+    let lastError = 'Claims audit did not return valid JSON.';
+    let totalDropped = 0;
+
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      if (callbacks.signal?.aborted) {
+        return persistAudit(
+          fallbackFromScan(auditedText, 'Claims audit was cancelled.', {
+            truncatedNote,
+            now: nowFn(),
+          })
+        );
+      }
+
+      const retryOutcome = await executeWithTruncationRetries({
+        stepKind: 'final_output',
+        stepLabel: 'Claims audit',
+        agent: activeAgent,
+        initialModel: activeModel,
+        allowRetries: !testMode,
+        isAborted: () => Boolean(callbacks.signal?.aborted),
+        onStatus: callbacks.onStatus,
+        onTicker: callbacks.onTicker,
+        tickerKey: `trunc-claims-${finalOutputId}-${attempt}`,
+        invokeAttempt: async ({
+          maxTokens,
+          thinkingEffort,
+          disableFailover,
+          agent: attemptAgent,
+          model: attemptModel,
+        }) =>
+          callAgentModel({
+            agent: attemptAgent,
+            initialModel: attemptModel,
+            round: runState.current_round || null,
+            step: 'final_output',
+            temperature: CLAIMS_AUDIT_TEMPERATURE,
+            maxTokens,
+            thinkingEffort,
+            disableFailover,
+            signal: callbacks.signal,
+            onStatus: callbacks.onStatus,
+            onTicker: callbacks.onTicker,
+            canSwapGuard: disableFailover ? undefined : canSwapGuard,
+            // Intentionally omit getSwapState thrash guard, matching Final Output.
+            getRunFailedModels: disableFailover ? undefined : getRunFailedModels,
+            onModelFailedInRun: disableFailover ? undefined : onModelFailedInRun,
+            onSwap: async (event) => {
+              activeAgent =
+                event.swap.agent_id === activeAgent.id
+                  ? { ...activeAgent, model_id: event.toModel.id }
+                  : activeAgent;
+              activeModel = event.toModel;
+              await callbacks.onSwap?.(event);
+            },
+            deps: effectiveDeps,
+            getMinimumContextTokens: () => {
+              const probe = buildClaimsAuditContext({
+                approvedReq: approvedReq ?? null,
+                deliverableText: auditedText,
+                contextWindow: Number.MAX_SAFE_INTEGER,
+                repairErrors,
+              });
+              return probe.ok ? probe.estimatedTokens : 1024;
+            },
+            buildRequest: (model, handoff) => {
+              const ctx = buildClaimsAuditContext({
+                approvedReq: approvedReq ?? null,
+                deliverableText: auditedText,
+                contextWindow: resolveContextWindow(model, testMode),
+                repairErrors,
+                handoff: handoff ? { previousModelName: handoff.fromModelName } : null,
+              });
+              if (!ctx.ok) return { ok: false, error: ctx.error };
+              return {
+                ok: true,
+                messages: ctx.messages,
+                temperature: CLAIMS_AUDIT_TEMPERATURE,
+              };
+            },
+          }),
+      });
+
+      if (retryOutcome.kind !== 'ok') {
+        lastError =
+          retryOutcome.kind === 'aborted'
+            ? 'Claims audit was cancelled.'
+            : retryOutcome.failure.error.message;
+        break;
+      }
+
+      activeAgent = retryOutcome.agent;
+      activeModel = retryOutcome.model;
+
+      const parsed = parseAndValidateClaimsAudit(retryOutcome.rawText, auditedText);
+      totalDropped = parsed.droppedQuotes;
+      if (parsed.ok) {
+        const result: ClaimsAuditResult = {
+          status: 'complete',
+          source: 'model',
+          generated_at: nowFn(),
+          items: parsed.items,
+          summary: parsed.summary,
+          ...(parsed.droppedQuotes > 0 ? { dropped_quotes: parsed.droppedQuotes } : {}),
+          ...(truncatedNote ? { truncated_note: truncatedNote } : {}),
+        };
+        appendTickerEvent(projectId, 'Claims audit ready', 'done', {
+          key: tickerKey,
+          setLiveStatus: false,
+        });
+        return persistAudit(result);
+      }
+
+      lastError = parsed.errors.join(' ');
+      if (attempt < 2 && !retryOutcome.wasTruncated) {
+        repairErrors = parsed.errors;
+        continue;
+      }
+      break;
+    }
+
+    appendTickerEvent(projectId, 'Claims audit fell back to scan', 'problem', {
+      key: tickerKey,
+      setLiveStatus: false,
+    });
+    const fallback = fallbackFromScan(auditedText, lastError, {
+      truncatedNote,
+      now: nowFn(),
+    });
+    if (totalDropped > 0) fallback.dropped_quotes = totalDropped;
+    return persistAudit(fallback);
+  };
+
+  if (options.skipLock) {
+    return execute();
+  }
+  return withProjectOperationLock(
+    `final-output:${projectId}`,
+    'Claims audit',
+    execute
+  );
+}

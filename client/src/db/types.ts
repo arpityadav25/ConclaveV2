@@ -23,7 +23,16 @@ export type LedgerItemStatus =
 
 export type RoundStatus = 'in_progress' | 'complete';
 export type RoundDisplayStatus = 'pending' | 'running' | 'complete' | 'failed';
-export type RoundStep = 'agent_turns' | 'cross_review' | 'orchestrator_update' | 'complete';
+export type RoundStep =
+  | 'agent_turns'
+  | 'cross_review'
+  | 'focused_turns'
+  | 'orchestrator_update'
+  | 'stall_ruling'
+  | 'complete';
+export type RoundKind = 'normal' | 'focused';
+export type FocusedPassLens = 'coverage' | 'premises' | 'claims' | 'consistency';
+export type MinRoundsMode = 'soft' | 'strict';
 export type RunStatus = 'idle' | 'running' | 'paused' | 'ended';
 export type CollabDepth = 'quick' | 'standard' | 'deep';
 export type RunEndReason =
@@ -182,7 +191,7 @@ export interface MessageRecord {
   author_agent_id?: string | null;
   author_name?: string | null;
   author_primary_tag?: string | null;
-  turn_phase?: 'initial' | 'cross_review' | null;
+  turn_phase?: 'initial' | 'cross_review' | 'focused' | 'stall_ruling' | null;
   event_kind?: 'kickoff' | 'round_summary' | 'exit' | 'warning' | 'model_swap' | null;
   content: string;
   raw_response?: string | null;
@@ -314,7 +323,58 @@ export interface LedgerItemRecord {
   requires_user_approval?: boolean;
   // Set true on still-open items when a run ends
   unresolved?: boolean;
+  // Last round in which the Orchestrator issued a stall ruling on this item
+  ruled_round?: number;
+  // Set true when an Orchestrator stall ruling escalates the item to the user
+  escalated?: boolean;
   history?: LedgerHistoryEntry[];
+}
+
+export type StallRulingDecision =
+  | 'resolve'
+  | 'accept_risk'
+  | 'accept'
+  | 'reject'
+  | 'escalate';
+
+export interface StallRulingEntry {
+  item_id: string;
+  decision: StallRulingDecision;
+  note: string;
+}
+
+export interface StallRulingOutput {
+  rulings: StallRulingEntry[];
+  summary: string;
+}
+
+export interface RoundProgress {
+  new_objections_by_severity: {
+    low: number;
+    medium: number;
+    high: number;
+    critical: number;
+    null: number;
+  };
+  new_proposals: number;
+  new_issues: number;
+  reraises: number;
+  duplicates_suppressed: number;
+  closed: {
+    objections_resolved: number;
+    objections_withdrawn: number;
+    objections_accepted_risk: number;
+    proposals_accepted: number;
+    proposals_rejected: number;
+    proposals_withdrawn: number;
+  };
+  revised_count: number;
+  open_after: {
+    objections: number;
+    proposals: number;
+    issues: number;
+  };
+  progress_score: number;
 }
 
 export interface AgentAgreementOutput {
@@ -348,12 +408,24 @@ export interface AgentSignOffOutput {
   note: string;
 }
 
+export type CoverageCheckStatus = 'covered' | 'partial' | 'not_covered';
+
+export interface CoverageCheckEntry {
+  part_id: string;
+  part?: string;
+  status: CoverageCheckStatus;
+  ledger_ids: string[];
+}
+
 export interface AgentStructuredOutput {
   agreements: AgentAgreementOutput[];
   objections: AgentObjectionOutput[];
   proposals: AgentProposalOutput[];
   position_changes: AgentPositionChangeOutput[];
   sign_off?: AgentSignOffOutput | null;
+  no_findings?: boolean;
+  no_findings_note?: string | null;
+  coverage_check?: CoverageCheckEntry[];
 }
 
 export interface RoundAgentOutputRecord {
@@ -393,6 +465,11 @@ export interface RoundRecord {
   exit_blocked_reason?: string | null;
   coverage_note?: string | null;
   consistency_note?: string | null;
+  progress?: RoundProgress;
+  stall_ruling_applied?: boolean;
+  kind?: RoundKind;
+  lens?: FocusedPassLens;
+  focus_agent_ids?: string[];
   raw_response?: string;
   started_at: number;
   completed_at: number | null;
@@ -462,6 +539,10 @@ export interface CollabRunRecord {
   tokens_in: number;
   tokens_out: number;
   tokens_thinking?: number;
+  stall_rulings_used?: number;
+  focused_passes_enabled?: boolean;
+  min_rounds_mode?: MinRoundsMode;
+  coverage_gate_enabled?: boolean;
   test_mode: boolean;
   test_scenario: CollabTestScenario | null;
   approved_requirements_id: string | null;
@@ -519,6 +600,48 @@ export interface FinalOutputSource {
   requirements_version?: number | null;
 }
 
+export type ClaimsAuditStatus = 'complete' | 'fallback' | 'failed';
+export type ClaimsAuditSource = 'model' | 'scan_only';
+export type ClaimAuditKind =
+  | 'figure'
+  | 'year'
+  | 'percentage'
+  | 'margin'
+  | 'attribution'
+  | 'acronym_expansion'
+  | 'repeated_qualifier'
+  | 'strategic_claim'
+  | 'other';
+export type ClaimAuditIssue =
+  | 'likely_wrong'
+  | 'unverifiable'
+  | 'invented_precision'
+  | 'inconsistent'
+  | 'overstated';
+export type ClaimAuditConfidence = 'low' | 'medium' | 'high';
+
+export interface ClaimAuditItem {
+  id: string;
+  quote: string;
+  kind: ClaimAuditKind;
+  issue: ClaimAuditIssue;
+  explanation: string;
+  suggested_fix: string;
+  confidence: ClaimAuditConfidence;
+  from_scan?: boolean;
+}
+
+export interface ClaimsAuditResult {
+  status: ClaimsAuditStatus;
+  source: ClaimsAuditSource;
+  generated_at: number;
+  items: ClaimAuditItem[];
+  summary: string;
+  dropped_quotes?: number;
+  truncated_note?: string;
+  error?: string;
+}
+
 export interface FinalOutputRecord {
   id: string;
   project_id: string;
@@ -532,6 +655,7 @@ export interface FinalOutputRecord {
   source: FinalOutputSource;
   status: FinalOutputStatus;
   part_status: Record<FinalOutputPartKey, FinalOutputPartStatus>;
+  claims_audit?: ClaimsAuditResult;
 }
 
 export interface TeamPresetAgentSlot {

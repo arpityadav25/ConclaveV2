@@ -5,11 +5,18 @@ import type {
   AgentProposalOutput,
   AgentSignOffOutput,
   AgentStructuredOutput,
+  CoverageCheckEntry,
+  CoverageCheckStatus,
+  FocusedPassLens,
   LedgerItemRecord,
   LedgerItemType,
   LedgerSeverity,
+  StallRulingDecision,
+  StallRulingEntry,
+  StallRulingOutput,
 } from '@/db/types';
 import { extractJsonBlock } from '@/orchestrator/requirementsLogic';
+import { formatCoverageCheckLine, MAX_COVERAGE_LISTED_PARTS } from './focusedPass';
 import {
   computeSuggestionSimilarity,
   isValidStatusForType,
@@ -51,7 +58,14 @@ export function clampRollingSummary(text: string, maxWords = 300): string {
  */
 export function parseAndValidateAgentTurn(
   rawText: string,
-  options: { allowSignOff?: boolean } = {}
+  options: {
+    allowSignOff?: boolean;
+    isFocusedPass?: boolean;
+    focusedLens?: FocusedPassLens;
+    requirementParts?: readonly string[];
+    expectedPartIds?: readonly string[];
+    validLedgerIds?: readonly string[] | ReadonlySet<string>;
+  } = {}
 ): { ok: true; output: AgentStructuredOutput } | { ok: false; errors: string[] } {
   const jsonBlock = extractJsonBlock(rawText);
   if (!jsonBlock) {
@@ -241,13 +255,191 @@ export function parseAndValidateAgentTurn(
     }
   }
 
+  let no_findings: boolean | undefined;
+  let no_findings_note: string | null = null;
+  let coverage_check: CoverageCheckEntry[] | undefined;
+  if (options.isFocusedPass) {
+    if (
+      Object.prototype.hasOwnProperty.call(obj, 'sign_off') &&
+      obj.sign_off !== undefined &&
+      obj.sign_off !== null
+    ) {
+      errors.push('"sign_off" is not allowed on focused pass turns.');
+    }
+    if (Object.prototype.hasOwnProperty.call(obj, 'no_findings') && obj.no_findings !== undefined) {
+      if (typeof obj.no_findings !== 'boolean') {
+        errors.push('"no_findings" must be a boolean when provided.');
+      } else {
+        no_findings = obj.no_findings;
+      }
+    }
+    const rawNote =
+      typeof obj.no_findings_note === 'string'
+        ? obj.no_findings_note
+        : typeof obj.note === 'string'
+          ? obj.note
+          : '';
+    if (rawNote) {
+      no_findings_note = sanitizeModelOutput(rawNote);
+    }
+
+    if (options.focusedLens === 'coverage') {
+      const validStatuses = new Set<CoverageCheckStatus>(['covered', 'partial', 'not_covered']);
+      const validIdSet: ReadonlySet<string> | null = options.validLedgerIds
+        ? options.validLedgerIds instanceof Set
+          ? options.validLedgerIds
+          : new Set(options.validLedgerIds)
+        : null;
+      const expectedPartIds: string[] | null =
+        options.expectedPartIds !== undefined
+          ? options.expectedPartIds.map((id) => id.trim().toUpperCase()).filter(Boolean)
+          : options.requirementParts !== undefined
+            ? Array.from(
+                { length: Math.min(options.requirementParts.length, MAX_COVERAGE_LISTED_PARTS) },
+                (_v, idx) => `R${idx + 1}`
+              )
+            : null;
+      const expectedIdSet = expectedPartIds !== null ? new Set(expectedPartIds) : null;
+
+      if (!Object.prototype.hasOwnProperty.call(obj, 'coverage_check') || !Array.isArray(obj.coverage_check)) {
+        errors.push(
+          'Coverage-lens turn must include a "coverage_check" array of { "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[] } entries covering every listed part_id exactly once.'
+        );
+      } else {
+        const parsedEntries: CoverageCheckEntry[] = [];
+        const seenPartIds = new Set<string>();
+        let allEntriesCoveredWithValidIds = true;
+
+        for (let i = 0; i < obj.coverage_check.length; i += 1) {
+          const rawEntry = obj.coverage_check[i];
+          if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+            errors.push(`coverage_check[${i}] must be an object with "part_id", "status", and "ledger_ids".`);
+            allEntriesCoveredWithValidIds = false;
+            continue;
+          }
+          const e = rawEntry as Record<string, unknown>;
+          const partId = typeof e.part_id === 'string' ? e.part_id.trim().toUpperCase() : '';
+          const partLabel = typeof e.part === 'string' ? sanitizeModelOutput(e.part).trim() : '';
+          const status = typeof e.status === 'string' ? e.status.trim().toLowerCase() : '';
+          if (!partId || !/^R\d+$/.test(partId)) {
+            errors.push(`coverage_check[${i}].part_id must be a valid numbered ID like "R1" (got "${typeof e.part_id === 'string' ? e.part_id : ''}").`);
+            allEntriesCoveredWithValidIds = false;
+            continue;
+          }
+          if (expectedIdSet !== null && !expectedIdSet.has(partId)) {
+            errors.push(
+              `coverage_check[${i}] references unknown part_id "${partId}". Valid IDs: ${expectedPartIds!.join(', ') || '(none)'}.`
+            );
+            allEntriesCoveredWithValidIds = false;
+            continue;
+          }
+          if (seenPartIds.has(partId)) {
+            errors.push(
+              `coverage_check[${i}] duplicates part_id "${partId}". Every listed part_id must appear exactly once.`
+            );
+            allEntriesCoveredWithValidIds = false;
+            continue;
+          }
+          seenPartIds.add(partId);
+
+          if (!validStatuses.has(status as CoverageCheckStatus)) {
+            errors.push(
+              `coverage_check[${i}].status must be "covered", "partial", or "not_covered" (got "${status}").`
+            );
+            allEntriesCoveredWithValidIds = false;
+            continue;
+          }
+
+          if (!Array.isArray(e.ledger_ids)) {
+            errors.push(`coverage_check[${i}].ledger_ids must be an array of ledger ID strings.`);
+            allEntriesCoveredWithValidIds = false;
+            continue;
+          }
+          const ledgerIds = e.ledger_ids
+            .filter((id): id is string => typeof id === 'string')
+            .map((id) => id.trim())
+            .filter(Boolean);
+
+          const typedStatus = status as CoverageCheckStatus;
+          if (typedStatus === 'covered') {
+            const unknownIds = validIdSet ? ledgerIds.filter((id) => !validIdSet.has(id)) : [];
+            const validCited = validIdSet ? ledgerIds.filter((id) => validIdSet.has(id)) : ledgerIds;
+            if (ledgerIds.length === 0 || validCited.length === 0) {
+              errors.push(
+                `coverage_check[${i}] ("${partId}") is marked "covered" but must cite at least one existing non-withdrawn/non-rejected ledger ID in "ledger_ids".`
+              );
+              allEntriesCoveredWithValidIds = false;
+            } else if (unknownIds.length > 0) {
+              errors.push(
+                `coverage_check[${i}] ("${partId}") cites unknown or withdrawn/rejected ledger ID(s): ${unknownIds.join(', ')}. Cite only existing active/open/resolved/accepted ledger IDs.`
+              );
+              allEntriesCoveredWithValidIds = false;
+            }
+          } else {
+            allEntriesCoveredWithValidIds = false;
+            if (proposals.length === 0) {
+              errors.push(
+                `coverage_check[${i}] ("${partId}") is marked "${typedStatus}", so this turn must include at least one gap proposal in "proposals".`
+              );
+            }
+          }
+
+          parsedEntries.push({
+            part_id: partId,
+            ...(partLabel ? { part: partLabel } : {}),
+            status: typedStatus,
+            ledger_ids: ledgerIds,
+          });
+        }
+
+        if (expectedPartIds !== null) {
+          const missingIds = expectedPartIds.filter((id) => !seenPartIds.has(id));
+          if (missingIds.length > 0) {
+            errors.push(
+              `coverage_check is missing required part_id(s): ${missingIds.join(', ')}. Every listed part_id must appear exactly once.`
+            );
+            allEntriesCoveredWithValidIds = false;
+          }
+        } else if (seenPartIds.size === 0) {
+          errors.push('coverage_check must contain at least one part_id entry.');
+          allEntriesCoveredWithValidIds = false;
+        }
+
+        if (no_findings === true && !allEntriesCoveredWithValidIds) {
+          errors.push(
+            '"no_findings": true on a coverage pass is only valid when every coverage_check entry has status "covered" with valid existing ledger IDs.'
+          );
+        }
+
+        if (errors.length === 0) {
+          coverage_check = parsedEntries;
+        }
+      }
+    }
+
+    if (errors.length === 0 && objections.length === 0 && proposals.length === 0 && no_findings !== true) {
+      errors.push(
+        'Focused pass turn must include at least one objection or proposal, or set "no_findings": true.'
+      );
+    }
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors };
   }
 
   return {
     ok: true,
-    output: { agreements, objections, proposals, position_changes, sign_off },
+    output: {
+      agreements,
+      objections,
+      proposals,
+      position_changes,
+      sign_off,
+      ...(no_findings !== undefined ? { no_findings } : {}),
+      ...(no_findings_note ? { no_findings_note } : {}),
+      ...(coverage_check !== undefined ? { coverage_check } : {}),
+    },
   };
 }
 
@@ -459,6 +651,18 @@ export function renderAgentTurnTranscript(output: AgentStructuredOutput): string
     );
   }
 
+  if (output.coverage_check && output.coverage_check.length > 0) {
+    if (parts.length > 0) parts.push('');
+    parts.push(formatCoverageCheckLine(output.coverage_check));
+  }
+
+  if (output.no_findings && (parts.length === 0 || (parts.length === 1 && output.coverage_check?.length))) {
+    const noteLine = output.no_findings_note
+      ? `No new findings — ${output.no_findings_note}`
+      : 'No new findings.';
+    return parts.length > 0 ? `${parts[0]}\n${noteLine}` : noteLine;
+  }
+
   return parts.length > 0 ? parts.join('\n') : 'No agreements, objections, proposals, or position changes recorded.';
 }
 
@@ -599,4 +803,148 @@ export function isEmptyAgentTurn(output: AgentStructuredOutput): boolean {
     !output.sign_off
   );
 }
+
+const VALID_STALL_RULING_DECISIONS = new Set<StallRulingDecision>([
+  'resolve',
+  'accept_risk',
+  'accept',
+  'reject',
+  'escalate',
+]);
+
+function allowedStallRulingDecisionsForType(type: LedgerItemType): readonly StallRulingDecision[] {
+  switch (type) {
+    case 'objection':
+      return ['resolve', 'accept_risk', 'escalate'];
+    case 'proposal':
+      return ['accept', 'reject', 'escalate'];
+    case 'open_issue':
+      return ['resolve', 'escalate'];
+    default:
+      return ['escalate'];
+  }
+}
+
+export type StallRulingValidationResult =
+  | { ok: true; output: StallRulingOutput }
+  | { ok: false; errors: string[] };
+
+/**
+ * Strictly validates an Orchestrator stall-ruling JSON payload:
+ * - Valid JSON with `rulings` array and non-empty `summary`.
+ * - Every listed stalled item has exactly one ruling (no missing, duplicate, or unknown IDs).
+ * - Decision is valid for that item's type.
+ * - Non-empty `note` is required for every decision.
+ */
+export function parseAndValidateStallRuling(
+  rawText: string,
+  stalledItems: LedgerItemRecord[]
+): StallRulingValidationResult {
+  const jsonText = extractJsonBlock(rawText);
+  if (!jsonText) {
+    return { ok: false, errors: ['Response did not contain a valid JSON object.'] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (err) {
+    return {
+      ok: false,
+      errors: [`Invalid JSON: ${err instanceof Error ? err.message : 'parse error'}.`],
+    };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, errors: ['Response must be a JSON object.'] };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const errors: string[] = [];
+
+  if (!Array.isArray(obj.rulings)) {
+    errors.push('"rulings" must be an array.');
+  }
+  const rawSummary = typeof obj.summary === 'string' ? sanitizeModelOutput(obj.summary) : '';
+  if (!rawSummary) {
+    errors.push('"summary" must be a non-empty string.');
+  }
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  const stalledById = new Map<string, LedgerItemRecord>();
+  for (const item of stalledItems) {
+    stalledById.set(item.id, item);
+  }
+
+  const seenIds = new Set<string>();
+  const rulings: StallRulingEntry[] = [];
+  const rawRulings = obj.rulings as unknown[];
+
+  for (let i = 0; i < rawRulings.length; i += 1) {
+    const entry = rawRulings[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      errors.push(`rulings[${i}] must be an object.`);
+      continue;
+    }
+    const rec = entry as Record<string, unknown>;
+    const itemId = typeof rec.item_id === 'string' ? rec.item_id.trim() : '';
+    if (!itemId) {
+      errors.push(`rulings[${i}].item_id is required.`);
+      continue;
+    }
+    const item = stalledById.get(itemId);
+    if (!item) {
+      errors.push(`rulings[${i}].item_id "${itemId}" is not in the stalled items list.`);
+      continue;
+    }
+    if (seenIds.has(itemId)) {
+      errors.push(`rulings[${i}] duplicates ruling for "${itemId}".`);
+      continue;
+    }
+    seenIds.add(itemId);
+
+    const decisionRaw =
+      typeof rec.decision === 'string' ? rec.decision.trim().toLowerCase() : '';
+    if (!VALID_STALL_RULING_DECISIONS.has(decisionRaw as StallRulingDecision)) {
+      errors.push(
+        `rulings[${i}].decision "${decisionRaw}" is invalid (expected resolve, accept_risk, accept, reject, or escalate).`
+      );
+      continue;
+    }
+    const decision = decisionRaw as StallRulingDecision;
+    const allowed = allowedStallRulingDecisionsForType(item.type);
+    if (!allowed.includes(decision)) {
+      errors.push(
+        `rulings[${i}].decision "${decision}" is not allowed for ${item.type} "${itemId}" (allowed: ${allowed.join(', ')}).`
+      );
+      continue;
+    }
+
+    const note = typeof rec.note === 'string' ? sanitizeModelOutput(rec.note) : '';
+    if (!note) {
+      errors.push(`rulings[${i}].note must be a non-empty string for "${itemId}".`);
+      continue;
+    }
+
+    rulings.push({ item_id: itemId, decision, note });
+  }
+
+  for (const item of stalledItems) {
+    if (!seenIds.has(item.id)) {
+      errors.push(`Missing ruling for stalled item "${item.id}".`);
+    }
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  return {
+    ok: true,
+    output: {
+      rulings,
+      summary: rawSummary,
+    },
+  };
+}
+
 

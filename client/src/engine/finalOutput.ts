@@ -14,6 +14,8 @@ import type {
 import { getLatestApprovedRequirements } from '@/orchestrator/requirements';
 import { getModelKey, isVaultUnlocked } from '@/vault';
 import { DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
+import { runClaimsAudit } from './claimsAudit';
+import { isClaimsAuditEnabled } from './depth';
 import {
   earliestCooldownEnd,
   formatCooldownTimestamp,
@@ -249,6 +251,40 @@ function deriveStoppedStatus(
 
 function isDiscardErrorMessage(msg: string): boolean {
   return msg.endsWith('Result discarded.');
+}
+
+async function maybeAutoRunClaimsAudit(
+  projectId: string,
+  record: FinalOutputRecord,
+  depth: CollabRunRecord['depth'],
+  callbacks: GenerateFinalOutputCallbacks,
+  deps: FinalOutputDeps
+): Promise<FinalOutputRecord> {
+  if (record.status !== 'complete' || !isClaimsAuditEnabled(depth)) {
+    return record;
+  }
+  try {
+    const audit = await runClaimsAudit(
+      projectId,
+      record.id,
+      {
+        onStatus: callbacks.onStatus,
+        onTicker: callbacks.onTicker,
+        onSwap: callbacks.onSwap,
+        signal: callbacks.signal,
+      },
+      {
+        callAgentModelDeps: deps.callAgentModelDeps,
+        now: deps.now,
+      },
+      { skipLock: true }
+    );
+    const updated: FinalOutputRecord = { ...record, claims_audit: audit };
+    await callbacks.onUpdate?.(updated);
+    return updated;
+  } catch {
+    return record;
+  }
 }
 
 export async function listFinalOutputs(projectId: string): Promise<FinalOutputRecord[]> {
@@ -705,6 +741,15 @@ export async function generateFinalOutput(
                 : 'Final plan failed'
         );
         finalTickerClosed = true;
+        if (record.status === 'complete') {
+          return maybeAutoRunClaimsAudit(
+            projectId,
+            record,
+            ctx.runState.depth,
+            effectiveCallbacks,
+            effectiveDeps
+          );
+        }
         return record;
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unexpected error during final plan generation.';
@@ -982,6 +1027,15 @@ export async function regenerateFinalOutputPart(
 
         await saveRecord(nextRecord);
         await callbacks.onUpdate?.(nextRecord);
+        if (nextRecord.status === 'complete') {
+          return maybeAutoRunClaimsAudit(
+            projectId,
+            nextRecord,
+            ctx.runState.depth,
+            effectiveCallbacks,
+            effectiveDeps
+          );
+        }
         return nextRecord;
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unexpected error while rewriting section.';
@@ -1283,6 +1337,15 @@ export async function retryMissingFinalOutputParts(
                 : 'Final plan failed'
         );
         retryOverallClosed = true;
+        if (record.status === 'complete') {
+          return maybeAutoRunClaimsAudit(
+            projectId,
+            record,
+            ctx.runState.depth,
+            effectiveCallbacks,
+            effectiveDeps
+          );
+        }
         return record;
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unexpected error while retrying missing sections.';

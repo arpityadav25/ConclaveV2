@@ -1,9 +1,9 @@
-import type { CollabDepth, CollabRunRecord } from '@/db/types';
+import type { CollabDepth, CollabRunRecord, MinRoundsMode } from '@/db/types';
 
 export const COLLAB_DEPTH_SETTING_KEY = 'collab_depth';
 export const MAX_ROUNDS_HARD_LIMIT = 10;
 export const MIN_ROUNDS_HARD_LIMIT = 2;
-export const ENGINE_RULES_VERSION = 2;
+export const ENGINE_RULES_VERSION = 7;
 
 export function getEngineRulesVersion(
   state: Pick<CollabRunRecord, 'engine_rules_version'> | null | undefined
@@ -21,6 +21,11 @@ export interface DepthPreset {
   maxRounds: number;
   tokenBudget: number; // 0 means no cap
   blockOnOpenItems: boolean;
+  stallRulingEnabled: boolean;
+  focusedPassesEnabled: boolean;
+  minRoundsMode: MinRoundsMode;
+  coverageGateEnabled: boolean;
+  claimsAuditEnabled: boolean;
 }
 
 export const DEPTH_PRESETS: Record<CollabDepth, DepthPreset> = {
@@ -31,6 +36,11 @@ export const DEPTH_PRESETS: Record<CollabDepth, DepthPreset> = {
     maxRounds: 3,
     tokenBudget: 0,
     blockOnOpenItems: false,
+    stallRulingEnabled: false,
+    focusedPassesEnabled: false,
+    minRoundsMode: 'soft',
+    coverageGateEnabled: false,
+    claimsAuditEnabled: false,
   },
   standard: {
     id: 'standard',
@@ -39,6 +49,11 @@ export const DEPTH_PRESETS: Record<CollabDepth, DepthPreset> = {
     maxRounds: 5,
     tokenBudget: 200_000,
     blockOnOpenItems: true,
+    stallRulingEnabled: true,
+    focusedPassesEnabled: true,
+    minRoundsMode: 'soft',
+    coverageGateEnabled: true,
+    claimsAuditEnabled: true,
   },
   deep: {
     id: 'deep',
@@ -47,6 +62,11 @@ export const DEPTH_PRESETS: Record<CollabDepth, DepthPreset> = {
     maxRounds: 8,
     tokenBudget: 500_000,
     blockOnOpenItems: true,
+    stallRulingEnabled: true,
+    focusedPassesEnabled: true,
+    minRoundsMode: 'strict',
+    coverageGateEnabled: true,
+    claimsAuditEnabled: true,
   },
 };
 
@@ -65,6 +85,11 @@ export interface ResolvedDepthLimits {
   maxRounds: number;
   tokenBudget: number;
   blockOnOpenItems: boolean;
+  stallRulingEnabled: boolean;
+  focusedPassesEnabled: boolean;
+  minRoundsMode: MinRoundsMode;
+  coverageGateEnabled: boolean;
+  claimsAuditEnabled: boolean;
 }
 
 /**
@@ -78,6 +103,10 @@ export function clampDepthLimits(input: {
   minRounds?: number | null;
   maxRounds?: number | null;
   tokenBudget?: number | null;
+  focusedPassesEnabled?: boolean;
+  minRoundsMode?: MinRoundsMode;
+  coverageGateEnabled?: boolean;
+  claimsAuditEnabled?: boolean;
 }): ResolvedDepthLimits {
   const depth: CollabDepth = isCollabDepth(input.depth) ? input.depth : DEFAULT_DEPTH;
   const preset = DEPTH_PRESETS[depth];
@@ -106,6 +135,20 @@ export function clampDepthLimits(input: {
     maxRounds,
     tokenBudget,
     blockOnOpenItems: preset.blockOnOpenItems,
+    stallRulingEnabled: preset.stallRulingEnabled,
+    focusedPassesEnabled:
+      typeof input.focusedPassesEnabled === 'boolean'
+        ? input.focusedPassesEnabled
+        : preset.focusedPassesEnabled,
+    minRoundsMode: input.minRoundsMode ?? preset.minRoundsMode,
+    coverageGateEnabled:
+      typeof input.coverageGateEnabled === 'boolean'
+        ? input.coverageGateEnabled
+        : preset.coverageGateEnabled,
+    claimsAuditEnabled:
+      typeof input.claimsAuditEnabled === 'boolean'
+        ? input.claimsAuditEnabled
+        : preset.claimsAuditEnabled,
   };
 }
 
@@ -148,6 +191,23 @@ export function getBelowPresetMinRoundsNote(
  */
 export function isCrossReviewEnabled(depth: CollabDepth | null | undefined): boolean {
   return depth === 'standard' || depth === 'deep';
+}
+
+/**
+ * Returns true when Orchestrator stall rulings are enabled for a run depth.
+ * Active only in Standard and Deep depths; Quick skips stall rulings.
+ */
+export function isStallRulingEnabled(depth: CollabDepth | null | undefined): boolean {
+  return depth === 'standard' || depth === 'deep';
+}
+
+/**
+ * Returns true when automatic post-deliverable claims audit is enabled for a run depth.
+ * Active only in Standard and Deep depths; Quick (and legacy runs without depth) skip auto-audit.
+ */
+export function isClaimsAuditEnabled(depth: CollabDepth | null | undefined): boolean {
+  if (!isCollabDepth(depth)) return false;
+  return DEPTH_PRESETS[depth].claimsAuditEnabled;
 }
 
 /**

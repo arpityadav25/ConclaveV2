@@ -128,3 +128,99 @@ export const ORCHESTRATOR_REQUIREMENT_CHANGE_AND_AUTHOR_RULE = [
   '- Never set status to "accepted" on a proposal that begins with "REQUIREMENT CHANGE:" or requires user decision; keep its status "open" even when all agents agree.',
   '- On "create" operations, set "author" to the agent\'s exact ID from "(id: ...)" (never the display name), or "orchestrator".',
 ].join('\n');
+
+export const STALL_RULING_SCHEMA_HINT = `{
+  "rulings": [
+    {
+      "item_id": "O-001",
+      "decision": "resolve|accept_risk|accept|reject|escalate",
+      "note": "required concrete rationale for this ruling"
+    }
+  ],
+  "summary": "Brief one-paragraph summary of the rulings and next direction."
+}`;
+
+export const ORCHESTRATOR_STALL_RULING_PROTOCOL = [
+  '# Orchestrator Stall-Ruling Protocol (Fixed Contract)',
+  '- A stall was detected. Issue a bounded tie-break ruling on EVERY stalled item listed below and no others.',
+  '- Allowed decisions per item type:',
+  '  - objection: "resolve" | "accept_risk" | "escalate"',
+  '  - proposal: "accept" | "reject" | "escalate"',
+  '  - open_issue: "resolve" | "escalate"',
+  '- Every ruling MUST include a non-empty "note":',
+  '  - "resolve": state the concrete resolution.',
+  '  - "accept_risk": state the risk accepted and why the team can proceed.',
+  '  - "accept" / "reject": state the tie-break rationale.',
+  '  - "escalate": state the exact choice or tradeoff the user must decide.',
+  '- Never use "accept" on a proposal that requires user approval or begins with "REQUIREMENT CHANGE:". Use "escalate" or "reject" instead.',
+  '- Include a non-empty "summary" explaining the ruling outcome.',
+  '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose or markdown code fences.',
+  `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
+  '',
+  'Required JSON Schema:',
+  STALL_RULING_SCHEMA_HINT,
+].join('\n');
+
+export const AGENT_SOURCE_POLICY = [
+  '# Source Policy',
+  'Source policy: you cannot browse or open documents, so everything you know comes from memory and may be wrong or outdated. Treat every specific figure, date, count, name, title and acronym expansion as UNVERIFIED unless the requirements or an accepted ledger item supplies it. Never invent uncertainty margins, error bars or precision. Do not attribute a statement to a named source (report, database, edition, organization) as if you had consulted it. Do not propose rules that require citing sources you cannot access; instead flag specific claims you believe are wrong, with the correction and your confidence, or ask the user for documents.',
+].join('\n');
+
+export const FINAL_OUTPUT_SOURCE_POLICY = [
+  'Source policy:',
+  "Do not state numeric uncertainty margins, error bars or confidence figures. Describe uncertainty in words (approximate, uncertain). Do not write 'according to <named source>' or 'data from <source>' unless the requirements or an accepted item say the user supplied that source. Present figures that came from model memory as approximate and unverified, with ONE short caveat in the caveats/notes section instead of repeating the same caveat in several places.",
+].join('\n');
+
+export const CLAIMS_AUDIT_SCHEMA_HINT = `{
+  "items": [
+    {
+      "quote": "short verbatim quote from deliverable (max 25 words)",
+      "kind": "figure|year|percentage|margin|attribution|acronym_expansion|repeated_qualifier|strategic_claim|other",
+      "issue": "likely_wrong|unverifiable|invented_precision|inconsistent|overstated",
+      "explanation": "at most two concise sentences",
+      "suggested_fix": "soften, label approximate, remove, or ask the user for a source",
+      "confidence": "low|medium|high"
+    }
+  ],
+  "summary": "One concise sentence summarizing what needs verification."
+}`;
+
+export const CLAIMS_AUDIT_PROTOCOL = [
+  '# Claims Audit Protocol (Fixed Contract)',
+  'You review a finished deliverable that was written without any ability to browse or verify facts. Identify the specific statements most likely to be wrong, unverifiable, overstated, internally inconsistent, or to carry invented precision. Use the scanner candidates as anchors but you may add others. For each item: copy a short verbatim quote (max 25 words), classify it, explain in at most two sentences, and suggest a fix (soften, label approximate, remove, or ask the user for a source). Do not assert a correction you are not confident about: say "check this" with low confidence instead. Do not rewrite the document. Maximum 15 items, most important first. Prioritize figures, named sources, acronym expansions, uncertainty margins, dates, and strong comparative or causal claims. If there are no concerns, return an empty list with a one-sentence summary.',
+  '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose or markdown code fences.',
+  `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
+  '',
+  'Required JSON Schema:',
+  CLAIMS_AUDIT_SCHEMA_HINT,
+].join('\n');
+
+export const FOCUSED_PASS_LENS_INSTRUCTIONS: Record<
+  import('@/db/types').FocusedPassLens,
+  string
+> = {
+  coverage:
+    'Lens: coverage. Compare the numbered requirement parts (R1..Rn) against the ledger and summary. Include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[] }] (optional short "part" label allowed). EVERY listed part_id (R1..Rn) must appear EXACTLY once — no omissions, duplicates, or unknown IDs. Every "covered" entry must cite at least one existing non-withdrawn/non-rejected ledger ID. Every "partial" or "not_covered" entry requires at least one gap PROPOSAL in "proposals" in this same turn. Set "no_findings": true ONLY when every coverage_check entry is "covered" with valid ledger IDs.',
+  premises:
+    'Lens: premises. Challenge the premises and assumptions in the requirements and in accepted items, and provide a short pre-mortem (how could this plan fail?). Report each finding as an OBJECTION with concrete evidence and a fix.',
+  claims:
+    'Lens: claims. List specific claims in accepted items or the requirements that are likely wrong, unverifiable without sources, or carry invented precision (numbers, dates, named sources, acronym expansions, unexplained margins). You cannot look anything up: state that clearly and ask for unverifiable claims to be labeled unverified rather than asserting new facts. Report each finding as an OBJECTION with evidence and a fix.',
+  consistency:
+    'Lens: consistency. Find contradictions between accepted items, active decisions, and the approved requirements. Report each contradiction as an OBJECTION with concrete evidence and a fix.',
+};
+
+export const AGENT_FOCUSED_PASS_PROTOCOL = [
+  '# Focused Pass Protocol',
+  'You are executing a short, targeted focused pass using ONE lens.',
+  '- Report NEW findings only under the assigned lens.',
+  '- Do NOT restate accepted items or prior discussion.',
+  '- Do NOT agree with items and do NOT include a "sign_off" field.',
+  '- Be brief and concrete.',
+  '- "no_findings": true is a valid and encouraged answer when there is nothing new under this lens (for coverage, only when every listed part_id is included and "covered" with valid ledger IDs).',
+  '- Return ONLY a single valid JSON object with keys: agreements (always []), objections, proposals, position_changes (always []), and optional no_findings (true) + no_findings_note (one short sentence). Coverage passes MUST also include "coverage_check" covering every listed part_id (R1..Rn) exactly once.',
+  '- Every objection MUST include non-empty "evidence", non-empty "fix", and "severity" ("low" | "medium" | "high" | "critical").',
+  `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
+  '- Do NOT include "sign_off" or prose/markdown fences outside the JSON.',
+].join('\n');
+
+

@@ -117,6 +117,16 @@ function parseOutgoingCall(
   user: string,
   orchestrator: { id: string; name: string }
 ): ParsedOutgoingCall | null {
+  if (system.includes('# Orchestrator Stall-Ruling Protocol')) {
+    const m = /Stall Ruling — Round (\d+) of \d+\./.exec(user);
+    return {
+      round: m ? Number(m[1]) : 0,
+      step: 'stall_ruling',
+      agent_id: orchestrator.id,
+      agent_name: orchestrator.name,
+    };
+  }
+
   if (system.includes('# Orchestrator Ledger-Update Protocol')) {
     const m = /End of Round (\d+) of \d+\./.exec(user);
     return {
@@ -138,6 +148,21 @@ function parseOutgoingCall(
       agent_id: crMatch[2],
       agent_name: crMatch[3],
     };
+  }
+
+  if (system.includes('# Focused Pass Protocol')) {
+    const focusedMatch =
+      /Focused Pass \([^)]+\) — Round (\d+) of \d+\. Your agent ID is "([^"]+)" \((.+?)\)\./.exec(
+        user
+      );
+    if (focusedMatch) {
+      return {
+        round: Number(focusedMatch[1]),
+        step: 'focused_turns',
+        agent_id: focusedMatch[2],
+        agent_name: focusedMatch[3],
+      };
+    }
   }
 
   const fpMatch =
@@ -438,6 +463,9 @@ export async function replayFixture(
       minRounds: options.minRoundsOverride ?? fixture.config.min_rounds,
       maxRounds: options.maxRoundsOverride ?? fixture.config.max_rounds,
       tokenBudget: fixture.config.token_budget,
+      focusedPassesEnabled: fixture.config.focused_passes_enabled ?? false,
+      minRoundsMode: fixture.config.min_rounds_mode,
+      coverageGateEnabled: fixture.config.coverage_gate_enabled ?? false,
     });
   } finally {
     globalThis.fetch = origFetch;

@@ -1,5 +1,6 @@
 import type {
   AgentRecord,
+  FocusedPassLens,
   LedgerItemRecord,
   ModelSwapStep,
   RequirementRecord,
@@ -12,7 +13,12 @@ import { estimateTokens } from '@/orchestrator/context';
 import { formatRequirementsForContext } from '@/orchestrator/requirementsLogic';
 import type { ProviderMessage } from '@/providers/types';
 import { formatHandoffNotice } from './failover';
-import { formatLedgerForContext, isOpenProposalStatus } from './ledger';
+import { formatNumberedRequirementParts } from './focusedPass';
+import {
+  formatLedgerForContext,
+  isEscalatedActiveItem,
+  isOpenProposalStatus,
+} from './ledger';
 import {
   AGENT_COLLAB_PROTOCOL,
   AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER,
@@ -20,10 +26,14 @@ import {
   AGENT_CROSS_REVIEW_PROTOCOL,
   AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER,
   AGENT_FACTUAL_OBJECTION_PROTOCOL,
+  AGENT_FOCUSED_PASS_PROTOCOL,
   AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL,
   AGENT_REQUIREMENT_CHANGE_PROTOCOL,
+  AGENT_SOURCE_POLICY,
+  FOCUSED_PASS_LENS_INSTRUCTIONS,
   ORCHESTRATOR_LEDGER_PROTOCOL,
   ORCHESTRATOR_REQUIREMENT_CHANGE_AND_AUTHOR_RULE,
+  ORCHESTRATOR_STALL_RULING_PROTOCOL,
 } from './prompts';
 import { wrapUntrustedData } from './untrusted';
 
@@ -179,7 +189,8 @@ export function getOwnOpenRaisedItems(
       (item) =>
         item.author_agent === agentId &&
         item.status === 'open' &&
-        item.type === 'objection'
+        item.type === 'objection' &&
+        !isEscalatedActiveItem(item)
     )
     .sort((a, b) => {
       const sevA = AWAITING_SEVERITY_RANK[a.severity ?? ''] ?? 4;
@@ -195,7 +206,8 @@ export function getOwnOpenRaisedItems(
       (item) =>
         item.author_agent === agentId &&
         item.type === 'proposal' &&
-        isOpenProposalStatus(item.status)
+        isOpenProposalStatus(item.status) &&
+        !isEscalatedActiveItem(item)
     )
     .sort((a, b) => {
       if (a.round !== b.round) return a.round - b.round;
@@ -231,6 +243,7 @@ export function getAwaitingResponseObjections(
         item.type === 'objection' &&
         item.status === 'open' &&
         item.author_agent !== agentId &&
+        !isEscalatedActiveItem(item) &&
         !referenced.has(item.id)
     )
     .sort((a, b) => {
@@ -279,6 +292,7 @@ export function getAwaitingResponseItems(
         item.type === 'proposal' &&
         isOpenProposalStatus(item.status) &&
         item.author_agent !== agentId &&
+        !isEscalatedActiveItem(item) &&
         !stanceReferenced.has(item.id)
     )
     .sort((a, b) => {
@@ -321,8 +335,8 @@ export function buildAgentTurnContext(
   const isCrossReview = input.phase === 'cross_review';
   const baseSystem = buildSystemPrompt(input.agent, input.tagsById, input.agentRules);
   const systemPrompt = isCrossReview
-    ? `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}\n\n${AGENT_REQUIREMENT_CHANGE_PROTOCOL}\n\n${AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL}\n\n${AGENT_CROSS_REVIEW_PROTOCOL}\n${AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER}\n${AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER}\n${AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER}`
-    : `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}\n\n${AGENT_REQUIREMENT_CHANGE_PROTOCOL}\n\n${AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL}`;
+    ? `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}\n\n${AGENT_REQUIREMENT_CHANGE_PROTOCOL}\n\n${AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL}\n\n${AGENT_CROSS_REVIEW_PROTOCOL}\n${AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER}\n${AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER}\n${AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER}\n\n${AGENT_SOURCE_POLICY}`
+    : `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}\n\n${AGENT_REQUIREMENT_CHANGE_PROTOCOL}\n\n${AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL}\n\n${AGENT_SOURCE_POLICY}`;
 
   const handoff = input.handoff ?? null;
   const primaryTagName = input.agent.primary_tag
@@ -714,7 +728,8 @@ export function buildOrchestratorUpdateContext(
       (item) =>
         item.type === 'proposal' &&
         isOpenProposalStatus(item.status) &&
-        item.round < input.round.number
+        item.round < input.round.number &&
+        !isEscalatedActiveItem(item)
     )
     .sort((a, b) => {
       if (a.round !== b.round) return a.round - b.round;
@@ -755,8 +770,12 @@ export function buildOrchestratorUpdateContext(
     if (handoffNotice) {
       sections.push(handoffNotice);
     }
+    const focusedLine =
+      input.round.kind === 'focused' && input.round.lens
+        ? `This was a focused pass with lens "${input.round.lens}"; turn each reported finding into a ledger item (${input.round.lens === 'coverage' ? 'proposal' : 'objection'}).`
+        : null;
     sections.push(
-      `End of Round ${input.round.number} of ${input.round.max_rounds}. Produce ledger_operations and an updated rolling_summary (max 300 words).`,
+      `End of Round ${input.round.number} of ${input.round.max_rounds}. Produce ledger_operations and an updated rolling_summary (max 300 words).${focusedLine ? ` ${focusedLine}` : ''}`,
       reqBlock,
       ledgerBlock
     );
@@ -849,3 +868,356 @@ export function computeMinimumOrchestratorHandoffTokens(
   });
   return probe.ok ? probe.trim.estimatedTokens : probe.estimatedTokens;
 }
+
+export interface BuildStallRulingContextInput {
+  orchestrator: AgentRecord;
+  orchestratorPrompt: string;
+  approvedReq: RequirementRecord;
+  ledger: LedgerItemRecord[];
+  stalledItems: LedgerItemRecord[];
+  stallReason: 'deadlock' | 'no_progress';
+  rounds: RoundRecord[];
+  previousSummary: string;
+  roundNumber: number;
+  maxRounds: number;
+  contextWindow: number;
+  handoff?: HandoffContextInput | null;
+}
+
+function summarizeResponsesForItem(itemId: string, rounds: RoundRecord[]): string {
+  const responses: string[] = [];
+  for (const round of [...rounds].sort((a, b) => a.number - b.number)) {
+    const turns = [...round.agent_outputs, ...(round.cross_review_outputs ?? [])];
+    for (const turn of turns) {
+      if (turn.status !== 'valid' || !turn.output) continue;
+      for (const ag of turn.output.agreements) {
+        if (ag.ref?.trim() === itemId) {
+          responses.push(`R${round.number} ${turn.agent_name}: agreed${ag.note ? ` (${getOneLineSnippet(ag.note, 80)})` : ''}`);
+        }
+      }
+      for (const obj of turn.output.objections) {
+        if (obj.target?.trim() === itemId) {
+          responses.push(`R${round.number} ${turn.agent_name}: objected [${obj.severity}] (${getOneLineSnippet(obj.text, 80)})`);
+        } else if (obj.repeats?.trim() === itemId) {
+          responses.push(`R${round.number} ${turn.agent_name}: repeated objection`);
+        }
+      }
+      for (const prop of turn.output.proposals) {
+        if (prop.revises?.trim() === itemId) {
+          responses.push(`R${round.number} ${turn.agent_name}: proposed revision (${getOneLineSnippet(prop.text, 80)})`);
+        }
+      }
+      for (const pc of turn.output.position_changes) {
+        if (pc.ref?.trim() === itemId) {
+          responses.push(`R${round.number} ${turn.agent_name}: ${pc.change}${pc.note ? ` (${getOneLineSnippet(pc.note, 80)})` : ''}`);
+        }
+      }
+    }
+  }
+  return responses.length > 0 ? responses.join('; ') : 'None recorded';
+}
+
+function formatStalledItemsForContext(
+  stalledItems: LedgerItemRecord[],
+  roundNumber: number,
+  rounds: RoundRecord[]
+): string {
+  if (stalledItems.length === 0) return 'None.';
+  return stalledItems
+    .map((item) => {
+      const roundsOpen = Math.max(1, roundNumber - item.round + 1);
+      const lines = [
+        `- ${item.id} (${item.type}, status: ${item.status}, severity: ${item.severity ?? 'n/a'}, author: ${item.author_name}, open ${roundsOpen} round${roundsOpen === 1 ? '' : 's'}${item.requires_user_approval ? ', REQUIRES USER APPROVAL' : ''})`,
+        `  Text: ${item.text}`,
+      ];
+      if (item.evidence?.trim()) {
+        lines.push(`  Evidence: ${item.evidence.trim()}`);
+      }
+      if (item.fix?.trim()) {
+        lines.push(`  Proposed fix: ${item.fix.trim()}`);
+      }
+      lines.push(`  Agent responses: ${summarizeResponsesForItem(item.id, rounds)}`);
+      return lines.join('\n');
+    })
+    .join('\n');
+}
+
+/**
+ * Compact context builder for the Orchestrator stall-ruling call.
+ * Includes approved requirements, stalled items with response summaries,
+ * rolling summary, and compact open-ledger view. No full transcripts.
+ */
+export function buildStallRulingContext(
+  input: BuildStallRulingContextInput
+): BuildCollabContextResult {
+  const safeWindow =
+    Number.isFinite(input.contextWindow) && input.contextWindow > 0
+      ? input.contextWindow
+      : 16_000;
+  const budgetTokens = Math.floor(safeWindow * 0.8);
+
+  const baseSystem = buildSystemPrompt(
+    input.orchestrator,
+    {},
+    '',
+    input.orchestratorPrompt
+  );
+  const systemPrompt = `${baseSystem}\n\n${ORCHESTRATOR_STALL_RULING_PROTOCOL}`;
+
+  const handoff = input.handoff ?? null;
+  const handoffNotice = handoff
+    ? handoff.notice ??
+      formatHandoffNotice({
+        agentName: input.orchestrator.name,
+        primaryTagName: 'Orchestrator',
+        roundNumber: input.roundNumber,
+        step: handoff.step ?? 'orchestrator_update',
+        previousModelName: handoff.previousModelName ?? null,
+      })
+    : null;
+
+  const reqBlock = wrapUntrustedData(
+    `Approved Requirements (v${input.approvedReq.version})`,
+    formatRequirementsForContext(input.approvedReq.content)
+  );
+  const stalledBlock = wrapUntrustedData(
+    `Stalled Items (reason: ${input.stallReason})`,
+    formatStalledItemsForContext(input.stalledItems, input.roundNumber, input.rounds)
+  );
+  const openLedgerBlock = wrapUntrustedData(
+    'Open Shared Ledger (compact)',
+    formatLedgerForContext(input.ledger, { includeResolved: false })
+  );
+
+  let summaryMode: 'full' | 'short' | 'none' = 'full';
+  let includeOpenLedger = true;
+
+  const assembleUser = (): string => {
+    let summaryText = input.previousSummary.trim() || 'None yet.';
+    if (summaryMode === 'short' && summaryText.length > 320) {
+      summaryText = `${summaryText.slice(0, 320)}... [shortened for context budget]`;
+    } else if (summaryMode === 'none') {
+      summaryText = '[Rolling summary omitted for context budget]';
+    }
+    const sections: string[] = [];
+    if (handoffNotice) sections.push(handoffNotice);
+    sections.push(
+      `Stall Ruling — Round ${input.roundNumber} of ${input.maxRounds}. Issue one ruling for each stalled item below and a brief summary.`,
+      reqBlock,
+      stalledBlock
+    );
+    if (includeOpenLedger) {
+      sections.push(openLedgerBlock);
+    }
+    sections.push(wrapUntrustedData('Latest Rolling Summary', summaryText));
+    return sections.join('\n\n');
+  };
+
+  let userContent = assembleUser();
+  let estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+
+  if (estimated > budgetTokens) {
+    includeOpenLedger = false;
+    userContent = assembleUser();
+    estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+  if (estimated > budgetTokens && input.previousSummary.trim().length > 320) {
+    summaryMode = 'short';
+    userContent = assembleUser();
+    estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+  if (estimated > budgetTokens && input.previousSummary.trim().length > 0) {
+    summaryMode = 'none';
+    userContent = assembleUser();
+    estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+
+  if (estimated > budgetTokens) {
+    return {
+      ok: false,
+      error: `Context too small for stall ruling (estimated ${estimated.toLocaleString()} tokens exceeds 80% budget of ${budgetTokens.toLocaleString()} tokens).`,
+      estimatedTokens: estimated,
+      budgetTokens,
+    };
+  }
+
+  const trimmedSections: string[] = [];
+  if (!includeOpenLedger) trimmedSections.push('open ledger overview');
+  if (summaryMode === 'short') trimmedSections.push('rolling summary detail (shortened)');
+  else if (summaryMode === 'none') trimmedSections.push('rolling summary detail (omitted)');
+
+  return {
+    ok: true,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    trim: {
+      estimatedTokens: estimated,
+      budgetTokens,
+      contextWindow: safeWindow,
+      trimmedPreviousOutputs: false,
+      trimmedOtherOutputs: false,
+      trimmedResolvedLedger: true,
+      trimmedSummary: summaryMode !== 'full',
+      trimmedAgentOlderOutputs: false,
+      trimmedSections,
+    },
+  };
+}
+
+export function computeMinimumStallRulingHandoffTokens(
+  input: Omit<BuildStallRulingContextInput, 'contextWindow'>
+): number {
+  const probe = buildStallRulingContext({
+    ...input,
+    contextWindow: 10_000_000,
+    previousSummary: '',
+    ledger: [],
+    handoff: input.handoff ?? { step: 'orchestrator_update' },
+  });
+  return probe.ok ? probe.trim.estimatedTokens : probe.estimatedTokens;
+}
+
+export interface BuildFocusedPassContextInput {
+  agent: AgentRecord;
+  tagsById: Map<string, TagRecord>;
+  agentRules: string;
+  approvedReq: RequirementRecord;
+  ledger: LedgerItemRecord[];
+  latestSummary: string;
+  lens: FocusedPassLens;
+  roundNumber: number;
+  maxRounds: number;
+  contextWindow: number;
+  handoff?: HandoffContextInput | null;
+}
+
+/**
+ * Lean context builder for focused passes:
+ * Includes ONLY role prompt + focused pass protocol + lens instruction,
+ * approved requirements, current ledger, and latest rolling summary.
+ * Excludes previous-round outputs, same-round outputs, and awaiting/own-raised lists.
+ */
+export function buildFocusedPassContext(
+  input: BuildFocusedPassContextInput
+): BuildCollabContextResult {
+  const safeWindow =
+    Number.isFinite(input.contextWindow) && input.contextWindow > 0
+      ? input.contextWindow
+      : 16_000;
+  const budgetTokens = Math.floor(safeWindow * 0.8);
+
+  const baseSystem = buildSystemPrompt(input.agent, input.tagsById, input.agentRules);
+  const lensInstruction = FOCUSED_PASS_LENS_INSTRUCTIONS[input.lens];
+  const systemPrompt = `${baseSystem}\n\n${AGENT_FOCUSED_PASS_PROTOCOL}\n\n${lensInstruction}\n\n${AGENT_SOURCE_POLICY}`;
+
+  const handoff = input.handoff ?? null;
+  const primaryTagName = input.agent.primary_tag
+    ? input.tagsById.get(input.agent.primary_tag)?.name ?? input.agent.primary_tag
+    : null;
+  const handoffNotice = handoff
+    ? handoff.notice ??
+      formatHandoffNotice({
+        agentName: input.agent.name,
+        primaryTagName,
+        roundNumber: input.roundNumber,
+        step: handoff.step ?? 'agent_turn',
+        previousModelName: handoff.previousModelName ?? null,
+      })
+    : null;
+
+  const reqBlock = wrapUntrustedData(
+    `1. Approved Requirements (v${input.approvedReq.version})`,
+    formatRequirementsForContext(input.approvedReq.content)
+  );
+  const numberedPartsBlock =
+    input.lens === 'coverage'
+      ? (() => {
+          const numbered = formatNumberedRequirementParts(input.approvedReq.content);
+          return wrapUntrustedData(
+            '1b. Numbered Requirement Parts (check every listed ID in coverage_check)',
+            numbered.text || 'No structured requirement parts listed.'
+          );
+        })()
+      : null;
+  const header = `Focused Pass (${input.lens}) — Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). ${lensInstruction} Return ONLY JSON.`;
+
+  let includeResolvedLedger = true;
+  let summaryMode: 'full' | 'short' | 'none' = 'full';
+
+  const assembleUser = (): string => {
+    const ledgerBlock = wrapUntrustedData(
+      '2. Current Shared Ledger',
+      formatLedgerForContext(input.ledger, { includeResolved: includeResolvedLedger })
+    );
+    let summaryText = input.latestSummary.trim() || 'No rolling summary yet.';
+    if (summaryMode === 'short' && summaryText.length > 320) {
+      summaryText = `${summaryText.slice(0, 320)}... [summary shortened for context budget]`;
+    } else if (summaryMode === 'none') {
+      summaryText = '[Rolling summary omitted for context budget]';
+    }
+    const summaryBlock = wrapUntrustedData('3. Latest Rolling Summary', summaryText);
+
+    const sections: string[] = [];
+    if (handoffNotice) sections.push(handoffNotice);
+    sections.push(header, reqBlock);
+    if (numberedPartsBlock) sections.push(numberedPartsBlock);
+    sections.push(ledgerBlock, summaryBlock);
+    return sections.join('\n\n');
+  };
+
+  let userContent = assembleUser();
+  let estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+
+  if (estimated > budgetTokens) {
+    includeResolvedLedger = false;
+    userContent = assembleUser();
+    estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+  if (estimated > budgetTokens && input.latestSummary.trim().length > 320) {
+    summaryMode = 'short';
+    userContent = assembleUser();
+    estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+  if (estimated > budgetTokens && input.latestSummary.trim().length > 0) {
+    summaryMode = 'none';
+    userContent = assembleUser();
+    estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+
+  if (estimated > budgetTokens) {
+    return {
+      ok: false,
+      error: `Context too small for this model (estimated ${estimated.toLocaleString()} tokens exceeds 80% budget of ${budgetTokens.toLocaleString()} tokens).`,
+      estimatedTokens: estimated,
+      budgetTokens,
+    };
+  }
+
+  const trimmedSections: string[] = [];
+  if (!includeResolvedLedger) trimmedSections.push('resolved/superseded ledger entries');
+  if (summaryMode === 'short') trimmedSections.push('rolling summary shortened');
+  else if (summaryMode === 'none') trimmedSections.push('rolling summary omitted');
+
+  return {
+    ok: true,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    trim: {
+      estimatedTokens: estimated,
+      budgetTokens,
+      contextWindow: safeWindow,
+      trimmedPreviousOutputs: false,
+      trimmedOtherOutputs: false,
+      trimmedResolvedLedger: !includeResolvedLedger,
+      trimmedSummary: summaryMode !== 'full',
+      trimmedAgentOlderOutputs: false,
+      trimmedSections,
+    },
+  };
+}
+
+

@@ -5,6 +5,7 @@ import type {
   CollabRunRecord,
   LedgerItemRecord,
   MessageRecord,
+  MinRoundsMode,
   ModelRecord,
   RequirementRecord,
   RequirementsContent,
@@ -20,7 +21,12 @@ import {
 
 export const RUN_FIXTURE_VERSION = 1 as const;
 
-export type RunFixtureStep = 'agent_turns' | 'cross_review' | 'orchestrator_update';
+export type RunFixtureStep =
+  | 'agent_turns'
+  | 'cross_review'
+  | 'focused_turns'
+  | 'orchestrator_update'
+  | 'stall_ruling';
 
 export interface RunFixtureModelSlot {
   slot: string;
@@ -48,6 +54,9 @@ export interface RunFixtureConfig {
   block_on_open_items: boolean;
   require_cross_review_sign_off: boolean;
   engine_rules_version?: number;
+  focused_passes_enabled?: boolean;
+  min_rounds_mode?: MinRoundsMode;
+  coverage_gate_enabled?: boolean;
 }
 
 export interface RunFixtureRecordedCall {
@@ -103,7 +112,9 @@ export interface BuildRunFixtureInput {
 const VALID_STEPS = new Set<RunFixtureStep>([
   'agent_turns',
   'cross_review',
+  'focused_turns',
   'orchestrator_update',
+  'stall_ruling',
 ]);
 const VALID_DEPTHS = new Set<CollabDepth>(['quick', 'standard', 'deep']);
 const VALID_AGENT_KINDS = new Set<'orchestrator' | 'agent'>(['orchestrator', 'agent']);
@@ -209,6 +220,7 @@ export function buildRunFixture(input: BuildRunFixtureInput): RunFixture {
 
   // Fallback map of round -> orchestrator raw_response from round_summary messages.
   const summaryMsgByRound = new Map<number, MessageRecord>();
+  const rulingMsgByRound = new Map<number, MessageRecord>();
   for (const msg of input.messages ?? []) {
     if (
       msg.event_kind === 'round_summary' &&
@@ -221,6 +233,17 @@ export function buildRunFixture(input: BuildRunFixtureInput): RunFixture {
         summaryMsgByRound.set(msg.round, msg);
       }
     }
+    if (
+      msg.turn_phase === 'stall_ruling' &&
+      typeof msg.round === 'number' &&
+      typeof msg.raw_response === 'string' &&
+      msg.raw_response.trim().length > 0
+    ) {
+      const existing = rulingMsgByRound.get(msg.round);
+      if (!existing || msg.created_at >= existing.created_at) {
+        rulingMsgByRound.set(msg.round, msg);
+      }
+    }
   }
 
   const calls: RunFixtureRecordedCall[] = [];
@@ -228,16 +251,18 @@ export function buildRunFixture(input: BuildRunFixtureInput): RunFixture {
 
   const sortedRounds = [...input.rounds].sort((a, b) => a.number - b.number);
   for (const round of sortedRounds) {
+    const isFocusedRound = round.kind === 'focused';
+    const firstPassStep: RunFixtureStep = isFocusedRound ? 'focused_turns' : 'agent_turns';
     const firstPass = [...(round.agent_outputs ?? [])].sort((a, b) => a.position - b.position);
     for (const out of firstPass) {
       const raw = typeof out.raw_response === 'string' ? out.raw_response : '';
       if (!raw.trim()) {
-        missingNotes.push(`R${round.number} agent_turns ${out.agent_name} (${out.agent_id})`);
+        missingNotes.push(`R${round.number} ${firstPassStep} ${out.agent_name} (${out.agent_id})`);
         continue;
       }
       calls.push({
         round: round.number,
-        step: 'agent_turns',
+        step: firstPassStep,
         agent_id: out.agent_id,
         agent_name: out.agent_name,
         model_slot: agentSlotById.get(out.agent_id) ?? modelSlots[0].slot,
@@ -301,8 +326,28 @@ export function buildRunFixture(input: BuildRunFixtureInput): RunFixture {
           ? { latency_ms: summaryMsg.latency_ms }
           : {}),
       });
-    } else {
+    } else if (!isFocusedRound) {
       missingNotes.push(`R${round.number} orchestrator_update`);
+    }
+
+    const rulingMsg = rulingMsgByRound.get(round.number);
+    if (rulingMsg?.raw_response?.trim()) {
+      calls.push({
+        round: round.number,
+        step: 'stall_ruling',
+        agent_id: orchestratorAgent?.id ?? 'orchestrator',
+        agent_name: orchestratorAgent?.name ?? 'Orchestrator',
+        model_slot: orchestratorAgent?.model_slot ?? modelSlots[0].slot,
+        raw_response: rulingMsg.raw_response,
+        ...(typeof rulingMsg.tokens_in === 'number' ? { tokens_in: rulingMsg.tokens_in } : {}),
+        ...(typeof rulingMsg.tokens_out === 'number' ? { tokens_out: rulingMsg.tokens_out } : {}),
+        ...(typeof rulingMsg.tokens_thinking === 'number' && rulingMsg.tokens_thinking > 0
+          ? { tokens_thinking: rulingMsg.tokens_thinking }
+          : {}),
+        ...(typeof rulingMsg.latency_ms === 'number'
+          ? { latency_ms: rulingMsg.latency_ms }
+          : {}),
+      });
     }
   }
 
@@ -337,6 +382,15 @@ export function buildRunFixture(input: BuildRunFixtureInput): RunFixture {
       require_cross_review_sign_off: limits.depth !== 'quick',
       ...(typeof input.runState.engine_rules_version === 'number'
         ? { engine_rules_version: input.runState.engine_rules_version }
+        : {}),
+      ...(typeof input.runState.focused_passes_enabled === 'boolean'
+        ? { focused_passes_enabled: input.runState.focused_passes_enabled }
+        : {}),
+      ...(input.runState.min_rounds_mode === 'soft' || input.runState.min_rounds_mode === 'strict'
+        ? { min_rounds_mode: input.runState.min_rounds_mode }
+        : {}),
+      ...(typeof input.runState.coverage_gate_enabled === 'boolean'
+        ? { coverage_gate_enabled: input.runState.coverage_gate_enabled }
         : {}),
     },
     model_slots: modelSlots,
@@ -444,6 +498,25 @@ export function validateRunFixture(
     if (typeof value.config.require_cross_review_sign_off !== 'boolean') {
       errors.push('"config.require_cross_review_sign_off" must be a boolean.');
     }
+    if (
+      value.config.focused_passes_enabled !== undefined &&
+      typeof value.config.focused_passes_enabled !== 'boolean'
+    ) {
+      errors.push('"config.focused_passes_enabled" must be a boolean when provided.');
+    }
+    if (
+      value.config.min_rounds_mode !== undefined &&
+      value.config.min_rounds_mode !== 'soft' &&
+      value.config.min_rounds_mode !== 'strict'
+    ) {
+      errors.push('"config.min_rounds_mode" must be "soft" or "strict" when provided.');
+    }
+    if (
+      value.config.coverage_gate_enabled !== undefined &&
+      typeof value.config.coverage_gate_enabled !== 'boolean'
+    ) {
+      errors.push('"config.coverage_gate_enabled" must be a boolean when provided.');
+    }
   }
 
   const slotIds = new Set<string>();
@@ -539,7 +612,7 @@ export function validateRunFixture(
         !VALID_STEPS.has(rawCall.step as RunFixtureStep)
       ) {
         errors.push(
-          `calls[${idx}].step must be one of "agent_turns", "cross_review", or "orchestrator_update".`
+          `calls[${idx}].step must be one of "agent_turns", "cross_review", "focused_turns", "orchestrator_update", or "stall_ruling".`
         );
       }
       if (typeof rawCall.agent_id !== 'string' || !rawCall.agent_id.trim()) {

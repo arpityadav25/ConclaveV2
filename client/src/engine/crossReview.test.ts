@@ -183,6 +183,8 @@ test('Standard run executes cross_review step with sign_off, labels messages, an
     minRounds: 3,
     maxRounds: 5,
     tokenBudget: 200_000,
+    focusedPassesEnabled: false,
+    coverageGateEnabled: false,
     testScenario: 'early_exit',
   });
   assert.equal(stdResult.status, ENGINE_RUN_STATUS.ENDED);
@@ -1133,6 +1135,8 @@ test('runner blocks early_exit when a new open proposal is created in the curren
       minRounds: 2,
       maxRounds: 5,
       tokenBudget: 200_000,
+      focusedPassesEnabled: false,
+      coverageGateEnabled: false,
     });
     assert.equal(result.status, ENGINE_RUN_STATUS.ENDED);
     assert.equal(result.end_reason, 'early_exit');

@@ -226,7 +226,7 @@ test('buildAgentTurnContext trims in strict order: previous outputs, resolved le
     currentRoundOutputs: [],
     roundNumber: 2,
     maxRounds: 10,
-    contextWindow: 2_100,
+    contextWindow: 2_350,
   });
 
   assert.equal(res.ok, true);

@@ -3,6 +3,7 @@ import { MIN_ROUNDS_HARD_LIMIT } from './depth';
 import {
   getOpenAuthorObjectionIdsForRound,
   getRaisesByAgent,
+  isEscalatedActiveItem,
   isObjectionOpenAtEndOfRound,
   isOpenProposalStatus,
 } from './ledger';
@@ -13,6 +14,9 @@ export interface EvaluateExitOptions {
   minRounds?: number;
   blockOnOpenItems?: boolean;
   requireCrossReviewSignOff?: boolean;
+  minRoundsWaived?: boolean;
+  minRoundsWaivedExplanation?: string;
+  allowExhaustedCoverageGateInvalid?: boolean;
 }
 
 export interface ExitEvaluation {
@@ -20,6 +24,7 @@ export interface ExitEvaluation {
   reason: RunEndReason | null;
   deadlockedObjectionIds: string[];
   explanation: string;
+  converged: boolean;
   blockedReason?: string | null;
   openItemCount?: number;
 }
@@ -34,6 +39,7 @@ function getOpenBlockingItemCounts(ledger: LedgerItemRecord[]): {
   let openIssues = 0;
   for (const item of ledger) {
     if (item.status !== 'open') continue;
+    if (isEscalatedActiveItem(item)) continue;
     if (item.type === 'objection') openObjections += 1;
     else if (item.type === 'open_issue') openIssues += 1;
   }
@@ -49,7 +55,7 @@ function getOpenBlockingItemCounts(ledger: LedgerItemRecord[]): {
   return { openObjections, openIssues, total, summary };
 }
 
-function isSubstantiveObjectionSeverity(
+export function isSubstantiveObjectionSeverity(
   severity: LedgerItemRecord['severity']
 ): boolean {
   const effective = severity ?? 'medium';
@@ -92,11 +98,12 @@ function hasOtherAgentRespondedToObjection(
   return false;
 }
 
-function isObjectionDeadlocked(
+export function isObjectionDeadlocked(
   item: LedgerItemRecord,
   rounds: RoundRecord[]
 ): boolean {
   if (item.type !== 'objection' || item.status !== 'open') return false;
+  if (isEscalatedActiveItem(item)) return false;
   if (!isSubstantiveObjectionSeverity(item.severity)) return false;
   const raisesByAgent = getRaisesByAgent(item);
   for (const [agentId, count] of Object.entries(raisesByAgent)) {
@@ -153,21 +160,40 @@ export function evaluateExit(
         end: true,
         reason: 'deadlock',
         deadlockedObjectionIds,
+        converged: false,
         explanation: `Deadlock detected: objection(s) ${deadlockedObjectionIds.join(', ')} repeated unchanged by the same agent at least ${DEADLOCK_REPEAT_THRESHOLD} times after another agent responded without resolving it.`,
       };
     }
   }
 
-  // 2. Early exit check (round effectiveMinRounds onwards only)
+  // 2. Convergence check (evaluated regardless of min rounds to expose `converged`;
+  //    only triggers early_exit when roundNumber >= effectiveMinRounds or minRoundsWaived)
   const blockOnOpenItems = Boolean(options.blockOnOpenItems);
   const requireCrossReviewSignOff = Boolean(options.requireCrossReviewSignOff);
+  const minRoundsWaived = Boolean(options.minRoundsWaived);
   let blockedReason: string | null = null;
   let openItemCount = 0;
+  let converged = false;
+  let convergedExtras: string[] = [];
 
   const currentRound = rounds.find((r) => r.number === roundNumber);
-  if (roundNumber >= effectiveMinRounds && currentRound) {
-    const crossOutputs = currentRound.cross_review_outputs ?? [];
-    const hasInvalidNormalTurn = currentRound.agent_outputs.some((t) => t.status === 'invalid');
+  if (currentRound) {
+    // For a focused pass round (which has no cross_review_outputs of its own),
+    // evaluate sign-off against the latest completed normal round with cross-review outputs.
+    const crossOutputs =
+      currentRound.kind === 'focused' && (currentRound.cross_review_outputs?.length ?? 0) === 0
+        ? [...rounds]
+            .filter(
+              (r) =>
+                r.number < roundNumber &&
+                r.kind !== 'focused' &&
+                (r.cross_review_outputs?.length ?? 0) > 0
+            )
+            .sort((a, b) => b.number - a.number)[0]?.cross_review_outputs ?? []
+        : currentRound.cross_review_outputs ?? [];
+    const hasInvalidNormalTurn =
+      !options.allowExhaustedCoverageGateInvalid &&
+      currentRound.agent_outputs.some((t) => t.status === 'invalid');
     const hasInvalidCrossTurn =
       requireCrossReviewSignOff && crossOutputs.some((t) => t.status === 'invalid');
     const hasInvalidTurn = hasInvalidNormalTurn || hasInvalidCrossTurn;
@@ -190,7 +216,8 @@ export function evaluateExit(
           (item) =>
             item.type === 'proposal' &&
             isOpenProposalStatus(item.status) &&
-            !item.requires_user_approval
+            !item.requires_user_approval &&
+            !isEscalatedActiveItem(item)
         );
         if (openProposals.length > 0) {
           blockParts.push(
@@ -206,14 +233,20 @@ export function evaluateExit(
         const missing = validCross.filter((t) => !t.output?.sign_off);
         const conflicted = validCross.filter((t) => {
           if (t.output?.sign_off?.verdict !== 'approve') return false;
-          const ownOpen = getOpenAuthorObjectionIdsForRound(ledger, t.agent_id, roundNumber);
+          const ownOpen = getOpenAuthorObjectionIdsForRound(
+            ledger.filter((item) => !isEscalatedActiveItem(item)),
+            t.agent_id,
+            roundNumber
+          );
           if (ownOpen.length > 0) return true;
           const maintainsOpenObjection = (t.output.position_changes ?? []).some((pc) => {
             if (pc.change !== 'maintained') return false;
             const ref = pc.ref?.trim();
             if (!ref) return false;
             const item = ledger.find((i) => i.id === ref && i.type === 'objection');
-            return item ? isObjectionOpenAtEndOfRound(item, roundNumber) : false;
+            return item && !isEscalatedActiveItem(item)
+              ? isObjectionOpenAtEndOfRound(item, roundNumber)
+              : false;
           });
           if (maintainsOpenObjection) return true;
           return false;
@@ -234,20 +267,34 @@ export function evaluateExit(
       }
 
       if (blockParts.length === 0) {
-        const extras: string[] = [];
-        if (blockOnOpenItems) extras.push('no concerns or open questions remain open');
-        if (requireCrossReviewSignOff) extras.push('all agents signed off');
-        const suffix = extras.length > 0 ? `, and ${extras.join(' and ')}` : '';
-        return {
-          end: true,
-          reason: 'early_exit',
-          deadlockedObjectionIds: [],
-          explanation: `Early exit after round ${roundNumber}: no new medium, high, or critical objections, all agent turns were valid${suffix}.`,
-        };
+        converged = true;
+        convergedExtras = [];
+        if (blockOnOpenItems) convergedExtras.push('no concerns or open questions remain open');
+        if (requireCrossReviewSignOff) convergedExtras.push('all agents signed off');
+      } else if (roundNumber >= effectiveMinRounds) {
+        blockedReason = blockParts.join('; ');
       }
-
-      blockedReason = blockParts.join('; ');
     }
+  }
+
+  if (converged && (roundNumber >= effectiveMinRounds || minRoundsWaived)) {
+    const suffix = convergedExtras.length > 0 ? `, and ${convergedExtras.join(' and ')}` : '';
+    const escalatedCount = ledger.filter((item) => isEscalatedActiveItem(item)).length;
+    const escalatedNote =
+      escalatedCount > 0
+        ? ` Ended with ${escalatedCount} item(s) awaiting your decision.`
+        : '';
+    const explanation =
+      roundNumber < effectiveMinRounds && minRoundsWaived && options.minRoundsWaivedExplanation
+        ? `${options.minRoundsWaivedExplanation}${escalatedNote}`
+        : `Early exit after round ${roundNumber}: no new medium, high, or critical objections, all agent turns were valid${suffix}.${escalatedNote}`;
+    return {
+      end: true,
+      reason: 'early_exit',
+      deadlockedObjectionIds: [],
+      converged: true,
+      explanation,
+    };
   }
 
   // 3. Round cap check
@@ -256,6 +303,7 @@ export function evaluateExit(
       end: true,
       reason: 'cap_reached',
       deadlockedObjectionIds: [],
+      converged,
       explanation: `Reached maximum round cap (${maxRounds} rounds).`,
     };
   }
@@ -265,6 +313,7 @@ export function evaluateExit(
       end: false,
       reason: null,
       deadlockedObjectionIds: [],
+      converged: false,
       explanation: `Continuing to round ${roundNumber + 1} of ${maxRounds}: ${blockedReason}.`,
       blockedReason,
       openItemCount,
@@ -275,6 +324,7 @@ export function evaluateExit(
     end: false,
     reason: null,
     deadlockedObjectionIds: [],
+    converged,
     explanation: `Continuing to round ${roundNumber + 1} of ${maxRounds}.`,
   };
 }

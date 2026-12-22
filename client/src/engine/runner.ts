@@ -11,8 +11,10 @@ import type {
   CollabDepth,
   CollabRunRecord,
   CollabTestScenario,
+  FocusedPassLens,
   LedgerItemRecord,
   MessageRecord,
+  MinRoundsMode,
   ModelRecord,
   ModelTokenBreakdownEntry,
   RepairRetryInfo,
@@ -42,9 +44,12 @@ import {
 import { wrapUntrustedData } from './untrusted';
 import {
   buildAgentTurnContext,
+  buildFocusedPassContext,
   buildOrchestratorUpdateContext,
+  buildStallRulingContext,
   computeMinimumHandoffTokens,
   computeMinimumOrchestratorHandoffTokens,
+  computeMinimumStallRulingHandoffTokens,
   computeRepairRawCharLimit,
   resolveContextWindow,
   type CollabContextTrimInfo,
@@ -59,12 +64,14 @@ import {
   getEngineRulesVersion,
   isCollabDepth,
   isCrossReviewEnabled,
+  isStallRulingEnabled,
   totalRunTokens,
 } from './depth';
 export { ENGINE_RULES_VERSION, getEngineRulesVersion };
 import { evaluateExit, type EvaluateExitOptions } from './exit';
 import {
   applyLedgerOperations,
+  applyStallRulings,
   autoAcceptAgreedProposals,
   checkSummaryLedgerConsistency,
   enforceRequirementChangeApprovalFlags,
@@ -72,12 +79,35 @@ import {
   ensureProposalCoverage,
   markUnresolvedItemsOnRunEnd,
 } from './ledger';
+import { computeRoundProgress, detectStall } from './progress';
+import {
+  COVERAGE_CHECK_FAILED_WARNING,
+  MAX_COVERAGE_GATE_PASSES,
+  buildEmptyFocusedProgress,
+  buildEmptyFocusedSummary,
+  countCompletedCoveragePassRounds,
+  formatFocusedPassLensLabel,
+  getLastFocusedRound,
+  getListedCoveragePartIds,
+  getNextFocusedPassLens,
+  getRoundCoverageCheckLine,
+  getValidCoverageLedgerIds,
+  hasCompletedCoveragePass,
+  isCoverageGateExhaustedWithoutValidCheck,
+  isFocusedPassAllNoFindings,
+  isFocusedPassLens,
+  isValidCoveragePassRound,
+  listRequirementParts,
+  selectFocusedPassAgents,
+} from './focusedPass';
 import {
   FAILOVER_TEST_FALLBACK1_ID,
   FAILOVER_TEST_FALLBACK2_ID,
   FAILOVER_TEST_PRIMARY_ID,
   generateTestAgentResponse,
+  generateTestFocusedPassResponse,
   generateTestOrchestratorResponse,
+  generateTestStallRulingResponse,
   isFailoverTestScenario,
 } from './testStandIn';
 import {
@@ -85,6 +115,7 @@ import {
   isIdenticalCrossReviewCopy,
   parseAndValidateAgentTurn,
   parseAndValidateOrchestratorUpdate,
+  parseAndValidateStallRuling,
   renderAgentTurnTranscript,
 } from './validation';
 import { isProjectOperationLocked } from './locks';
@@ -133,6 +164,55 @@ function resolveRunExitOptions(state: CollabRunRecord): EvaluateExitOptions {
     minRounds: typeof state.min_rounds === 'number' ? state.min_rounds : 2,
     blockOnOpenItems: false,
     requireCrossReviewSignOff: false,
+  };
+}
+
+function isRunFocusedPassesEnabled(state: CollabRunRecord): boolean {
+  return state.focused_passes_enabled === true;
+}
+
+function isRunCoverageGateEnabled(state: CollabRunRecord): boolean {
+  return state.coverage_gate_enabled === true;
+}
+
+function getRunMinRoundsMode(state: CollabRunRecord): MinRoundsMode {
+  return state.min_rounds_mode === 'strict' ? 'strict' : 'soft';
+}
+
+function buildNextFocusedRoundRecord(
+  projectId: string,
+  state: CollabRunRecord,
+  roundsForExit: RoundRecord[],
+  readyAgents: AgentRecord[],
+  forceCoverage: boolean
+): RoundRecord {
+  const nextNum = roundsForExit.reduce((max, r) => Math.max(max, r.number), 0) + 1;
+  const lens = getNextFocusedPassLens(roundsForExit, { forceCoverage });
+  const prevFocused = getLastFocusedRound(roundsForExit);
+  const focusAgents = selectFocusedPassAgents(
+    readyAgents,
+    lens,
+    prevFocused?.focus_agent_ids ?? []
+  );
+  return {
+    id: `${projectId}:r${nextNum}`,
+    project_id: projectId,
+    number: nextNum,
+    summary: '',
+    outcome: null,
+    status: ENGINE_ROUND_STATUS.IN_PROGRESS,
+    step: 'focused_turns',
+    kind: 'focused',
+    lens,
+    focus_agent_ids: focusAgents.map((a) => a.id),
+    end_reason: null,
+    max_rounds: state.max_rounds,
+    skipped_agents: state.skipped_agents,
+    next_agent_position: focusAgents[0]?.position ?? 1,
+    agent_outputs: [],
+    new_objection_severities: [],
+    started_at: Date.now(),
+    completed_at: null,
   };
 }
 
@@ -676,13 +756,21 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
   }
 
   const isCrossReview = activeRound?.step === 'cross_review';
+  const isFocusedTurn = activeRound?.step === 'focused_turns';
   const completedInPhase = new Set(
     (isCrossReview ? activeRound?.cross_review_outputs ?? [] : activeRound?.agent_outputs ?? []).map(
       (o) => o.agent_id
     )
   );
+  const focusedCandidates = isFocusedTurn
+    ? (activeRound?.focus_agent_ids ?? [])
+        .map((id) => prereq.readyAgents.find((a) => a.id === id))
+        .filter((a): a is AgentRecord => Boolean(a))
+    : [];
+  const candidateAgents =
+    isFocusedTurn && focusedCandidates.length > 0 ? focusedCandidates : prereq.readyAgents;
   const nextAgent =
-    prereq.readyAgents.find((a) => !completedInPhase.has(a.id)) ?? prereq.readyAgents[0];
+    candidateAgents.find((a) => !completedInPhase.has(a.id)) ?? candidateAgents[0];
 
   const readiness = isAgentModelReady(nextAgent, models, Date.now(), {
     hasModelKey: defaultHasModelKey,
@@ -695,27 +783,40 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
   const contextWindow = resolveContextWindow(model, prereq.testMode);
 
   const tagsById = new Map<string, TagRecord>(tags.map((t) => [t.id, t]));
-  const built = buildAgentTurnContext({
-    agent: nextAgent,
-    tagsById,
-    agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
-    approvedReq: prereq.approvedReq,
-    ledger,
-    latestSummary: prevRound?.summary ?? '',
-    previousRoundOutputs: prevRound?.agent_outputs ?? [],
-    previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
-    agentHistoryOutputs: collectAgentAllValidOutputs(
-      rounds,
-      activeRound ?? { number: roundNumber, agent_outputs: [] },
-      nextAgent.id,
-      isCrossReview
-    ),
-    currentRoundOutputs: activeRound?.agent_outputs ?? [],
-    roundNumber,
-    maxRounds: state.max_rounds || 10,
-    contextWindow,
-    phase: isCrossReview ? 'cross_review' : 'agent_turn',
-  });
+  const built = isFocusedTurn
+    ? buildFocusedPassContext({
+        agent: nextAgent,
+        tagsById,
+        agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
+        approvedReq: prereq.approvedReq,
+        ledger,
+        latestSummary: prevRound?.summary ?? '',
+        lens: isFocusedPassLens(activeRound?.lens) ? activeRound!.lens : 'coverage',
+        roundNumber,
+        maxRounds: state.max_rounds || 10,
+        contextWindow,
+      })
+    : buildAgentTurnContext({
+        agent: nextAgent,
+        tagsById,
+        agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
+        approvedReq: prereq.approvedReq,
+        ledger,
+        latestSummary: prevRound?.summary ?? '',
+        previousRoundOutputs: prevRound?.agent_outputs ?? [],
+        previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
+        agentHistoryOutputs: collectAgentAllValidOutputs(
+          rounds,
+          activeRound ?? { number: roundNumber, agent_outputs: [] },
+          nextAgent.id,
+          isCrossReview
+        ),
+        currentRoundOutputs: activeRound?.agent_outputs ?? [],
+        roundNumber,
+        maxRounds: state.max_rounds || 10,
+        contextWindow,
+        phase: isCrossReview ? 'cross_review' : 'agent_turn',
+      });
 
   if (!built.ok) {
     return { ok: false, error: built.error };
@@ -740,7 +841,7 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
 function buildDiscussionEventMessage(
   projectId: string,
   round: number | null,
-  eventKind: 'kickoff' | 'round_summary' | 'exit' | 'warning' | 'model_swap',
+  eventKind: 'kickoff' | 'round_summary' | 'exit' | 'warning' | 'model_swap' | null,
   content: string,
   extra: Partial<MessageRecord> = {}
 ): MessageRecord {
@@ -751,6 +852,7 @@ function buildDiscussionEventMessage(
     author: 'orchestrator',
     author_agent_id: 'orchestrator',
     author_name: 'Orchestrator',
+    ...(extra.turn_phase ? { turn_phase: extra.turn_phase } : {}),
     event_kind: eventKind,
     content,
     round,
@@ -1507,6 +1609,9 @@ export async function startCollaborationRun(
     minRounds?: number;
     maxRounds: number;
     tokenBudget?: number;
+    focusedPassesEnabled?: boolean;
+    minRoundsMode?: MinRoundsMode;
+    coverageGateEnabled?: boolean;
     testScenario?: CollabTestScenario;
     discardExisting?: boolean;
   },
@@ -1575,6 +1680,9 @@ export async function startCollaborationRun(
         minRounds: options.minRounds,
         maxRounds: options.maxRounds || DEPTH_PRESETS[chosenDepth].maxRounds,
         tokenBudget: options.tokenBudget,
+        focusedPassesEnabled: options.focusedPassesEnabled,
+        minRoundsMode: options.minRoundsMode,
+        coverageGateEnabled: options.coverageGateEnabled,
       });
       const clampedMax = limits.maxRounds;
       pauseRequests.delete(projectId);
@@ -1608,6 +1716,9 @@ export async function startCollaborationRun(
         min_rounds: limits.minRounds,
         max_rounds: clampedMax,
         engine_rules_version: ENGINE_RULES_VERSION,
+        focused_passes_enabled: limits.focusedPassesEnabled,
+        min_rounds_mode: limits.minRoundsMode,
+        coverage_gate_enabled: limits.coverageGateEnabled,
         token_budget: limits.tokenBudget,
         token_budget_warned: false,
         current_round: 0, // Set only when a round is actually created (L-03)
@@ -2078,6 +2189,7 @@ async function executeCollaborationLoopInner(
           outcome: null,
           status: ENGINE_ROUND_STATUS.IN_PROGRESS,
           step: 'agent_turns',
+          kind: 'normal',
           end_reason: null,
           max_rounds: state.max_rounds,
           skipped_agents: state.skipped_agents,
@@ -2917,6 +3029,717 @@ async function executeCollaborationLoopInner(
         }
       }
 
+      // STEP 1c (focused_turns): lean focused-pass round with 1 (coverage) or up to 2 agents
+      if (round.step === 'focused_turns') {
+        const lens: FocusedPassLens = isFocusedPassLens(round.lens) ? round.lens : 'coverage';
+        const lensLabel = formatFocusedPassLensLabel(lens);
+        const savedIds = round.focus_agent_ids ?? [];
+        let focusAgents = savedIds
+          .map((id) => readyAgents.find((a) => a.id === id))
+          .filter((a): a is AgentRecord => Boolean(a));
+        if (focusAgents.length === 0) {
+          const prevFocused = getLastFocusedRound(
+            allRounds.filter((r) => r.number < round!.number)
+          );
+          focusAgents = selectFocusedPassAgents(
+            readyAgents,
+            lens,
+            prevFocused?.focus_agent_ids ?? []
+          );
+        }
+        const completedAgentIds = new Set(round.agent_outputs.map((o) => o.agent_id));
+
+        for (let idx = 0; idx < focusAgents.length; idx += 1) {
+          const agent = focusAgents[idx];
+          if (completedAgentIds.has(agent.id)) continue;
+
+          if (pauseRequests.has(projectId)) {
+            pauseRequests.delete(projectId);
+            appendTickerEvent(projectId, 'Review paused', 'done', {
+              key: 'pause-req',
+              setLiveStatus: false,
+            });
+            state = withPersistedTicker({
+              ...state,
+              status: 'paused',
+              interrupted: false,
+              pause_requested: false,
+              current_agent_id: null,
+              current_agent_name: null,
+            });
+            const discarded = await saveRunStateIfRunning(projectId, state);
+            if (discarded) return discarded;
+            await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+            return state;
+          }
+
+          const latestState = await getRunState(projectId);
+          if (signal.aborted || stopRequests.has(projectId) || latestState.status !== 'running') {
+            return latestState;
+          }
+
+          const ledger = await listLedgerItems(projectId);
+          const model = agent.model_id ? modelsById.get(agent.model_id) : undefined;
+          const contextWindow = resolveContextWindow(model, state.test_mode);
+
+          const turnKey = `focus-r${round.number}-${agent.id}`;
+          await emitStatusAndTicker(
+            projectId,
+            `Round ${round.number}/${state.max_rounds} · Focused pass: ${lens} (${agent.name})...`,
+            `Focused pass: ${lens} (${agent.name})`,
+            'in_progress',
+            callbacks,
+            { key: turnKey, setLiveStatus: true }
+          );
+
+          state = withPersistedTicker({
+            ...latestState,
+            current_round: round.number,
+            current_agent_id: agent.id,
+            current_agent_name: agent.name,
+          });
+          const setAgentDiscarded = await saveRunStateIfRunning(projectId, state);
+          if (setAgentDiscarded) return setAgentDiscarded;
+          await emitStoreUpdate(projectId, ['run_state'], callbacks);
+
+          let rawText = '';
+          let tokensIn = 0;
+          let tokensOut = 0;
+          let tokensThinking = 0;
+          let latencyMs = 0;
+          let modelUsedLabel = '';
+          let activeAgent = agent;
+          let activeModel: ModelRecord | null = model ?? null;
+          let activeMessages: ProviderMessage[] = [];
+          let tokenBreakdown: ModelTokenBreakdownEntry[] = [];
+          let repairInfo: RepairRetryInfo | null = null;
+          let wasTruncated = false;
+          let thoughtOnly = false;
+          let lastBudgetUsed = 0;
+          let lastTokensOut = 0;
+          let lastTokensThinking = 0;
+
+          const buildFocusedForModel = (
+            targetModel: ModelRecord | null,
+            handoff: CallAgentModelHandoff | null
+          ) => {
+            const win = resolveContextWindow(targetModel, state.test_mode);
+            const built = buildFocusedPassContext({
+              agent: activeAgent,
+              tagsById,
+              agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
+              approvedReq,
+              ledger,
+              latestSummary: prevRound?.summary ?? '',
+              lens,
+              roundNumber: round!.number,
+              maxRounds: state.max_rounds,
+              contextWindow: win,
+              handoff: handoff
+                ? {
+                    previousModelName: handoff.fromModelName,
+                    step: 'agent_turn',
+                    agentOwnOutputs: [],
+                  }
+                : null,
+            });
+            if (!built.ok) return { ok: false as const, error: built.error };
+            return {
+              ok: true as const,
+              messages: built.messages,
+              contextWindow: win,
+              brief: {
+                estimated_tokens: built.trim.estimatedTokens,
+                context_window: built.trim.contextWindow,
+                trimmed_sections: built.trim.trimmedSections,
+              },
+            };
+          };
+
+          if (state.test_mode) {
+            const built = buildFocusedForModel(model ?? null, null);
+            if (!built.ok) {
+              markTickerItemState(projectId, turnKey, 'problem', `${agent.name} paused`);
+              state = withPersistedTicker({
+                ...state,
+                status: 'paused',
+                paused_error: {
+                  agent_id: agent.id,
+                  agent_name: agent.name,
+                  kind: 'agent',
+                  model_id: model?.id ?? null,
+                  model_name: model?.display_name ?? 'Unassigned',
+                  error_type: 'bad_request',
+                  message: built.error,
+                  at: Date.now(),
+                },
+              });
+              const discarded = await saveRunStateIfRunning(projectId, state);
+              if (discarded) return discarded;
+              await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+              return state;
+            }
+            activeMessages = built.messages;
+            const slept = await sleepAbortable(40, signal);
+            if (!slept || stopRequests.has(projectId)) return getRunState(projectId);
+            const simulated = generateTestFocusedPassResponse({
+              roundNumber: round.number,
+              lens,
+              approvedReq,
+              ledger,
+            });
+            rawText = simulated.rawText;
+            tokensIn = simulated.tokensIn;
+            tokensOut = simulated.tokensOut;
+            latencyMs = simulated.latencyMs;
+            modelUsedLabel = `Test Stand-In (focused:${lens})`;
+          } else {
+            const canSwapGuard = async () => {
+              if (signal.aborted || stopRequests.has(projectId)) return false;
+              const fresh = await getRunState(projectId);
+              return fresh.status === 'running';
+            };
+            const getSwapState = async () => {
+              const fresh = await getRunState(projectId);
+              return {
+                swapCount: fresh.swap_count ?? 0,
+                confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+              };
+            };
+            const makeFocusedCallOpts = (
+              targetAgent: AgentRecord,
+              targetModel: ModelRecord | null,
+              maxTok: number,
+              thinkingEffort?: import('@/providers/types').ThinkingEffort,
+              disableFailover = false
+            ) => ({
+              agent: targetAgent,
+              initialModel: targetModel,
+              round: round!.number,
+              step: 'agent_turn' as const,
+              temperature: 0.3,
+              maxTokens: resolveOutputMaxTokens(maxTok, targetModel),
+              ...(thinkingEffort ? { thinkingEffort } : {}),
+              ...(disableFailover ? { disableFailover: true } : {}),
+              signal,
+              onStatus: (msg: string) => {
+                updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                safeCallStatus(callbacks.onStatus, msg);
+              },
+              onTicker: (label: string, tState: import('@/db/types').CollabTickerState, opts?: { key?: string; setLiveStatus?: boolean }) => {
+                appendTickerEvent(projectId, label, tState, opts);
+              },
+              buildRequest: (m: ModelRecord, handoff: CallAgentModelHandoff | null) => {
+                const b = buildFocusedForModel(m, handoff);
+                if (b.ok) {
+                  activeMessages = b.messages;
+                }
+                return b;
+              },
+              getMinimumContextTokens: () => 256,
+              canSwapGuard: disableFailover ? undefined : canSwapGuard,
+              getSwapState: disableFailover ? undefined : getSwapState,
+              getRunFailedModels: disableFailover
+                ? undefined
+                : async () => (await getRunState(projectId)).tried_failed_models ?? {},
+              onModelFailedInRun: disableFailover
+                ? undefined
+                : (mId: string, entry: RunFailedModelEntry) =>
+                    recordFailedModelInRun(projectId, mId, entry),
+              onSwap: async (event: Parameters<NonNullable<Parameters<typeof callAgentModel>[0]['onSwap']>>[0]) => {
+                modelsById.set(event.toModel.id, event.toModel);
+                activeAgent = event.swap.agent_id === activeAgent.id
+                  ? { ...activeAgent, model_id: event.toModel.id }
+                  : activeAgent;
+                agentsById.set(activeAgent.id, activeAgent);
+                const next = await handleRunModelSwap(projectId, round!.number, 'agent_turn', event, callbacks);
+                if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+              },
+              deps: {
+                invokeModel: callModel,
+                hasModelKey: defaultHasModelKey,
+                commitSwap: makeCommitRunModelSwap(projectId, round!.number, 'agent_turn'),
+                sleep: sleepAbortable,
+              },
+            });
+
+            const retryRes = await executeWithTruncationRetries({
+              stepKind: 'agent_turn',
+              stepLabel: `${agent.name} focused pass (${lens})`,
+              agent: activeAgent,
+              initialModel: activeModel,
+              allowRetries: !state.test_mode,
+              isAborted: () => Boolean(signal.aborted || stopRequests.has(projectId)),
+              onStatus: (msg) => {
+                updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                safeCallStatus(callbacks.onStatus, msg);
+              },
+              onTicker: (label, tState, opts) => {
+                appendTickerEvent(projectId, label, tState, opts);
+              },
+              tickerKey: `trunc-focus-r${round.number}-${agent.id}`,
+              invokeAttempt: async ({ agent: attemptAgent, model: attemptModel, maxTokens, thinkingEffort, disableFailover }) =>
+                callAgentModel(
+                  makeFocusedCallOpts(attemptAgent, attemptModel, maxTokens, thinkingEffort, disableFailover)
+                ),
+            });
+
+            if (retryRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+              return getRunState(projectId);
+            }
+            if (retryRes.kind === 'error') {
+              return pauseRunForWrapperResult(projectId, state, activeAgent, retryRes.failure, callbacks, {
+                in: retryRes.tokensIn,
+                out: retryRes.tokensOut,
+                thinking: retryRes.tokensThinking,
+              });
+            }
+
+            activeAgent = retryRes.agent;
+            activeModel = retryRes.model;
+            agentsById.set(activeAgent.id, activeAgent);
+            rawText = retryRes.rawText;
+            tokensIn = retryRes.tokensIn;
+            tokensOut = retryRes.tokensOut;
+            tokensThinking = retryRes.tokensThinking;
+            latencyMs = retryRes.latencyMs;
+            modelUsedLabel = retryRes.modelUsedLabel;
+            wasTruncated = retryRes.wasTruncated;
+            thoughtOnly = retryRes.thoughtOnly;
+            lastBudgetUsed = retryRes.budgetUsed;
+            lastTokensOut = retryRes.lastTokensOut;
+            lastTokensThinking = retryRes.lastTokensThinking;
+            tokenBreakdown = retryRes.tokenBreakdown;
+            void contextWindow;
+          }
+
+          if (signal.aborted || stopRequests.has(projectId)) {
+            return getRunState(projectId);
+          }
+
+          const coverageRequirementParts =
+            lens === 'coverage' ? listRequirementParts(approvedReq.content) : undefined;
+          const coverageValidLedgerIds =
+            lens === 'coverage' ? getValidCoverageLedgerIds(ledger) : undefined;
+          const focusedValidationOpts = {
+            allowSignOff: false,
+            isFocusedPass: true,
+            focusedLens: lens,
+            ...(coverageRequirementParts !== undefined
+              ? { requirementParts: coverageRequirementParts }
+              : {}),
+            ...(coverageValidLedgerIds !== undefined
+              ? { validLedgerIds: coverageValidLedgerIds }
+              : {}),
+          };
+          let validation = parseAndValidateAgentTurn(rawText, focusedValidationOpts);
+          if (!validation.ok && !state.test_mode && activeModel && !wasTruncated && !thoughtOnly) {
+            const originalModelLabel = modelUsedLabel;
+            const repairSchemaNote =
+              lens === 'coverage'
+                ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[] }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs; every "partial"/"not_covered" entry requires at least one gap proposal in "proposals"; "no_findings": true is allowed ONLY when every entry is "covered" with valid IDs (no "sign_off", no prose, no markdown fences).'
+                : 'Return ONLY corrected valid JSON matching the Focused Pass Protocol schema: either at least one objection or proposal, OR `"no_findings": true` (no `"sign_off"`, no prose, no markdown fences).';
+            const repairHeader = [
+              wrapUntrustedData('JSON Schema Validation Errors', `- ${validation.errors.join('\n- ')}`),
+              '',
+              repairSchemaNote,
+              '',
+            ].join('\n');
+            const repairBudget =
+              activeModel.provider_type === 'gemini'
+                ? resolveOutputMaxTokens(GEMINI_AGENT_TURN_MAX_TOKENS, activeModel)
+                : getEscalatedOutputMaxTokens(1_800, 1, activeModel);
+            const repairRes = await callAgentModel({
+              agent: activeAgent,
+              initialModel: activeModel,
+              round: round.number,
+              step: 'agent_turn',
+              temperature: 0,
+              maxTokens: repairBudget,
+              thinkingEffort: getThinkingEffortForAttempt(
+                activeModel.provider_type,
+                activeModel.model_id,
+                0
+              ),
+              signal,
+              onStatus: (msg) => {
+                updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                safeCallStatus(callbacks.onStatus, msg);
+              },
+              onTicker: (label, tState, opts) => {
+                appendTickerEvent(projectId, label, tState, opts);
+              },
+              buildRequest: (targetModel) => {
+                const win = resolveContextWindow(targetModel, false);
+                const sys = activeMessages[0]?.content ?? '';
+                const maxRawChars = computeRepairRawCharLimit(win, sys, repairHeader);
+                const wrappedRaw = wrapUntrustedData('Previous Output', rawText.slice(0, maxRawChars));
+                return {
+                  ok: true as const,
+                  messages: [
+                    activeMessages[0],
+                    { role: 'user', content: `${repairHeader}${wrappedRaw}` },
+                  ],
+                  brief: {
+                    estimated_tokens: Math.ceil((sys.length + repairHeader.length + wrappedRaw.length) / 4),
+                    context_window: win,
+                    trimmed_sections: rawText.length > maxRawChars ? ['truncated raw output quote'] : [],
+                  },
+                };
+              },
+              getMinimumContextTokens: () => 256,
+              canSwapGuard: async () => {
+                if (signal.aborted || stopRequests.has(projectId)) return false;
+                const fresh = await getRunState(projectId);
+                return fresh.status === 'running';
+              },
+              getSwapState: async () => {
+                const fresh = await getRunState(projectId);
+                return {
+                  swapCount: fresh.swap_count ?? 0,
+                  confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+                };
+              },
+              getRunFailedModels: async () => (await getRunState(projectId)).tried_failed_models ?? {},
+              onModelFailedInRun: (mId, entry) => recordFailedModelInRun(projectId, mId, entry),
+              onSwap: async (event) => {
+                modelsById.set(event.toModel.id, event.toModel);
+                activeAgent = { ...activeAgent, model_id: event.toModel.id };
+                agentsById.set(activeAgent.id, activeAgent);
+                const next = await handleRunModelSwap(projectId, round!.number, 'agent_turn', event, callbacks);
+                if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+              },
+              deps: {
+                hasModelKey: defaultHasModelKey,
+                commitSwap: makeCommitRunModelSwap(projectId, round.number, 'agent_turn'),
+                sleep: sleepAbortable,
+              },
+            });
+            if (repairRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+              return getRunState(projectId);
+            }
+            if (repairRes.kind !== 'ok') {
+              return pauseRunForWrapperResult(projectId, state, activeAgent, repairRes, callbacks, {
+                in: tokensIn,
+                out: tokensOut,
+                thinking: tokensThinking,
+              });
+            }
+            const repThinking = repairRes.result.usage.thinkingTokens ?? 0;
+            rawText = repairRes.result.text;
+            tokensIn += repairRes.result.usage.inputTokens;
+            tokensOut += repairRes.result.usage.outputTokens;
+            tokensThinking += repThinking;
+            lastTokensOut = repairRes.result.usage.outputTokens;
+            lastTokensThinking = repThinking;
+            lastBudgetUsed = repairBudget;
+            latencyMs += repairRes.result.latencyMs;
+            modelUsedLabel = repairRes.result.modelDisplayName;
+            wasTruncated = Boolean(repairRes.result.truncated);
+            repairInfo = {
+              original_model: originalModelLabel,
+              repair_model: repairRes.result.modelDisplayName,
+              reason: wasTruncated ? 'truncated' : 'invalid_json',
+            };
+            appendTokenBreakdown(
+              tokenBreakdown,
+              repairRes.result.modelDisplayName,
+              repairRes.result.usage.inputTokens,
+              repairRes.result.usage.outputTokens,
+              'repair',
+              repThinking
+            );
+            validation = parseAndValidateAgentTurn(rawText, focusedValidationOpts);
+          }
+
+          const finalValidationError = validation.ok
+            ? null
+            : wasTruncated
+              ? buildTruncationPauseMessage({
+                  stepLabel: `${agent.name} focused pass (${lens})`,
+                  budgetUsed: lastBudgetUsed,
+                  tokensOut: lastTokensOut,
+                  tokensThinking: lastTokensThinking,
+                  thoughtOnly,
+                })
+              : validation.errors.join(' ');
+
+          const primaryTagName = agent.primary_tag
+            ? tagsById.get(agent.primary_tag)?.name ?? agent.primary_tag
+            : null;
+
+          const outputRec: RoundAgentOutputRecord = {
+            agent_id: agent.id,
+            agent_name: agent.name,
+            primary_tag: primaryTagName,
+            position: agent.position,
+            model_used: modelUsedLabel,
+            tokens_in: tokensIn,
+            tokens_out: tokensOut,
+            ...(tokensThinking > 0 ? { tokens_thinking: tokensThinking } : {}),
+            latency_ms: latencyMs,
+            status: validation.ok ? 'valid' : 'invalid',
+            validation_error: finalValidationError,
+            raw_response: rawText,
+            output: validation.ok ? validation.output : null,
+            created_at: Date.now(),
+            ...(repairInfo ? { repair_info: repairInfo } : {}),
+            ...(tokenBreakdown.length > 0 ? { token_breakdown: tokenBreakdown } : {}),
+          };
+
+          const transcriptMsg: MessageRecord = {
+            id: `msg-${crypto.randomUUID()}`,
+            project_id: projectId,
+            channel: 'agent_discussion',
+            author: 'agent',
+            author_agent_id: agent.id,
+            author_name: agent.name,
+            author_primary_tag: primaryTagName,
+            turn_phase: 'focused',
+            content: validation.ok
+              ? renderAgentTurnTranscript(validation.output)
+              : `Invalid focused-pass response — skipped for round ${round.number} (${lensLabel}) (blocks early exit).\nError: ${finalValidationError}`,
+            raw_response: rawText,
+            round: round.number,
+            model_used: modelUsedLabel,
+            tokens_in: tokensIn,
+            tokens_out: tokensOut,
+            ...(tokensThinking > 0 ? { tokens_thinking: tokensThinking } : {}),
+            latency_ms: latencyMs,
+            invalid_turn: !validation.ok,
+            created_at: Date.now(),
+            attachment_ids: [],
+            ...(repairInfo ? { repair_info: repairInfo } : {}),
+            ...(tokenBreakdown.length > 0 ? { token_breakdown: tokenBreakdown } : {}),
+          };
+
+          const nextPosition = focusAgents[idx + 1]?.position ?? agent.position + 1;
+          round = {
+            ...round,
+            agent_outputs: [...round.agent_outputs, outputRec],
+            next_agent_position: nextPosition,
+          };
+          const nextRunThinking = (state.tokens_thinking ?? 0) + tokensThinking;
+          state = {
+            ...state,
+            tokens_in: state.tokens_in + tokensIn,
+            tokens_out: state.tokens_out + tokensOut,
+            ...(nextRunThinking > 0 ? { tokens_thinking: nextRunThinking } : {}),
+          };
+          markTickerItemState(
+            projectId,
+            turnKey,
+            validation.ok ? 'done' : 'problem',
+            validation.ok
+              ? `Focused pass: ${lens} (${agent.name} done)`
+              : `Focused pass: ${lens} (${agent.name} skipped)`
+          );
+          state = withPersistedTicker(state);
+
+          let turnDiscarded: CollabRunRecord | null = null;
+          await db.transaction('rw', [db.rounds, db.messages, db.settings], async () => {
+            const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+            const fresh = parseStoredRunState(projectId, freshRaw?.value);
+            if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+              turnDiscarded = fresh ?? createIdleRunState(projectId);
+              return;
+            }
+            await db.rounds.put(round!);
+            await putDiscussionMessageInTx(projectId, transcriptMsg);
+            const now = Date.now();
+            await db.settings.put({
+              key: collabRunSettingKey(projectId),
+              value: JSON.stringify({ ...state, updated_at: now }),
+              updated_at: now,
+            });
+          });
+          if (turnDiscarded) return turnDiscarded;
+          await emitStoreUpdate(projectId, ['rounds', 'messages', 'run_state'], callbacks);
+        }
+
+        // All focused-pass agents complete: skip orchestrator if everyone returned no_findings
+        if (isFocusedPassAllNoFindings(round)) {
+          const ledger = await listLedgerItems(projectId);
+          const emptySummary = buildEmptyFocusedSummary(lens);
+          const emptyProgress = buildEmptyFocusedProgress(ledger);
+          const completedRound: RoundRecord = {
+            ...round,
+            summary: emptySummary,
+            status: ENGINE_ROUND_STATUS.COMPLETE,
+            step: 'complete',
+            new_objection_severities: [],
+            progress: emptyProgress,
+            completed_at: Date.now(),
+          };
+
+          const roundsForExit = [
+            ...allRounds.filter((r) => r.number !== completedRound.number),
+            completedRound,
+          ].sort((a, b) => a.number - b.number);
+
+          const runExitOptions = resolveRunExitOptions(state);
+          const effectiveMinRounds = runExitOptions.minRounds ?? 1;
+          const focusedPassesEnabled = isRunFocusedPassesEnabled(state);
+          const coverageGateEnabled = isRunCoverageGateEnabled(state);
+          const minRoundsMode = getRunMinRoundsMode(state);
+          const tokenBudget =
+            typeof state.token_budget === 'number' && state.token_budget > 0
+              ? state.token_budget
+              : 0;
+          const usedTokens = totalRunTokens(state);
+          const budgetExhausted = tokenBudget > 0 && usedTokens >= tokenBudget;
+
+          let nextFocusedRound: RoundRecord | null = null;
+          let endDecision: ReturnType<typeof evaluateExit> | null = null;
+
+          if (budgetExhausted) {
+            endDecision = {
+              end: true,
+              reason: 'budget_reached',
+              converged: true,
+              deadlockedObjectionIds: [],
+              explanation: `Reached token budget (${usedTokens.toLocaleString()} / ${tokenBudget.toLocaleString()} tokens).`,
+            };
+          } else if (
+            focusedPassesEnabled &&
+            minRoundsMode === 'strict' &&
+            completedRound.number < effectiveMinRounds &&
+            completedRound.number < state.max_rounds
+          ) {
+            nextFocusedRound = buildNextFocusedRoundRecord(
+              projectId,
+              state,
+              roundsForExit,
+              readyAgents,
+              false
+            );
+          } else if (
+            coverageGateEnabled &&
+            !hasCompletedCoveragePass(roundsForExit) &&
+            completedRound.number < state.max_rounds
+          ) {
+            nextFocusedRound = buildNextFocusedRoundRecord(
+              projectId,
+              state,
+              roundsForExit,
+              readyAgents,
+              true
+            );
+          } else if (
+            focusedPassesEnabled &&
+            minRoundsMode === 'soft' &&
+            completedRound.number < effectiveMinRounds
+          ) {
+            endDecision = evaluateExit(ledger, roundsForExit, completedRound.number, state.max_rounds, {
+              ...runExitOptions,
+              minRoundsWaived: true,
+              minRoundsWaivedExplanation: `Focused pass (${lens}) found nothing new; ended before the minimum of ${effectiveMinRounds} rounds.`,
+            });
+          } else {
+            endDecision = evaluateExit(
+              ledger,
+              roundsForExit,
+              completedRound.number,
+              state.max_rounds,
+              runExitOptions
+            );
+          }
+
+          if (endDecision?.end && endDecision.reason) {
+            completedRound.outcome = endDecision.reason;
+            completedRound.end_reason = endDecision.reason;
+          }
+
+          const coverageLine = getRoundCoverageCheckLine(
+            completedRound,
+            completedRound.lens === 'coverage'
+              ? getListedCoveragePartIds(approvedReq.content).length
+              : undefined
+          );
+          const emptySummaryContent = coverageLine
+            ? `${emptySummary}\n${coverageLine}`
+            : emptySummary;
+          const summaryMsg = buildDiscussionEventMessage(
+            projectId,
+            completedRound.number,
+            'round_summary',
+            emptySummaryContent
+          );
+
+          let nextRoundDiscarded: CollabRunRecord | null = null;
+          await db.transaction('rw', [db.rounds, db.messages, db.settings], async () => {
+            const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+            const fresh = parseStoredRunState(projectId, freshRaw?.value);
+            if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+              nextRoundDiscarded = fresh ?? createIdleRunState(projectId);
+              return;
+            }
+            await db.rounds.put(completedRound);
+            await putDiscussionMessageInTx(projectId, summaryMsg);
+            if (nextFocusedRound) {
+              appendTickerEvent(projectId, `Focused pass: ${nextFocusedRound.lens}`, 'done', {
+                key: `round-start-${nextFocusedRound.number}`,
+                setLiveStatus: true,
+              });
+              await db.rounds.put(nextFocusedRound);
+              state = withPersistedTicker({
+                ...state,
+                current_round: nextFocusedRound.number,
+                current_agent_id: null,
+                current_agent_name: null,
+              });
+            } else {
+              state = withPersistedTicker({
+                ...state,
+                current_agent_id: null,
+                current_agent_name: null,
+              });
+            }
+            const now = Date.now();
+            await db.settings.put({
+              key: collabRunSettingKey(projectId),
+              value: JSON.stringify({ ...state, updated_at: now }),
+              updated_at: now,
+            });
+          });
+          if (nextRoundDiscarded) return nextRoundDiscarded;
+
+          if (endDecision?.end && endDecision.reason) {
+            const ended = await finalizeRun(
+              state,
+              endDecision.reason,
+              endDecision.explanation,
+              endDecision.deadlockedObjectionIds,
+              completedRound.number,
+              { requireRunning: true }
+            );
+            await emitStoreUpdate(
+              projectId,
+              ['ledger', 'rounds', 'messages', 'run_state', 'workspace'],
+              callbacks
+            );
+            return ended;
+          }
+
+          await emitStoreUpdate(projectId, ['rounds', 'messages', 'run_state'], callbacks);
+          continue;
+        }
+
+        // Findings (or invalid turn) produced: advance to orchestrator_update (no cross-review)
+        let focusStepDiscarded: CollabRunRecord | null = null;
+        await db.transaction('rw', [db.rounds, db.settings], async () => {
+          const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+          const fresh = parseStoredRunState(projectId, freshRaw?.value);
+          if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+            focusStepDiscarded = fresh ?? createIdleRunState(projectId);
+            return;
+          }
+          round = { ...round!, step: 'orchestrator_update' };
+          await db.rounds.put(round);
+        });
+        if (focusStepDiscarded) return focusStepDiscarded;
+      }
+
       // Check pause request before orchestrator update
       if (pauseRequests.has(projectId)) {
         pauseRequests.delete(projectId);
@@ -3552,12 +4375,23 @@ async function executeCollaborationLoopInner(
           finalLedger
         );
 
+        const roundHistoryEntries = finalLedger.flatMap((item) =>
+          (item.history ?? []).filter((h) => h.round === round!.number)
+        );
+        const roundProgress = computeRoundProgress(
+          round.number,
+          ledger,
+          finalLedger,
+          roundHistoryEntries
+        );
+
         const updatedRound: RoundRecord = {
           ...round,
           summary: validation.rollingSummary,
           status: ENGINE_ROUND_STATUS.COMPLETE,
           step: 'complete',
           new_objection_severities: allNewObjections.map((o) => o.severity),
+          progress: roundProgress,
           ...(combinedCoverageNote ? { coverage_note: combinedCoverageNote } : {}),
           ...(consistencyNote ? { consistency_note: consistencyNote } : {}),
           raw_response: rawText,
@@ -3569,12 +4403,20 @@ async function executeCollaborationLoopInner(
           updatedRound,
         ].sort((a, b) => a.number - b.number);
 
+        const coverageGateExhausted =
+          updatedRound.kind === 'focused' &&
+          updatedRound.lens === 'coverage' &&
+          isCoverageGateExhaustedWithoutValidCheck(roundsForExit);
+        const runExitOptions = resolveRunExitOptions(state);
         const exitEval = evaluateExit(
           finalLedger,
           roundsForExit,
           updatedRound.number,
           state.max_rounds,
-          resolveRunExitOptions(state)
+          {
+            ...runExitOptions,
+            ...(coverageGateExhausted ? { allowExhaustedCoverageGateInvalid: true } : {}),
+          }
         );
 
         let effectiveEnd = exitEval;
@@ -3591,8 +4433,65 @@ async function executeCollaborationLoopInner(
           ? state.token_budget
           : 0;
         const usedTokens = totalRunTokens(nextRunTokensState);
+        const budgetExhausted = tokenBudget > 0 && usedTokens >= tokenBudget;
 
-        if (!effectiveEnd.end && effectiveEnd.blockedReason) {
+        const MAX_STALL_RULINGS_PER_RUN = 2;
+        const stallRulingEnabled = isStallRulingEnabled(state.depth);
+        const rulingsUsed =
+          typeof state.stall_rulings_used === 'number'
+            ? state.stall_rulings_used
+            : allRounds.filter((r) => r.stall_ruling_applied).length;
+
+        let enterStallRuling = false;
+        if (stallRulingEnabled) {
+          const stall = detectStall(roundsForExit, finalLedger, updatedRound.number, {
+            ...runExitOptions,
+            maxRounds: state.max_rounds,
+            stallRulingEnabled: true,
+          });
+          if (stall.stalled) {
+            if (
+              updatedRound.number < state.max_rounds &&
+              !budgetExhausted &&
+              rulingsUsed < MAX_STALL_RULINGS_PER_RUN
+            ) {
+              enterStallRuling = true;
+              updatedRound.status = ENGINE_ROUND_STATUS.IN_PROGRESS;
+              updatedRound.step = 'stall_ruling';
+              updatedRound.completed_at = null;
+              effectiveEnd = {
+                end: false,
+                reason: null,
+                converged: false,
+                deadlockedObjectionIds: [],
+                explanation: `Stall detected (${stall.reason}): running Orchestrator ruling before round ${updatedRound.number + 1}.`,
+              };
+            } else if (!effectiveEnd.end && rulingsUsed >= MAX_STALL_RULINGS_PER_RUN) {
+              effectiveEnd = {
+                end: true,
+                reason: 'deadlock',
+                converged: false,
+                deadlockedObjectionIds: stall.itemIds,
+                explanation: `Deadlock persisted after ${MAX_STALL_RULINGS_PER_RUN} Orchestrator stall rulings on item(s): ${stall.itemIds.join(', ')}.`,
+              };
+            }
+          } else if (
+            effectiveEnd.reason === 'deadlock' &&
+            updatedRound.number < state.max_rounds &&
+            !budgetExhausted
+          ) {
+            // Recently ruled items are excluded from stall detection for their cooldown window.
+            effectiveEnd = {
+              end: false,
+              reason: null,
+              converged: exitEval.converged,
+              deadlockedObjectionIds: [],
+              explanation: `Continuing to round ${updatedRound.number + 1} of ${state.max_rounds}: recently ruled item(s) given time to be addressed.`,
+            };
+          }
+        }
+
+        if (!enterStallRuling && !effectiveEnd.end && effectiveEnd.blockedReason) {
           updatedRound.exit_blocked_reason = effectiveEnd.blockedReason;
           const count = effectiveEnd.openItemCount ?? 0;
           const hasSignOffPart = /sign-off/i.test(effectiveEnd.blockedReason);
@@ -3608,11 +4507,12 @@ async function executeCollaborationLoopInner(
           });
         }
 
-        if (!effectiveEnd.end && tokenBudget > 0) {
-          if (usedTokens >= tokenBudget) {
+        if (!enterStallRuling && !effectiveEnd.end && tokenBudget > 0) {
+          if (budgetExhausted) {
             effectiveEnd = {
               end: true,
               reason: 'budget_reached',
+              converged: exitEval.converged,
               deadlockedObjectionIds: [],
               explanation: `Reached token budget (${usedTokens.toLocaleString()} / ${tokenBudget.toLocaleString()} tokens).`,
             };
@@ -3631,7 +4531,85 @@ async function executeCollaborationLoopInner(
           }
         }
 
-        if (effectiveEnd.end && effectiveEnd.reason) {
+        let nextFocusedRound: RoundRecord | null = null;
+        let emitCoverageFailedWarning = false;
+        const effectiveMinRounds = runExitOptions.minRounds ?? 1;
+        const focusedPassesEnabled = isRunFocusedPassesEnabled(state);
+        const coverageGateEnabled = isRunCoverageGateEnabled(state);
+        const invalidCoveragePassAttempt =
+          updatedRound.kind === 'focused' &&
+          updatedRound.lens === 'coverage' &&
+          !isValidCoveragePassRound(updatedRound);
+        if (invalidCoveragePassAttempt && coverageGateExhausted) {
+          emitCoverageFailedWarning = true;
+          appendTickerEvent(projectId, COVERAGE_CHECK_FAILED_WARNING, 'problem', {
+            key: 'coverage-check-failed',
+            setLiveStatus: false,
+          });
+        }
+        if (!enterStallRuling && !budgetExhausted) {
+          if (
+            coverageGateEnabled &&
+            invalidCoveragePassAttempt &&
+            countCompletedCoveragePassRounds(roundsForExit) < MAX_COVERAGE_GATE_PASSES &&
+            updatedRound.number < state.max_rounds
+          ) {
+            // Invalid coverage pass does not satisfy the gate; retry once (max 2 coverage passes).
+            nextFocusedRound = buildNextFocusedRoundRecord(
+              projectId,
+              state,
+              roundsForExit,
+              readyAgents,
+              true
+            );
+            effectiveEnd = {
+              end: false,
+              reason: null,
+              converged: exitEval.converged,
+              deadlockedObjectionIds: [],
+              explanation: `Coverage pass did not produce a valid coverage_check; scheduling retry coverage pass (round ${nextFocusedRound.number}).`,
+            };
+          } else if (
+            !effectiveEnd.end &&
+            focusedPassesEnabled &&
+            exitEval.converged &&
+            updatedRound.number < effectiveMinRounds &&
+            updatedRound.number < state.max_rounds
+          ) {
+            // Rule 2a: converged before minimum rounds -> next round is a lean focused pass
+            nextFocusedRound = buildNextFocusedRoundRecord(
+              projectId,
+              state,
+              roundsForExit,
+              readyAgents,
+              false
+            );
+          } else if (
+            effectiveEnd.end &&
+            effectiveEnd.reason === 'early_exit' &&
+            coverageGateEnabled &&
+            !hasCompletedCoveragePass(roundsForExit) &&
+            updatedRound.number < state.max_rounds
+          ) {
+            // Rule 2b: coverage gate -> require a completed coverage pass before early_exit
+            nextFocusedRound = buildNextFocusedRoundRecord(
+              projectId,
+              state,
+              roundsForExit,
+              readyAgents,
+              true
+            );
+            effectiveEnd = {
+              end: false,
+              reason: null,
+              converged: true,
+              deadlockedObjectionIds: [],
+              explanation: `Coverage gate: running a focused coverage pass (round ${nextFocusedRound.number}) before early exit.`,
+            };
+          }
+        }
+
+        if (!enterStallRuling && effectiveEnd.end && effectiveEnd.reason) {
           updatedRound.outcome = effectiveEnd.reason;
           updatedRound.end_reason = effectiveEnd.reason;
         }
@@ -3639,14 +4617,27 @@ async function executeCollaborationLoopInner(
         state = withPersistedTicker({
           ...state,
           ...nextRunTokensState,
+          ...(nextFocusedRound ? { current_round: nextFocusedRound.number } : {}),
           token_budget_warned: nextTokenBudgetWarned,
           current_agent_id: null,
           current_agent_name: null,
         });
 
+        const coverageCheckSummaryLine = getRoundCoverageCheckLine(
+          updatedRound,
+          updatedRound.lens === 'coverage'
+            ? getListedCoveragePartIds(approvedReq.content).length
+            : undefined
+        );
+        const summaryHeading =
+          updatedRound.kind === 'focused' && updatedRound.lens
+            ? `Round ${updatedRound.number} Summary — Focused pass (${updatedRound.lens})`
+            : `Round ${updatedRound.number} Summary`;
         const summaryLines = [
-          `Round ${updatedRound.number} Summary`,
+          summaryHeading,
           validation.rollingSummary,
+          ...(coverageCheckSummaryLine ? [coverageCheckSummaryLine] : []),
+          ...(emitCoverageFailedWarning ? [`Warning: ${COVERAGE_CHECK_FAILED_WARNING}.`] : []),
           '',
           `Ledger changes: ${allAppliedCreates.length} created${allAppliedCreates.length > 0 ? ` (${allAppliedCreates.join(', ')})` : ''} · ${applied.appliedUpdates.length + autoAccepted.acceptedProposalIds.length} updated · ${applied.mergedObjections.length} repeated objection(s) merged.`,
           ...(autoAccepted.acceptedProposalIds.length > 0
@@ -3694,6 +4685,14 @@ async function executeCollaborationLoopInner(
             }
             await db.rounds.put(updatedRound);
             await putDiscussionMessageInTx(projectId, summaryMsg);
+            if (nextFocusedRound) {
+              appendTickerEvent(projectId, `Focused pass: ${nextFocusedRound.lens}`, 'done', {
+                key: `round-start-${nextFocusedRound.number}`,
+                setLiveStatus: true,
+              });
+              await db.rounds.put(nextFocusedRound);
+              state = withPersistedTicker(state);
+            }
             const now = Date.now();
             await db.settings.put({
               key: collabRunSettingKey(projectId),
@@ -3704,6 +4703,15 @@ async function executeCollaborationLoopInner(
         );
         if (orchDiscarded) return orchDiscarded;
 
+        if (enterStallRuling || nextFocusedRound) {
+          await emitStoreUpdate(
+            projectId,
+            ['ledger', 'rounds', 'messages', 'run_state'],
+            callbacks
+          );
+          continue;
+        }
+
         if (effectiveEnd.end && effectiveEnd.reason) {
           const ended = await finalizeRun(
             state,
@@ -3711,6 +4719,719 @@ async function executeCollaborationLoopInner(
             effectiveEnd.explanation,
             effectiveEnd.deadlockedObjectionIds,
             updatedRound.number,
+            { requireRunning: true }
+          );
+          await emitStoreUpdate(
+            projectId,
+            ['ledger', 'rounds', 'messages', 'run_state', 'workspace'],
+            callbacks
+          );
+          return ended;
+        }
+
+        await emitStoreUpdate(
+          projectId,
+          ['ledger', 'rounds', 'messages', 'run_state'],
+          callbacks
+        );
+      }
+
+      // STEP 3: Orchestrator stall ruling (only entered when step === 'stall_ruling')
+      if (round.step === 'stall_ruling') {
+        const preRulingState = await getRunState(projectId);
+        if (signal.aborted || stopRequests.has(projectId) || preRulingState.status !== 'running') {
+          return preRulingState;
+        }
+
+        if (pauseRequests.has(projectId)) {
+          pauseRequests.delete(projectId);
+          appendTickerEvent(projectId, 'Review paused', 'done', {
+            key: 'pause-req',
+            setLiveStatus: false,
+          });
+          state = withPersistedTicker({
+            ...preRulingState,
+            status: 'paused',
+            interrupted: false,
+            pause_requested: false,
+            current_agent_id: null,
+            current_agent_name: null,
+          });
+          const discarded = await saveRunStateIfRunning(projectId, state);
+          if (discarded) return discarded;
+          await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+          return state;
+        }
+
+        const ledger = await listLedgerItems(projectId);
+        const roundsForRuling = [
+          ...allRounds.filter((r) => r.number !== round!.number),
+          round,
+        ].sort((a, b) => a.number - b.number);
+        const stall = detectStall(roundsForRuling, ledger, round.number, {
+          ...resolveRunExitOptions(preRulingState),
+          maxRounds: preRulingState.max_rounds,
+          stallRulingEnabled: isStallRulingEnabled(preRulingState.depth),
+        });
+        const stalledItems = stall.stalled
+          ? stall.itemIds
+              .map((id) => ledger.find((i) => i.id === id))
+              .filter((i): i is LedgerItemRecord => Boolean(i))
+          : [];
+
+        if (!stall.stalled || stalledItems.length === 0) {
+          const completedRound: RoundRecord = {
+            ...round,
+            status: ENGINE_ROUND_STATUS.COMPLETE,
+            step: 'complete',
+            completed_at: round.completed_at ?? Date.now(),
+          };
+          let clearDiscarded: CollabRunRecord | null = null;
+          await db.transaction('rw', [db.rounds, db.settings], async () => {
+            const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+            const fresh = parseStoredRunState(projectId, freshRaw?.value);
+            if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+              clearDiscarded = fresh ?? createIdleRunState(projectId);
+              return;
+            }
+            await db.rounds.put(completedRound);
+          });
+          if (clearDiscarded) return clearDiscarded;
+          await emitStoreUpdate(projectId, ['rounds', 'run_state'], callbacks);
+          continue;
+        }
+
+        const stallReason = stall.reason ?? 'deadlock';
+        const orchModel = orchestrator.model_id ? modelsById.get(orchestrator.model_id) : undefined;
+        const rulingKey = `stall-ruling-r${round.number}`;
+
+        await emitStatusAndTicker(
+          projectId,
+          `Round ${round.number}/${state.max_rounds} · Orchestrator is ruling on stalled items`,
+          'Orchestrator is ruling on stalled items',
+          'in_progress',
+          callbacks,
+          { key: rulingKey, setLiveStatus: true }
+        );
+
+        state = withPersistedTicker({
+          ...preRulingState,
+          current_round: round.number,
+          current_agent_id: orchestrator.id,
+          current_agent_name: orchestrator.name,
+        });
+        const setRulingDiscarded = await saveRunStateIfRunning(projectId, state);
+        if (setRulingDiscarded) return setRulingDiscarded;
+        await emitStoreUpdate(projectId, ['run_state'], callbacks);
+
+        const useFailoverStandIn =
+          state.test_mode && isFailoverTestScenario(state.test_scenario);
+
+        let rawText = '';
+        let tokensIn = 0;
+        let tokensOut = 0;
+        let tokensThinking = 0;
+        let latencyMs = 0;
+        let modelUsedLabel = '';
+        let activeOrchestrator = orchestrator;
+        let activeOrchModel: ModelRecord | null = orchModel ?? null;
+        let activeRulingMessages: ProviderMessage[] = [];
+        let lastRulingRepairInfo: RepairRetryInfo | null = null;
+        let lastRulingTokenBreakdown: ModelTokenBreakdownEntry[] = [];
+
+        const buildForRulingModel = (
+          targetModel: ModelRecord | null,
+          handoff: CallAgentModelHandoff | null
+        ) => {
+          const win = resolveContextWindow(targetModel, state.test_mode && !useFailoverStandIn);
+          const built = buildStallRulingContext({
+            orchestrator: activeOrchestrator,
+            orchestratorPrompt: orchestratorPromptRaw ?? DEFAULT_ORCHESTRATOR_PROMPT,
+            approvedReq,
+            ledger,
+            stalledItems,
+            stallReason,
+            rounds: roundsForRuling,
+            previousSummary: round!.summary || prevRound?.summary || '',
+            roundNumber: round!.number,
+            maxRounds: state.max_rounds,
+            contextWindow: win,
+            handoff: handoff
+              ? {
+                  previousModelName: handoff.fromModelName,
+                  step: 'orchestrator_update',
+                }
+              : null,
+          });
+          if (!built.ok) return { ok: false as const, error: built.error };
+          return {
+            ok: true as const,
+            messages: built.messages,
+            contextWindow: win,
+            brief: {
+              estimated_tokens: built.trim.estimatedTokens,
+              context_window: built.trim.contextWindow,
+              trimmed_sections: built.trim.trimmedSections,
+            },
+          };
+        };
+
+        if (state.test_mode && !useFailoverStandIn) {
+          const built = buildForRulingModel(orchModel ?? null, null);
+          if (!built.ok) {
+            markTickerItemState(projectId, rulingKey, 'problem', 'Stall ruling paused');
+            state = withPersistedTicker({
+              ...state,
+              status: 'paused',
+              paused_error: {
+                agent_id: orchestrator.id,
+                agent_name: orchestrator.name,
+                kind: 'orchestrator',
+                model_id: orchModel?.id ?? null,
+                model_name: orchModel?.display_name ?? 'Unassigned',
+                error_type: 'bad_request',
+                message: built.error,
+                at: Date.now(),
+              },
+            });
+            const discarded = await saveRunStateIfRunning(projectId, state);
+            if (discarded) return discarded;
+            await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+            return state;
+          }
+          activeRulingMessages = built.messages;
+          const slept = await sleepAbortable(40, signal);
+          if (!slept || stopRequests.has(projectId)) return getRunState(projectId);
+          const simulated = generateTestStallRulingResponse({
+            roundNumber: round.number,
+            stalledItems,
+          });
+          rawText = simulated.rawText;
+          tokensIn = simulated.tokensIn;
+          tokensOut = simulated.tokensOut;
+          latencyMs = simulated.latencyMs;
+          modelUsedLabel = `Test Stand-In (${state.test_scenario ?? 'stall_ruling'})`;
+        } else {
+          const makeRulingCallOpts = (
+            targetAgent: AgentRecord,
+            targetModel: ModelRecord | null,
+            maxTok: number,
+            thinkingEffort?: import('@/providers/types').ThinkingEffort,
+            disableFailover = false
+          ) => ({
+            agent: targetAgent,
+            initialModel: targetModel,
+            round: round!.number,
+            step: 'orchestrator_update' as const,
+            temperature: 0.2,
+            maxTokens: resolveOutputMaxTokens(maxTok, targetModel),
+            ...(thinkingEffort ? { thinkingEffort } : {}),
+            ...(disableFailover ? { disableFailover: true } : {}),
+            signal,
+            onStatus: (msg: string) => {
+              updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+              safeCallStatus(callbacks.onStatus, msg);
+            },
+            onTicker: (label: string, tState: import('@/db/types').CollabTickerState, opts?: { key?: string; setLiveStatus?: boolean }) => {
+              appendTickerEvent(projectId, label, tState, opts);
+            },
+            buildRequest: (m: ModelRecord, handoff: CallAgentModelHandoff | null) => {
+              const b = buildForRulingModel(m, handoff);
+              if (b.ok) {
+                activeRulingMessages = b.messages;
+              }
+              return b;
+            },
+            getMinimumContextTokens: (handoff: CallAgentModelHandoff) =>
+              computeMinimumStallRulingHandoffTokens({
+                orchestrator: activeOrchestrator,
+                orchestratorPrompt: orchestratorPromptRaw ?? DEFAULT_ORCHESTRATOR_PROMPT,
+                approvedReq,
+                ledger,
+                stalledItems,
+                stallReason,
+                rounds: roundsForRuling,
+                previousSummary: round!.summary || prevRound?.summary || '',
+                roundNumber: round!.number,
+                maxRounds: state.max_rounds,
+                handoff: {
+                  previousModelName: handoff.fromModelName,
+                  step: 'orchestrator_update',
+                },
+              }),
+            canSwapGuard: disableFailover
+              ? undefined
+              : async () => {
+                  if (signal.aborted || stopRequests.has(projectId)) return false;
+                  const fresh = await getRunState(projectId);
+                  return fresh.status === 'running';
+                },
+            getSwapState: disableFailover
+              ? undefined
+              : async () => {
+                  const fresh = await getRunState(projectId);
+                  return {
+                    swapCount: fresh.swap_count ?? 0,
+                    confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+                  };
+                },
+            getRunFailedModels: disableFailover
+              ? undefined
+              : async () => (await getRunState(projectId)).tried_failed_models ?? {},
+            onModelFailedInRun: disableFailover
+              ? undefined
+              : (mId: string, entry: RunFailedModelEntry) =>
+                  recordFailedModelInRun(projectId, mId, entry),
+            onSwap: async (event: Parameters<NonNullable<Parameters<typeof callAgentModel>[0]['onSwap']>>[0]) => {
+              modelsById.set(event.toModel.id, event.toModel);
+              activeOrchestrator = { ...activeOrchestrator, model_id: event.toModel.id };
+              agentsById.set(activeOrchestrator.id, activeOrchestrator);
+              const next = await handleRunModelSwap(projectId, round!.number, 'orchestrator_update', event, callbacks);
+              if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+            },
+            deps: {
+              invokeModel: callModel,
+              hasModelKey: defaultHasModelKey,
+              commitSwap: makeCommitRunModelSwap(projectId, round!.number, 'orchestrator_update'),
+              sleep: sleepAbortable,
+            },
+          });
+
+          const rulingRetryRes = await executeWithTruncationRetries({
+            stepKind: 'orchestrator_update',
+            stepLabel: 'Orchestrator stall ruling',
+            agent: activeOrchestrator,
+            initialModel: activeOrchModel,
+            allowRetries: !state.test_mode,
+            isAborted: () => Boolean(signal.aborted || stopRequests.has(projectId)),
+            onStatus: (msg) => {
+              updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+              safeCallStatus(callbacks.onStatus, msg);
+            },
+            onTicker: (label, tState, opts) => {
+              appendTickerEvent(projectId, label, tState, opts);
+            },
+            tickerKey: `trunc-ruling-r${round.number}`,
+            invokeAttempt: async ({ agent: attemptAgent, model: attemptModel, maxTokens, thinkingEffort, disableFailover }) =>
+              callAgentModel(
+                makeRulingCallOpts(attemptAgent, attemptModel, maxTokens, thinkingEffort, disableFailover)
+              ),
+          });
+
+          if (rulingRetryRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+            return getRunState(projectId);
+          }
+          if (rulingRetryRes.kind === 'error') {
+            return pauseRunForWrapperResult(projectId, state, activeOrchestrator, rulingRetryRes.failure, callbacks, {
+              in: rulingRetryRes.tokensIn,
+              out: rulingRetryRes.tokensOut,
+              thinking: rulingRetryRes.tokensThinking,
+            });
+          }
+
+          activeOrchestrator = rulingRetryRes.agent;
+          activeOrchModel = rulingRetryRes.model;
+          agentsById.set(activeOrchestrator.id, activeOrchestrator);
+          rawText = rulingRetryRes.rawText;
+          tokensIn = rulingRetryRes.tokensIn;
+          tokensOut = rulingRetryRes.tokensOut;
+          tokensThinking = rulingRetryRes.tokensThinking;
+          latencyMs = rulingRetryRes.latencyMs;
+          modelUsedLabel = rulingRetryRes.modelUsedLabel;
+          let rulingWasTruncated = rulingRetryRes.wasTruncated;
+          const rulingThoughtOnly = rulingRetryRes.thoughtOnly;
+          let rulingLastBudgetUsed = rulingRetryRes.budgetUsed;
+          let rulingLastTokensOut = rulingRetryRes.lastTokensOut;
+          let rulingLastTokensThinking = rulingRetryRes.lastTokensThinking;
+          const rulingTokenBreakdown = rulingRetryRes.tokenBreakdown;
+          let rulingRepairInfo: RepairRetryInfo | null = null;
+
+          let rulingValidation = parseAndValidateStallRuling(rawText, stalledItems);
+          if (!rulingValidation.ok && !state.test_mode && activeOrchModel && !rulingWasTruncated && !rulingThoughtOnly) {
+            const originalModelLabel = modelUsedLabel;
+            await emitStatusAndTicker(
+              projectId,
+              `Round ${round.number}/${state.max_rounds} · Repairing orchestrator stall ruling JSON...`,
+              'Repairing stall ruling',
+              'waiting',
+              callbacks,
+              { key: `repair-ruling-r${round.number}`, setLiveStatus: true }
+            );
+            const repairHeader = [
+              wrapUntrustedData('Stall Ruling Validation Errors', `- ${rulingValidation.errors.join('\n- ')}`),
+              '',
+              'Return ONLY corrected valid JSON matching the Orchestrator Stall-Ruling Protocol.',
+              '',
+            ].join('\n');
+            const rulingRepairBudget =
+              activeOrchModel.provider_type === 'gemini'
+                ? resolveOutputMaxTokens(GEMINI_ORCH_UPDATE_MAX_TOKENS, activeOrchModel)
+                : getEscalatedOutputMaxTokens(2_200, 1, activeOrchModel);
+            const repairRes = await callAgentModel({
+              agent: activeOrchestrator,
+              initialModel: activeOrchModel,
+              round: round.number,
+              step: 'orchestrator_update',
+              temperature: 0,
+              maxTokens: rulingRepairBudget,
+              thinkingEffort: getThinkingEffortForAttempt(
+                activeOrchModel.provider_type,
+                activeOrchModel.model_id,
+                0
+              ),
+              signal,
+              onStatus: (msg) => {
+                updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                safeCallStatus(callbacks.onStatus, msg);
+              },
+              onTicker: (label, tState, opts) => {
+                appendTickerEvent(projectId, label, tState, opts);
+              },
+              buildRequest: (targetModel, handoff) => {
+                const win = resolveContextWindow(targetModel, false);
+                const sys = activeRulingMessages[0]?.content ?? '';
+                const maxRawChars = computeRepairRawCharLimit(win, sys, repairHeader);
+                const handoffPrefix = handoff
+                  ? `Handoff notice: taking over ${activeOrchestrator.name} from ${handoff.fromModelName} to repair round ${round!.number} stall ruling.\n\n`
+                  : '';
+                const wrappedRaw = wrapUntrustedData('Previous Output', rawText.slice(0, maxRawChars));
+                return {
+                  ok: true as const,
+                  messages: [
+                    activeRulingMessages[0],
+                    {
+                      role: 'user',
+                      content: `${handoffPrefix}${repairHeader}${wrappedRaw}`,
+                    },
+                  ],
+                  brief: {
+                    estimated_tokens: Math.ceil((sys.length + repairHeader.length + wrappedRaw.length) / 4),
+                    context_window: win,
+                    trimmed_sections: rawText.length > maxRawChars ? ['truncated raw output quote'] : [],
+                  },
+                };
+              },
+              getMinimumContextTokens: () =>
+                Math.ceil(((activeRulingMessages[0]?.content ?? '').length + repairHeader.length + 256) / 4),
+              canSwapGuard: async () => {
+                if (signal.aborted || stopRequests.has(projectId)) return false;
+                const fresh = await getRunState(projectId);
+                return fresh.status === 'running';
+              },
+              getSwapState: async () => {
+                const fresh = await getRunState(projectId);
+                return {
+                  swapCount: fresh.swap_count ?? 0,
+                  confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+                };
+              },
+              getRunFailedModels: async () => (await getRunState(projectId)).tried_failed_models ?? {},
+              onModelFailedInRun: (mId, entry) => recordFailedModelInRun(projectId, mId, entry),
+              onSwap: async (event) => {
+                modelsById.set(event.toModel.id, event.toModel);
+                activeOrchestrator = { ...activeOrchestrator, model_id: event.toModel.id };
+                agentsById.set(activeOrchestrator.id, activeOrchestrator);
+                const next = await handleRunModelSwap(projectId, round!.number, 'orchestrator_update', event, callbacks);
+                if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+              },
+              deps: {
+                hasModelKey: defaultHasModelKey,
+                commitSwap: makeCommitRunModelSwap(projectId, round.number, 'orchestrator_update'),
+                sleep: sleepAbortable,
+              },
+            });
+            if (repairRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+              return getRunState(projectId);
+            }
+            if (repairRes.kind !== 'ok') {
+              return pauseRunForWrapperResult(projectId, state, activeOrchestrator, repairRes, callbacks, {
+                in: tokensIn,
+                out: tokensOut,
+                thinking: tokensThinking,
+              });
+            }
+            const repThinking = repairRes.result.usage.thinkingTokens ?? 0;
+            rawText = repairRes.result.text;
+            tokensIn += repairRes.result.usage.inputTokens;
+            tokensOut += repairRes.result.usage.outputTokens;
+            tokensThinking += repThinking;
+            rulingLastTokensOut = repairRes.result.usage.outputTokens;
+            rulingLastTokensThinking = repThinking;
+            rulingLastBudgetUsed = rulingRepairBudget;
+            latencyMs += repairRes.result.latencyMs;
+            modelUsedLabel = repairRes.result.modelDisplayName;
+            activeOrchModel = repairRes.model;
+            rulingWasTruncated = Boolean(repairRes.result.truncated);
+            rulingRepairInfo = {
+              original_model: originalModelLabel,
+              repair_model: repairRes.result.modelDisplayName,
+              reason: rulingWasTruncated ? 'truncated' : 'invalid_json',
+            };
+            appendTokenBreakdown(
+              rulingTokenBreakdown,
+              repairRes.result.modelDisplayName,
+              repairRes.result.usage.inputTokens,
+              repairRes.result.usage.outputTokens,
+              'repair',
+              repThinking
+            );
+            rulingValidation = parseAndValidateStallRuling(rawText, stalledItems);
+          }
+
+          if (!rulingValidation.ok) {
+            const failDetail = rulingWasTruncated
+              ? buildTruncationPauseMessage({
+                  stepLabel: 'Orchestrator stall ruling',
+                  budgetUsed: rulingLastBudgetUsed,
+                  tokensOut: rulingLastTokensOut,
+                  tokensThinking: rulingLastTokensThinking,
+                  thoughtOnly: rulingThoughtOnly,
+                })
+              : `Orchestrator stall ruling remained invalid after repair retry: ${rulingValidation.errors.join(' ')}`;
+            markTickerItemState(projectId, rulingKey, 'problem', 'Stall ruling failed');
+            const nextRunThinking = (state.tokens_thinking ?? 0) + tokensThinking;
+            state = withPersistedTicker({
+              ...state,
+              tokens_in: state.tokens_in + tokensIn,
+              tokens_out: state.tokens_out + tokensOut,
+              ...(nextRunThinking > 0 ? { tokens_thinking: nextRunThinking } : {}),
+              status: 'paused',
+              paused_error: {
+                agent_id: orchestrator.id,
+                agent_name: orchestrator.name,
+                kind: 'orchestrator',
+                model_id: activeOrchModel?.id ?? null,
+                model_name: modelUsedLabel || 'Unassigned',
+                error_type: rulingWasTruncated ? 'truncated' : 'other',
+                message: failDetail,
+                at: Date.now(),
+              },
+            });
+            const warnMsg = buildDiscussionEventMessage(
+              projectId,
+              round.number,
+              'warning',
+              rulingWasTruncated
+                ? `${failDetail} Run paused.`
+                : `Orchestrator stall ruling failed validation and the run paused.\n${rulingValidation.errors.join(' ')}`,
+              {
+                raw_response: rawText,
+                model_used: modelUsedLabel,
+                tokens_in: tokensIn,
+                tokens_out: tokensOut,
+                ...(tokensThinking > 0 ? { tokens_thinking: tokensThinking } : {}),
+                latency_ms: latencyMs,
+                ...(rulingRepairInfo ? { repair_info: rulingRepairInfo } : {}),
+                ...(rulingTokenBreakdown.length > 0 ? { token_breakdown: rulingTokenBreakdown } : {}),
+              }
+            );
+            let warnDiscarded: CollabRunRecord | null = null;
+            await db.transaction('rw', [db.settings, db.messages], async () => {
+              const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+              const fresh = parseStoredRunState(projectId, freshRaw?.value);
+              if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+                warnDiscarded = fresh ?? createIdleRunState(projectId);
+                return;
+              }
+              const now = Date.now();
+              await db.settings.put({
+                key: collabRunSettingKey(projectId),
+                value: JSON.stringify({ ...state, updated_at: now }),
+                updated_at: now,
+              });
+              await putDiscussionMessageInTx(projectId, warnMsg);
+            });
+            if (warnDiscarded) return warnDiscarded;
+            await emitStoreUpdate(projectId, ['messages', 'run_state', 'workspace'], callbacks);
+            return state;
+          }
+
+          lastRulingRepairInfo = rulingRepairInfo;
+          lastRulingTokenBreakdown = rulingTokenBreakdown;
+        }
+
+        if (signal.aborted || stopRequests.has(projectId)) {
+          return getRunState(projectId);
+        }
+
+        const validation = parseAndValidateStallRuling(rawText, stalledItems);
+        if (!validation.ok) {
+          markTickerItemState(projectId, rulingKey, 'problem', 'Stall ruling failed');
+          state = withPersistedTicker({
+            ...state,
+            tokens_in: state.tokens_in + tokensIn,
+            tokens_out: state.tokens_out + tokensOut,
+            status: 'paused',
+            paused_error: {
+              agent_id: orchestrator.id,
+              agent_name: orchestrator.name,
+              kind: 'orchestrator',
+              model_id: activeOrchModel?.id ?? null,
+              model_name: modelUsedLabel || 'Unassigned',
+              error_type: 'other',
+              message: `Orchestrator stall ruling failed validation: ${validation.errors.join(' ')}`,
+              at: Date.now(),
+            },
+          });
+          const warnMsg = buildDiscussionEventMessage(
+            projectId,
+            round.number,
+            'warning',
+            `Orchestrator stall ruling failed validation and the run paused.\n${validation.errors.join(' ')}`,
+            {
+              raw_response: rawText,
+              model_used: modelUsedLabel,
+              tokens_in: tokensIn,
+              tokens_out: tokensOut,
+              latency_ms: latencyMs,
+              ...(lastRulingRepairInfo ? { repair_info: lastRulingRepairInfo } : {}),
+              ...(lastRulingTokenBreakdown.length > 0 ? { token_breakdown: lastRulingTokenBreakdown } : {}),
+            }
+          );
+          let warnDiscarded: CollabRunRecord | null = null;
+          await db.transaction('rw', [db.settings, db.messages], async () => {
+            const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+            const fresh = parseStoredRunState(projectId, freshRaw?.value);
+            if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+              warnDiscarded = fresh ?? createIdleRunState(projectId);
+              return;
+            }
+            const now = Date.now();
+            await db.settings.put({
+              key: collabRunSettingKey(projectId),
+              value: JSON.stringify({ ...state, updated_at: now }),
+              updated_at: now,
+            });
+            await putDiscussionMessageInTx(projectId, warnMsg);
+          });
+          if (warnDiscarded) return warnDiscarded;
+          await emitStoreUpdate(projectId, ['messages', 'run_state', 'workspace'], callbacks);
+          return state;
+        }
+
+        const combinedRoundOutputs = [
+          ...round.agent_outputs,
+          ...(round.cross_review_outputs ?? []),
+        ];
+        const ruled = applyStallRulings(
+          projectId,
+          round.number,
+          ledger,
+          validation.output.rulings,
+          agentsById,
+          combinedRoundOutputs,
+          Date.now(),
+          roundsForRuling
+        );
+
+        const prevRulingsUsed =
+          typeof state.stall_rulings_used === 'number'
+            ? state.stall_rulings_used
+            : allRounds.filter((r) => r.stall_ruling_applied).length;
+        const nextRulingsUsed = prevRulingsUsed + 1;
+        const nextRulingThinking = (state.tokens_thinking ?? 0) + tokensThinking;
+        const nextRulingTokensState = {
+          tokens_in: state.tokens_in + tokensIn,
+          tokens_out: state.tokens_out + tokensOut,
+          ...(nextRulingThinking > 0 ? { tokens_thinking: nextRulingThinking } : {}),
+        };
+
+        markTickerItemState(
+          projectId,
+          rulingKey,
+          'done',
+          `Orchestrator ruled on ${stalledItems.length} stalled item${stalledItems.length === 1 ? '' : 's'}`
+        );
+
+        const rulingLines = [
+          validation.output.summary,
+          '',
+          ...validation.output.rulings.map(
+            (r) => `- ${r.item_id}: **${r.decision.replace(/_/g, ' ')}** — ${r.note}`
+          ),
+          ...(ruled.rejectedOps.length > 0
+            ? ['', `Rejected rulings: ${ruled.rejectedOps.join(' ')}`]
+            : []),
+        ];
+        const rulingMsg = buildDiscussionEventMessage(
+          projectId,
+          round.number,
+          null,
+          rulingLines.join('\n'),
+          {
+            turn_phase: 'stall_ruling',
+            model_used: modelUsedLabel,
+            tokens_in: tokensIn,
+            tokens_out: tokensOut,
+            ...(tokensThinking > 0 ? { tokens_thinking: tokensThinking } : {}),
+            latency_ms: latencyMs,
+            raw_response: rawText,
+            ...(lastRulingRepairInfo ? { repair_info: lastRulingRepairInfo } : {}),
+            ...(lastRulingTokenBreakdown.length > 0 ? { token_breakdown: lastRulingTokenBreakdown } : {}),
+          }
+        );
+
+        const completedRound: RoundRecord = {
+          ...round,
+          status: ENGINE_ROUND_STATUS.COMPLETE,
+          step: 'complete',
+          stall_ruling_applied: true,
+          completed_at: Date.now(),
+        };
+
+        const tokenBudget = typeof state.token_budget === 'number' && state.token_budget > 0
+          ? state.token_budget
+          : 0;
+        const usedTokensAfterRuling = totalRunTokens(nextRulingTokensState);
+        const budgetExhaustedAfterRuling =
+          tokenBudget > 0 && usedTokensAfterRuling >= tokenBudget;
+
+        if (budgetExhaustedAfterRuling) {
+          completedRound.outcome = 'budget_reached';
+          completedRound.end_reason = 'budget_reached';
+        }
+
+        state = withPersistedTicker({
+          ...state,
+          ...nextRulingTokensState,
+          stall_rulings_used: nextRulingsUsed,
+          current_agent_id: null,
+          current_agent_name: null,
+        });
+
+        let rulingDiscarded: CollabRunRecord | null = null;
+        await db.transaction(
+          'rw',
+          [db.ledger_items, db.rounds, db.messages, db.settings],
+          async () => {
+            const freshRaw = await db.settings.get(collabRunSettingKey(projectId));
+            const fresh = parseStoredRunState(projectId, freshRaw?.value);
+            if (!fresh || fresh.status !== 'running' || stopRequests.has(projectId)) {
+              rulingDiscarded = fresh ?? createIdleRunState(projectId);
+              return;
+            }
+            if (ruled.nextLedger.length > 0) {
+              await db.ledger_items.bulkPut(ruled.nextLedger);
+            }
+            await db.rounds.put(completedRound);
+            await putDiscussionMessageInTx(projectId, rulingMsg);
+            const now = Date.now();
+            await db.settings.put({
+              key: collabRunSettingKey(projectId),
+              value: JSON.stringify({ ...state, updated_at: now }),
+              updated_at: now,
+            });
+          }
+        );
+        if (rulingDiscarded) return rulingDiscarded;
+
+        if (budgetExhaustedAfterRuling) {
+          const ended = await finalizeRun(
+            state,
+            'budget_reached',
+            `Reached token budget (${usedTokensAfterRuling.toLocaleString()} / ${tokenBudget.toLocaleString()} tokens).`,
+            [],
+            completedRound.number,
             { requireRunning: true }
           );
           await emitStoreUpdate(

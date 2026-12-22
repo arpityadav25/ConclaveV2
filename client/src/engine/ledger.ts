@@ -6,6 +6,7 @@ import type {
   LedgerSeverity,
   RoundAgentOutputRecord,
   RoundRecord,
+  StallRulingEntry,
 } from '@/db/types';
 import { REQUIREMENT_CHANGE_PREFIX } from './prompts';
 
@@ -49,6 +50,19 @@ export function isValidStatusForType(
  */
 export function isOpenProposalStatus(status: LedgerItemStatus | string): boolean {
   return status === 'open' || status === 'revised';
+}
+
+/**
+ * True when an item was escalated to the user and is still open (for proposals:
+ * open or revised). Once closed, the escalated flag no longer affects gating.
+ */
+export function isEscalatedActiveItem(
+  item: Pick<LedgerItemRecord, 'type' | 'status' | 'escalated'>
+): boolean {
+  if (!item.escalated) return false;
+  return item.type === 'proposal'
+    ? isOpenProposalStatus(item.status)
+    : item.status === 'open';
 }
 
 /**
@@ -100,6 +114,7 @@ export interface UpdateLedgerOperation {
   status: LedgerItemStatus | null;
   text: string | null;
   note: string | null;
+  source?: 'orchestrator_update' | 'stall_ruling';
 }
 
 export type LedgerOperation = CreateLedgerOperation | UpdateLedgerOperation;
@@ -466,10 +481,18 @@ export function applyLedgerOperations(
         );
         continue;
       }
+      const isStallRuling = op.source === 'stall_ruling';
+      const trimmedNote = op.note?.trim() ?? '';
+      if (isStallRuling && !trimmedNote) {
+        rejectedOps.push(
+          `Update rejected for "${op.id}": stall ruling requires a non-empty note.`
+        );
+        continue;
+      }
       if (item.type === 'objection' && item.status === 'open' && nextStatus === 'resolved') {
         const objAuthorId = resolveAuthorAgent(item.author_agent, agentsById).authorAgent;
         const latestAuthorStance = latestStanceByAgentAndRef.get(`${objAuthorId}::${item.id}`);
-        if (latestAuthorStance === 'maintained') {
+        if (!isStallRuling && latestAuthorStance === 'maintained') {
           rejectedOps.push(
             `Update rejected for "${op.id}": cannot mark resolved while author's latest explicit stance is "maintained".`
           );
@@ -489,6 +512,7 @@ export function applyLedgerOperations(
           continue;
         }
         if (
+          !isStallRuling &&
           !hasConcreteResolutionForObjection(
             item,
             op,
@@ -517,8 +541,13 @@ export function applyLedgerOperations(
       const changed =
         nextStatus !== item.status ||
         nextText !== item.text ||
-        (nextRequiresApproval && !item.requires_user_approval);
+        (nextRequiresApproval && !item.requires_user_approval) ||
+        isStallRuling;
       if (!changed) continue;
+
+      const historyNote = isStallRuling
+        ? `Orchestrator ruling (stall): ${trimmedNote}`
+        : trimmedNote || `Status set to ${nextStatus}`;
 
       const updated: LedgerItemRecord = {
         ...item,
@@ -526,6 +555,7 @@ export function applyLedgerOperations(
         text: nextText,
         updated_round: roundNumber,
         unresolved: nextStatus === 'open' ? item.unresolved : false,
+        ...(isStallRuling ? { ruled_round: roundNumber } : {}),
         ...(nextRequiresApproval ? { requires_user_approval: true } : {}),
         history: [
           ...(item.history ?? []),
@@ -533,7 +563,7 @@ export function applyLedgerOperations(
             round: roundNumber,
             action: 'updated',
             status: nextStatus,
-            note: op.note?.trim() || `Status set to ${nextStatus}`,
+            note: historyNote,
             at: now,
           },
         ],
@@ -1661,12 +1691,15 @@ export function formatLedgerForContext(
     for (const item of openItems) {
       const sev = item.severity ? ` [${item.severity.toUpperCase()}]` : '';
       const approvalTag = item.requires_user_approval ? ' [NEEDS YOUR DECISION]' : '';
+      const escalatedTag = isEscalatedActiveItem(item)
+        ? ' [ESCALATED: awaiting user decision]'
+        : '';
       const raises =
         item.type === 'objection' && (item.raise_count ?? 1) > 1
           ? ` (raised ${item.raise_count}x, last R${item.last_raised_round ?? item.round}, position_changed=${item.position_changed_since_last_raise ? 'true' : 'false'})`
           : '';
       const target = item.target_id ? ` -> target ${item.target_id}` : '';
-      lines.push(`- ${item.id} (${item.type}, ${item.status})${sev}${approvalTag}${target}${raises} by ${item.author_name}: ${item.text}`);
+      lines.push(`- ${item.id} (${item.type}, ${item.status})${sev}${approvalTag}${escalatedTag}${target}${raises} by ${item.author_name}: ${item.text}`);
       if (item.type === 'objection') {
         if (item.evidence) lines.push(`  Evidence: ${item.evidence}`);
         if (item.fix) lines.push(`  Proposed Fix: ${item.fix}`);
@@ -1779,3 +1812,129 @@ export function getOpenAuthorObjectionIdsForRound(
     )
     .map((item) => item.id);
 }
+
+export interface ApplyStallRulingsResult {
+  nextLedger: LedgerItemRecord[];
+  appliedIds: string[];
+  escalatedIds: string[];
+  rejectedOps: string[];
+}
+
+function decisionToLedgerStatus(
+  decision: StallRulingEntry['decision']
+): LedgerItemStatus | null {
+  switch (decision) {
+    case 'resolve':
+      return 'resolved';
+    case 'accept_risk':
+      return 'accepted_risk';
+    case 'accept':
+      return 'accepted';
+    case 'reject':
+      return 'rejected';
+    case 'escalate':
+      return null;
+  }
+}
+
+/**
+ * Applies validated Orchestrator stall rulings through `applyLedgerOperations`
+ * with `source: 'stall_ruling'`. `'escalate'` leaves item status unchanged and
+ * records history `"Escalated to user: <note>"` while still setting `ruled_round`.
+ */
+export function applyStallRulings(
+  projectId: string,
+  roundNumber: number,
+  existingLedger: LedgerItemRecord[],
+  rulings: StallRulingEntry[],
+  agentsById: Map<string, AgentRecord>,
+  roundAgentOutputs: RoundAgentOutputRecord[],
+  now = Date.now(),
+  previousRounds?: RoundRecord[]
+): ApplyStallRulingsResult {
+  const ops: UpdateLedgerOperation[] = [];
+  const escalations: StallRulingEntry[] = [];
+
+  for (const ruling of rulings) {
+    const trimmedNote = ruling.note.trim();
+    if (!trimmedNote) continue;
+    if (ruling.decision === 'escalate') {
+      escalations.push({ ...ruling, note: trimmedNote });
+      continue;
+    }
+    const targetStatus = decisionToLedgerStatus(ruling.decision);
+    if (!targetStatus) continue;
+    ops.push({
+      op: 'update',
+      id: ruling.item_id,
+      status: targetStatus,
+      text: null,
+      note: trimmedNote,
+      source: 'stall_ruling',
+    });
+  }
+
+  const applied =
+    ops.length > 0
+      ? applyLedgerOperations(
+          projectId,
+          roundNumber,
+          existingLedger,
+          ops,
+          agentsById,
+          roundAgentOutputs,
+          now,
+          previousRounds
+        )
+      : {
+          nextLedger: existingLedger.map((item) => ({
+            ...item,
+            history: item.history ? [...item.history] : [],
+          })),
+          appliedCreates: [],
+          appliedUpdates: [],
+          mergedObjections: [],
+          newObjections: [],
+          rejectedOps: [],
+        };
+
+  const nextLedger = applied.nextLedger.map((item) => ({
+    ...item,
+    history: item.history ? [...item.history] : [],
+  }));
+  const escalatedIds: string[] = [];
+  const rejectedOps = [...applied.rejectedOps];
+
+  for (const esc of escalations) {
+    const idx = nextLedger.findIndex((i) => i.id === esc.item_id);
+    if (idx === -1) {
+      rejectedOps.push(`Escalation rejected: unknown ledger ID "${esc.item_id}".`);
+      continue;
+    }
+    const item = nextLedger[idx];
+    nextLedger[idx] = {
+      ...item,
+      ruled_round: roundNumber,
+      escalated: true,
+      history: [
+        ...(item.history ?? []),
+        {
+          round: roundNumber,
+          action: 'updated',
+          status: item.status,
+          note: `Escalated to user: ${esc.note}`,
+          at: now,
+        },
+      ],
+    };
+    escalatedIds.push(item.id);
+  }
+
+  return {
+    nextLedger,
+    appliedIds: applied.appliedUpdates,
+    escalatedIds,
+    rejectedOps,
+  };
+}
+

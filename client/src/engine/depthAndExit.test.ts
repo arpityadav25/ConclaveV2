@@ -180,6 +180,11 @@ test('depth presets and clamping helpers match spec', () => {
     maxRounds: 3,
     tokenBudget: 0,
     blockOnOpenItems: false,
+    stallRulingEnabled: false,
+    focusedPassesEnabled: false,
+    minRoundsMode: 'soft',
+    coverageGateEnabled: false,
+    claimsAuditEnabled: false,
   });
   assert.deepEqual(DEPTH_PRESETS.standard, {
     id: 'standard',
@@ -188,6 +193,11 @@ test('depth presets and clamping helpers match spec', () => {
     maxRounds: 5,
     tokenBudget: 200_000,
     blockOnOpenItems: true,
+    stallRulingEnabled: true,
+    focusedPassesEnabled: true,
+    minRoundsMode: 'soft',
+    coverageGateEnabled: true,
+    claimsAuditEnabled: true,
   });
   assert.deepEqual(DEPTH_PRESETS.deep, {
     id: 'deep',
@@ -196,6 +206,11 @@ test('depth presets and clamping helpers match spec', () => {
     maxRounds: 8,
     tokenBudget: 500_000,
     blockOnOpenItems: true,
+    stallRulingEnabled: true,
+    focusedPassesEnabled: true,
+    minRoundsMode: 'strict',
+    coverageGateEnabled: true,
+    claimsAuditEnabled: true,
   });
 
   const clamped = clampDepthLimits({
@@ -237,6 +252,8 @@ test('Standard run with open_items continues past round 2 & 3, records blocked r
     minRounds: 3,
     maxRounds: 5,
     tokenBudget: 200_000,
+    focusedPassesEnabled: false,
+    coverageGateEnabled: false,
     testScenario: 'open_items',
   });
 
