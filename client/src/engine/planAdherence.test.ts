@@ -54,6 +54,7 @@ const {
   computeFinalOutputAutoChecks,
   ENGINE_RULES_VERSION,
   ensureCoverageGapProposals,
+  evaluateExit,
   estimateSpokenLength,
   extractDeliverableBody,
   formatAutoChecksLines,
@@ -70,6 +71,9 @@ const {
   traceRequirementParts,
 } = await import('./index');
 const { buildFinalOutputPartContext } = await import('./finalOutputLogic');
+const { applyLedgerOperations, isStyleOrFormatPart } = await import('./ledger');
+const { FOCUSED_PASS_LENS_INSTRUCTIONS } = await import('./prompts');
+const { formatDiscussionPlainText } = await import('../utils/textExportFormatters');
 
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DELIVERABLE_FIXTURE_PATH = path.join(
@@ -741,4 +745,393 @@ test('8. traceRequirementParts classifies short style/format requirements as sty
 
 test('9. ENGINE_RULES_VERSION is 13', () => {
   assert.equal(ENGINE_RULES_VERSION, 13);
+});
+
+test('10. War tactics run fixes: description fallback, missing text error, exit wording, word-boundary truncation, and coverage_check export', () => {
+  const parts = ['Analyze Indian Navy tactics'];
+  const baseOpts = {
+    allowSignOff: false,
+    isFocusedPass: true,
+    focusedLens: 'premises' as const,
+    requirementParts: parts,
+    validLedgerIds: new Set(['P-001']),
+    ledgerTextById: new Map([['P-001', 'Use open-source defense institutions.']]),
+  };
+
+  // (a) Objection using "description" instead of "text" is salvaged with a warning
+  const withDesc = parseAndValidateAgentTurn(
+    JSON.stringify({
+      agreements: [],
+      objections: [
+        {
+          id: 'OBJ-PREM-01',
+          description: 'Open-source reports lack classified submarine tactics.',
+          severity: 'medium',
+          evidence: 'Think tank papers stay high level.',
+          fix: 'Reframe tactics section around unclassified force posture.',
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+    baseOpts
+  );
+  assert.equal(withDesc.ok, true);
+  if (withDesc.ok) {
+    assert.equal(withDesc.output.objections.length, 1);
+    assert.equal(
+      withDesc.output.objections[0].text,
+      'Open-source reports lack classified submarine tactics.'
+    );
+    assert.ok(withDesc.output.warnings?.some((w) => /description/i.test(w)));
+  }
+
+  // (b) Objection omitting "text" key completely while giving evidence/fix gets an explicit actionable error
+  const missingText = parseAndValidateAgentTurn(
+    JSON.stringify({
+      agreements: [],
+      objections: [
+        {
+          id: 'OBJ-001',
+          severity: 'high',
+          evidence: 'Dynamic is contested rather than unilateral superiority.',
+          fix: 'Reframe objective as managing maritime competition.',
+        },
+      ],
+      proposals: [],
+      position_changes: [],
+    }),
+    baseOpts
+  );
+  assert.equal(missingText.ok, false);
+  if (!missingText.ok) {
+    assert.ok(missingText.errors.some((e) => /missing required "text" string/i.test(e)));
+  }
+
+  // (c) Explicit empty "text" on focused pass still drops with warning and surfaces drop hint in empty-turn error
+  const emptyText = parseAndValidateAgentTurn(
+    JSON.stringify({
+      agreements: [],
+      objections: [{ text: '   ', severity: 'low', evidence: 'x', fix: 'y' }],
+      proposals: [],
+      position_changes: [],
+    }),
+    baseOpts
+  );
+  assert.equal(emptyText.ok, false);
+  if (!emptyText.ok) {
+    assert.ok(emptyText.errors.some((e) => /Dropped 1 empty objection\(s\)/.test(e)));
+  }
+
+  // (d) early_exit after exhausted invalid focused pass does NOT claim "all agent turns were valid"
+  const invalidRound: RoundRecord = {
+    id: 'proj-plan:r7',
+    project_id: 'proj-plan',
+    number: 7,
+    summary: '',
+    outcome: null,
+    status: 'complete',
+    step: 'complete',
+    end_reason: null,
+    max_rounds: 8,
+    skipped_agents: [],
+    next_agent_position: 0,
+    kind: 'focused',
+    lens: 'premises',
+    agent_outputs: [
+      makeRoundAgentOutput({
+        agent_id: 'agent-1',
+        agent_name: 'Skeptic',
+        status: 'invalid',
+        validation_error: 'bad turn',
+      }),
+    ],
+    started_at: 1000,
+    completed_at: 2000,
+  };
+  const exitRes = evaluateExit([], [invalidRound], 7, 8, {
+    minRounds: 4,
+    blockOnOpenItems: true,
+    requireCrossReviewSignOff: false,
+    allowExhaustedCoverageGateInvalid: true,
+  });
+  assert.equal(exitRes.reason, 'early_exit');
+  assert.equal(exitRes.explanation.includes('all agent turns were valid'), false);
+  assert.match(exitRes.explanation, /focused pass ended after invalid turns/i);
+
+  // (e) ensureCoverageGapProposals truncates cleanly at a word boundary
+  const longPart =
+    'Research and analyze how the Indian Navy maintains superiority in the Indian Ocean against Chinese rivalry, focusing on modern operational tactics.';
+  const covAgent = makeAgent('agent-cov', 'Researcher');
+  const gapRes = ensureCoverageGapProposals(
+    'proj-plan',
+    4,
+    [],
+    new Map([[covAgent.id, covAgent]]),
+    [
+      makeRoundAgentOutput({
+        agent_id: covAgent.id,
+        agent_name: covAgent.name,
+        status: 'valid',
+        output: {
+          agreements: [],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          sign_off: null,
+          coverage_check: [{ part_id: 'R1', status: 'partial', ledger_ids: ['P-001'] }],
+        },
+      }),
+    ],
+    [longPart],
+    2000
+  );
+  assert.equal(gapRes.addedIds.length, 1);
+  const gapText = gapRes.nextLedger[0].text;
+  assert.match(gapText, /\.\.\.\): not yet covered by accepted items$/);
+  assert.equal(gapText.includes('focusing on )'), false);
+
+  // (f) Discussion plain-text export renders coverage_check line and no_findings for structured focused turns
+  const covRound: RoundRecord = {
+    ...invalidRound,
+    id: 'proj-plan:r4',
+    number: 4,
+    lens: 'coverage',
+    agent_outputs: [
+      makeRoundAgentOutput({
+        agent_id: covAgent.id,
+        agent_name: 'Researcher',
+        status: 'valid',
+        output: {
+          agreements: [],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          sign_off: null,
+          coverage_check: [
+            { part_id: 'R1', status: 'covered', ledger_ids: ['P-001'], evidence: 'tactics' },
+            { part_id: 'R2', status: 'partial', ledger_ids: ['P-001'] },
+          ],
+          no_findings: false,
+        },
+      }),
+    ],
+  };
+  const exported = formatDiscussionPlainText(
+    'War tactics',
+    [
+      {
+        key: 'round-4',
+        label: 'Round 4',
+        items: [
+          {
+            id: 'm1',
+            project_id: 'proj-plan',
+            channel: 'agent_discussion',
+            author: 'agent',
+            author_agent_id: covAgent.id,
+            author_name: 'Researcher',
+            turn_phase: 'focused',
+            content: 'Coverage check: 1 of 2 parts covered, 1 partial',
+            round: 4,
+            model_used: 'm-1',
+            tokens_in: 100,
+            tokens_out: 50,
+            created_at: 1000,
+            attachment_ids: [],
+          },
+        ],
+      },
+    ],
+    new Map(),
+    '2026-12-23',
+    { rounds: [covRound], ledger: [] }
+  );
+  assert.match(exported, /Coverage check: 1 of 2 parts covered, 1 partial/);
+});
+
+test('11. youtube-script Standard run fixes: style/format filter, coverage gap skipping, same-round create+update, and coverage plan prompt', () => {
+  // (a) Short topic-bearing requirements stay checked; pure style/format/tone stay 'style'
+  const r1 =
+    "To explore the cultural and economic pressures driving South Korea's plastic surgery trend.";
+  const r2 = 'A complete 10-minute voiceover-only script exploring the topic objectively.';
+  const r3 = 'YouTube voiceover-only script';
+  const r4 = "Write a 10-minute voiceover-only script about South Korea's plastic surgery trend.";
+  const r5 =
+    'Include coverage of historical background, societal pressure, and modern changing attitudes.';
+  const r6 = 'Maintain a neutral, analytical documentary tone.';
+  const r7 = 'Ensure a neutral and objective tone throughout the narrative.';
+
+  assert.equal(isStyleOrFormatPart(r1), false);
+  assert.equal(isStyleOrFormatPart(r2), false);
+  assert.equal(isStyleOrFormatPart(r3), true);
+  assert.equal(isStyleOrFormatPart(r4), false);
+  assert.equal(isStyleOrFormatPart(r5), false);
+  assert.equal(isStyleOrFormatPart(r6), true);
+  assert.equal(isStyleOrFormatPart(r7), true);
+  assert.equal(isStyleOrFormatPart('Voiceover-only format'), true);
+  assert.equal(isStyleOrFormatPart('Maintain a neutral objective tone.'), true);
+
+  const req = makeYoutubeReq({
+    project_overview: {
+      project_name: "Korea's obsession with plastic surgery",
+      objective: r1,
+      problem: 'Intense societal and cultural pressures.',
+      intended_outcome: r2,
+    },
+    final_output: {
+      deliverable: r3,
+      structure: '10-minute runtime covering historical background.',
+      format: 'plain text',
+      confirmed: true,
+    },
+    functional_requirements: [r4, r5, r6],
+    non_functional_requirements: [{ category: 'Maintainability', items: [r7] }],
+  });
+  const trace = traceRequirementParts(
+    req,
+    "South Korea's plastic surgery trend combines historical background, societal pressure, and modern changing attitudes."
+  );
+  const byId = new Map(trace.map((t) => [t.part_id, t]));
+  assert.notEqual(byId.get('R2')?.status, 'style');
+  assert.notEqual(byId.get('R4')?.status, 'style');
+  assert.equal(byId.get('R3')?.status, 'style');
+  assert.equal(byId.get('R6')?.status, 'style');
+  assert.equal(byId.get('R7')?.status, 'style');
+
+  // (b) ensureCoverageGapProposals skips pure style/format parts while creating substantive gaps
+  const writer = makeAgent('agent-writer', 'Writer');
+  const skeptic = makeAgent('agent-skeptic', 'Skeptic');
+  const agentsById = new Map([
+    [writer.id, writer],
+    [skeptic.id, skeptic],
+  ]);
+  const gapRes = ensureCoverageGapProposals(
+    'proj-yt-std',
+    4,
+    [],
+    agentsById,
+    [
+      makeRoundAgentOutput({
+        agent_id: writer.id,
+        agent_name: writer.name,
+        status: 'valid',
+        output: {
+          agreements: [],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          sign_off: null,
+          coverage_check: [
+            { part_id: 'R1', status: 'not_covered', ledger_ids: [], note: 'Needs plan item' },
+            { part_id: 'R3', status: 'not_covered', ledger_ids: [], note: 'Format only' },
+            { part_id: 'R6', status: 'not_covered', ledger_ids: [], note: 'Tone only' },
+            { part_id: 'R7', status: 'not_covered', ledger_ids: [], note: 'Tone only' },
+          ],
+        },
+      }),
+    ],
+    [r1, r2, r3, r4, r5, r6, r7],
+    4000
+  );
+  assert.equal(gapRes.addedIds.length, 1);
+  assert.match(gapRes.nextLedger[0].text, /^Address requirement R1 /);
+
+  // (c) Same-round create+update succeeds for newly created items, still blocks unknown IDs
+  //     and still blocks accepting REQUIREMENT CHANGE proposals.
+  const sameRound = applyLedgerOperations(
+    'proj-yt-std',
+    1,
+    [],
+    [
+      {
+        op: 'create',
+        type: 'proposal',
+        text: 'Structure the 10-minute script into four clear blocks targeting 1,300 to 1,500 words.',
+        severity: null,
+        author: writer.id,
+        target: null,
+        evidence: null,
+        fix: null,
+        matches: null,
+      },
+      {
+        op: 'create',
+        type: 'proposal',
+        text: 'REQUIREMENT CHANGE: Extend the runtime from 10 minutes to 15 minutes.',
+        severity: null,
+        author: writer.id,
+        target: null,
+        evidence: null,
+        fix: null,
+        matches: null,
+      },
+      {
+        op: 'create',
+        type: 'objection',
+        text: 'Needs explicit sourcing guardrails for cultural claims.',
+        severity: 'medium',
+        author: skeptic.id,
+        target: 'P-001',
+        evidence: 'Broad cultural claims risk generalization.',
+        fix: 'Require documented socioeconomic examples.',
+        matches: null,
+      },
+      {
+        op: 'update',
+        id: 'P-001',
+        status: 'accepted',
+        text: null,
+        note: 'Accepted by all agents in cross-review.',
+      },
+      {
+        op: 'update',
+        id: 'P-002',
+        status: 'accepted',
+        text: null,
+        note: 'Should be blocked without user approval.',
+      },
+      {
+        op: 'update',
+        id: 'O-001',
+        status: 'withdrawn',
+        text: null,
+        note: 'Withdrawn by Skeptic in cross-review.',
+      },
+      {
+        op: 'update',
+        id: 'P-999',
+        status: 'accepted',
+        text: null,
+        note: 'Bogus ID must still be rejected.',
+      },
+    ],
+    agentsById,
+    [
+      makeRoundAgentOutput({
+        agent_id: skeptic.id,
+        agent_name: skeptic.name,
+        status: 'valid',
+        output: {
+          agreements: [],
+          objections: [],
+          proposals: [],
+          position_changes: [{ ref: 'O-001', change: 'withdrawn', note: 'Covered by plan.' }],
+          sign_off: { verdict: 'approve', note: 'All set.' },
+        },
+      }),
+    ],
+    1000
+  );
+  const itemsById = new Map(sameRound.nextLedger.map((i) => [i.id, i]));
+  assert.equal(itemsById.get('P-001')?.status, 'accepted');
+  assert.equal(itemsById.get('P-002')?.status, 'open');
+  assert.equal(itemsById.get('O-001')?.status, 'withdrawn');
+  assert.equal(sameRound.rejectedOps.length, 2);
+  assert.match(sameRound.rejectedOps[0], /cannot be accepted without user approval/);
+  assert.match(sameRound.rejectedOps[1], /unknown ledger ID "P-999"/);
+
+  // (d) Coverage lens prompt clarifies evaluating accepted ledger plan, not draft text
+  assert.match(FOCUSED_PASS_LENS_INSTRUCTIONS.coverage, /accepted ledger items\/plan/i);
+  assert.match(FOCUSED_PASS_LENS_INSTRUCTIONS.coverage, /no draft exists yet/i);
 });

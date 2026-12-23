@@ -20,6 +20,7 @@ import {
   getWaivedRequiredLenses,
   listRequirementParts,
 } from './focusedPass';
+import { isStyleOrFormatPart } from './ledger';
 
 export type LedgerSourceItem = Pick<
   LedgerItemRecord,
@@ -992,19 +993,12 @@ function isPureLengthPart(
   return remainingTokens.length === 0;
 }
 
-const STYLE_PART_RE =
-  /\b(?:tone|style|format|voice|voiceover|voice-over|narration|neutral|objective)\b/i;
-
-function isStyleOrFormatPart(part: string): boolean {
-  return countPlainWords(part) <= 12 && STYLE_PART_RE.test(part);
-}
-
 /**
  * Deterministic, word-level requirement traceability check against deliverable BODY text.
  * Uses listRequirementParts(), strips stopwords and simple plurals, ignores tokens
  * appearing in >= 50% of requirement parts, and marks parts as:
  * - 'length' when carrying the length target (reported by checkLength instead)
- * - 'style' when <= 12 words describing tone, style, format, voice, narration, neutral or objective
+ * - 'style' when <= 12 words describing tone, style, format, voice, narration, neutral or objective without a substantive topic clause
  * - 'trivial' when no discriminating tokens remain
  * - 'found' when >= 40% (min 1) of discriminating tokens occur in the body
  * - 'not_found' otherwise

@@ -1,0 +1,24 @@
+Claims to Check — Final Output v1
+Generated from model memory without sources. This is a list of statements to verify, not a fact-check.
+Source: Model audit | Status: complete
+
+Automatic checks
+Automatic word-level checks, no model involved.
+Length: 1,111 words vs target 1,300 to 1,500 (accept 1,170 to 1,650) from ledger P-003: short
+Estimated spoken length: 7.9 minutes at 140 wpm
+Hedging phrases: 0 per 1,000 words: ok
+Ledger ids: 0 removed, 0 remaining in text
+Requirement parts: 2 of 2 parts found in the text
+  - R2: A complete 10-minute voiceover-only script exploring the to… — not word-checked (style or format)
+  - R3: YouTube voiceover-only script — not word-checked (style or format)
+  - R4: Write a 10-minute voiceover-only script about South Korea's… — not word-checked (style or format)
+  - R6: Maintain a neutral, analytical documentary tone. — not word-checked (style or format)
+  - R7: Ensure a neutral and objective tone throughout the narrativ… — not word-checked (style or format)
+Requirement part check is word-level and can miss paraphrases.
+
+Summary: The deliverable relies on a vague attribution for plastic surgery statistics that should be tied to a specific organization.
+
+C-1 [Unverifiable | confidence: medium]
+Quote: "According to general consensus data from international plastic surgery associations, the country records some of the highest rates of cosmetic procedures per capita in the"
+Why: The reference to international plastic surgery associations is vague and lacks a specific citation like ISAPS (International Society of Aesthetic Plastic Surgery).
+Fix: Ask the user for a specific source organization such as ISAPS to substantiate the claim.

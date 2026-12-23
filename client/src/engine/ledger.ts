@@ -25,6 +25,21 @@ export function stripRequirementChangePrefix(text: string): string {
   return trimmed.slice(REQUIREMENT_CHANGE_PREFIX.length).trim();
 }
 
+const STYLE_PART_RE =
+  /\b(?:tone|style|format|voice|voiceover|voice-over|narration|neutral|objective)\b/i;
+
+const SUBSTANTIVE_TOPIC_CLAUSE_RE =
+  /\b(?:about|regarding|covering|exploring|detailing|analyzing|analysing|examining|explain(?:ing)?|describ(?:e|ing)|addressing|focusing\s+on)\b/i;
+
+/**
+ * Returns true when a short (<= 12 word) requirement part purely specifies
+ * tone, style, format, voice, or narration without a substantive topic clause.
+ */
+export function isStyleOrFormatPart(part: string): boolean {
+  const words = part.trim().split(/\s+/).filter(Boolean).length;
+  return words <= 12 && STYLE_PART_RE.test(part) && !SUBSTANTIVE_TOPIC_CLAUSE_RE.test(part);
+}
+
 export const LEDGER_PREFIX_BY_TYPE: Record<LedgerItemType, string> = {
   decision: 'D',
   open_issue: 'I',
@@ -609,38 +624,54 @@ export function applyLedgerOperations(
     }
   }
 
-  // Apply update operations FIRST so target revisions made this round are visible
-  // when computing position_changed_since_last_raise for repeated objections.
-  const orderedOps = [
-    ...operations.filter((op) => op.op === 'update'),
-    ...operations.filter((op) => op.op === 'create'),
-  ];
+  // Apply update operations targeting existing items FIRST so target revisions
+  // made this round are visible when computing position_changed_since_last_raise
+  // for repeated objections. Defer updates whose IDs do not exist yet until
+  // after create ops run so same-round create+update batches (e.g. Round 1 with
+  // cross-review) succeed without "unknown ledger ID" rejections.
+  const existingIdsBeforeBatch = new Set(working.map((i) => i.id));
+  const existingUpdates = operations.filter(
+    (op): op is Extract<LedgerOperation, { op: 'update' }> =>
+      op.op === 'update' && existingIdsBeforeBatch.has(op.id)
+  );
+  const createOps = operations.filter(
+    (op): op is Extract<LedgerOperation, { op: 'create' }> => op.op === 'create'
+  );
+  const deferredUpdates = operations.filter(
+    (op): op is Extract<LedgerOperation, { op: 'update' }> =>
+      op.op === 'update' && !existingIdsBeforeBatch.has(op.id)
+  );
 
   // Track non-requirement-change proposals transitioning to accepted/revised in this
   // same batch so objection resolutions citing them aren't rejected due to op ordering.
   const batchResolvedProposalIds = new Set<string>();
   const batchPendingApprovalIds = new Set<string>();
-  for (const op of orderedOps) {
-    if (op.op !== 'update') continue;
+  const recordBatchProposalTransition = (
+    op: Extract<LedgerOperation, { op: 'update' }>
+  ): void => {
     const candidate = working.find((i) => i.id === op.id);
-    if (!candidate || candidate.type !== 'proposal') continue;
+    if (!candidate || candidate.type !== 'proposal') return;
     const nextText = op.text && op.text.trim() ? op.text.trim() : candidate.text;
     const requiresApproval =
       candidate.requires_user_approval === true || hasRequirementChangePrefix(nextText);
     if (requiresApproval) {
       batchPendingApprovalIds.add(candidate.id);
-      continue;
+      return;
     }
-    if (op.status !== 'accepted' && op.status !== 'revised') continue;
+    if (op.status !== 'accepted' && op.status !== 'revised') return;
     batchResolvedProposalIds.add(candidate.id);
+  };
+  for (const op of existingUpdates) {
+    recordBatchProposalTransition(op);
   }
 
-  for (const op of orderedOps) {
-    if (op.op === 'update') {
+  const processUpdateOp = (
+    op: Extract<LedgerOperation, { op: 'update' }>
+  ): void => {
       const idx = working.findIndex((i) => i.id === op.id);
       if (idx === -1) {
         rejectedOps.push(`Update rejected: unknown ledger ID "${op.id}".`);
-        continue;
+        return;
       }
       const item = working[idx];
       const nextStatus = op.status ?? item.status;
@@ -648,7 +679,7 @@ export function applyLedgerOperations(
         rejectedOps.push(
           `Update rejected for "${op.id}": status "${nextStatus}" is not valid for type "${item.type}".`
         );
-        continue;
+        return;
       }
       if (
         item.type === 'objection' &&
@@ -659,7 +690,7 @@ export function applyLedgerOperations(
         rejectedOps.push(
           `Update rejected for "${op.id}": withdrawal ignored because the objection was not withdrawn by its author.`
         );
-        continue;
+        return;
       }
       const isStallRuling = op.source === 'stall_ruling';
       const trimmedNote = op.note?.trim() ?? '';
@@ -667,7 +698,7 @@ export function applyLedgerOperations(
         rejectedOps.push(
           `Update rejected for "${op.id}": stall ruling requires a non-empty note.`
         );
-        continue;
+        return;
       }
       let staleMaintainedReason: string | null = null;
       if (item.type === 'objection' && item.status === 'open' && nextStatus === 'resolved') {
@@ -705,7 +736,7 @@ export function applyLedgerOperations(
                 },
               ],
             };
-            continue;
+            return;
           }
         }
         if (
@@ -748,7 +779,7 @@ export function applyLedgerOperations(
               `Update rejected for "${op.id}": cannot mark resolved without author withdrawal/revision or a cited accepted/revised proposal (P-xxx) or active decision (D-xxx).`
             );
           }
-          continue;
+          return;
         }
       }
       const nextText = op.text && op.text.trim() ? op.text.trim() : item.text;
@@ -759,14 +790,14 @@ export function applyLedgerOperations(
         rejectedOps.push(
           `Update rejected for "${op.id}": proposal changes an approved requirement and cannot be accepted without user approval.`
         );
-        continue;
+        return;
       }
       const changed =
         nextStatus !== item.status ||
         nextText !== item.text ||
         (nextRequiresApproval && !item.requires_user_approval) ||
         isStallRuling;
-      if (!changed) continue;
+      if (!changed) return;
 
       const isClosingObjection =
         item.type === 'objection' &&
@@ -837,9 +868,13 @@ export function applyLedgerOperations(
       };
       working[idx] = updated;
       appliedUpdates.push(updated.id);
-      continue;
-    }
+  };
 
+  for (const op of existingUpdates) {
+    processUpdateOp(op);
+  }
+
+  for (const op of createOps) {
     // Create operation
     const { authorAgent, authorName } = resolveAuthorAgent(op.author, agentsById);
 
@@ -1046,6 +1081,43 @@ export function applyLedgerOperations(
     if (op.type === 'objection' && severity) {
       countedRaisesThisRound.add(`${newId}::${authorAgent}`);
       newObjections.push({ id: newId, severity });
+    }
+  }
+
+  if (deferredUpdates.length > 0) {
+    const appliedCreatesSet = new Set(appliedCreates);
+    for (const op of deferredUpdates) {
+      if (!appliedCreatesSet.has(op.id)) continue;
+      recordBatchProposalTransition(op);
+      const createdItem = working.find((i) => i.id === op.id);
+      if (createdItem && createdItem.type === 'objection') {
+        for (const turn of roundAgentOutputs) {
+          if (turn.status !== 'valid' || !turn.output) continue;
+          for (const pc of turn.output.position_changes) {
+            if (pc.ref?.trim() !== createdItem.id) continue;
+            const isAuthor = isAuthorOfItem(createdItem, turn.agent_id);
+            const eff =
+              (pc.change === 'maintained' || pc.change === 'revised') &&
+              isExplicitWithdrawalNote(pc.note)
+                ? 'withdrawn'
+                : pc.change;
+            if (eff === 'withdrawn') {
+              if (isAuthor) authorWithdrawalRefs.add(createdItem.id);
+              else nonAuthorWithdrawalRefs.add(createdItem.id);
+            }
+            if (isAuthor && (eff === 'revised' || eff === 'withdrawn')) {
+              authorResolvedRefs.add(createdItem.id);
+            }
+          }
+        }
+      }
+    }
+    for (const op of deferredUpdates) {
+      if (!appliedCreatesSet.has(op.id)) {
+        rejectedOps.push(`Update rejected: unknown ledger ID "${op.id}".`);
+        continue;
+      }
+      processUpdateOp(op);
     }
   }
 
@@ -1740,7 +1812,12 @@ export function ensureCoverageGapProposals(
       if (idx < 0 || idx >= requirementParts.length) continue;
 
       const partId = `R${idx + 1}`;
-      const partText = requirementParts[idx].trim().replace(/\s+/g, ' ').slice(0, 120);
+      const normalizedPart = requirementParts[idx].trim().replace(/\s+/g, ' ');
+      if (isStyleOrFormatPart(normalizedPart)) continue;
+      const partText =
+        normalizedPart.length <= 120
+          ? normalizedPart
+          : `${normalizedPart.slice(0, 117).replace(/\s+\S*$/, '').trimEnd()}...`;
       const entryNote = typeof entry.note === 'string' && entry.note.trim()
         ? entry.note.trim().slice(0, 200)
         : 'not yet covered by accepted items';

@@ -1,0 +1,79 @@
+WAR TACTICS - DECISIONS & NOTES
+===============================
+
+Exported: 2026-12-23
+Items: 10
+Engine rules: v13
+
+CONCERNS (1)
+------------
+
+O-001 | withdrawn | priority: low | R1->R3 | by Skeptic
+The proposal assumes that open-source think tank publications will provide consistent, unclassified, and up-to-date consensus on sensitive modern operational tactics like submarine deployments and intelligence sharing.
+  Target: P-001
+  Why: Official publications like Ensuring Secure Seas: Indian Maritime Security Strategy (published by the Integrated Headquarters, MoD [Navy]) provide unclassified, authoritative frameworks on operational concepts without relying on speculative media.
+  Suggested fix: Modify O-001's fix to include official unclassified naval strategy documents (e.g., Ensuring Secure Seas: Indian Maritime Security Strategy) alongside think tank papers.
+  Times raised: 2
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 merged raise (open): Re-raised by Researcher (agent raise #1, total #2, position changed: yes)
+  - R3 updated (open): revision ignored: not raised by Fact-checker
+  - R3 updated (withdrawn): Withdrawn by Skeptic as team reached full consensus on incorporating official unclassified naval strategy documents (Ensuring Secure Seas: Indian Maritime Security Strategy).
+
+SUGGESTIONS (9)
+---------------
+
+P-001 | accepted | R1->R2 | by Researcher
+Structure the research approach around established open-source defense institutions (such as the Observer Research Foundation, Institute for Defence Studies and Analyses, and international maritime security journals) to ensure credible coverage of Indian Navy operational concepts like MAIO (Maritime Amphibious and Islands Operations), SAGAR (Security and Growth for All in the Region), and Theater Command restructuring.
+  History:
+  - R1 created (open): Created by Researcher in round 1
+  - R2 updated (accepted): Accepted by all agents during cross-review; establishes core open-source institutional framework.
+
+P-002 | accepted | R1 | by Fact-checker
+Include a specific verification step for all named naval platforms, acquisition timelines (e.g., Project 75 India, aircraft carrier construction schedules), and strategic doctrine titles to prevent unverified or outdated data from entering the final report.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R1 updated (accepted): accepted: all agents agreed (round 1)
+
+P-003 | accepted | R1->R2 | by Skeptic
+Assume that detailed, real-time tactical maneuvers of Indian Navy submarines and carrier battle groups against Chinese People's Liberation Army Navy (PLAN) vessels are partially classified, requiring the report to focus on strategic posture, choke-point surveillance (e.g., Sunda and Malacca straits), and joint exercises rather than tactical engagements.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 updated (accepted): Accepted by all agents; focuses scope on strategic posture, choke-point surveillance, and joint exercises.
+
+P-004 | accepted | R1->R2 | by Fact-checker
+Maintain a strict verification ledger for any hardware timelines, such as Project 75I or aircraft carrier commissioning dates, labeling all unverified future projections as estimated timelines.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R2 updated (accepted): Accepted by all agents; maintains strict verification ledger for hardware timelines.
+
+P-005 | withdrawn | R4->R5 | by Researcher
+Address requirement R1 (Research and analyze how the Indian Navy maintains superiority in the Indian Ocean against Chinese rivalry, focusing on ): Evidence does not match R1 keywords.
+  History:
+  - R4 created (open): Added automatically from coverage check R1 (partial) in round 4
+  - R4 merged raise (open): Coverage gap for R4 noted by Researcher in round 4 (duplicate suppressed) [jaccard 0.39, overlap 0.64]
+  - R5 updated (withdrawn): Withdrawn by author as administrative coverage check.
+
+P-006 | withdrawn | R4->R5 | by Researcher
+Address requirement R2 (A clear, well-structured 1,500-word research report detailing the Indian Navy's modern tactics, strategic challenges, an): Evidence does not match R2 keywords.
+  History:
+  - R4 created (open): Added automatically from coverage check R2 (partial) in round 4
+  - R5 updated (withdrawn): Withdrawn by author as administrative coverage check.
+
+P-007 | withdrawn | R4->R5 | by Researcher
+Address requirement R3 (Comprehensive research report): Evidence does not match R3 keywords.
+  History:
+  - R4 created (open): Added automatically from coverage check R3 (partial) in round 4
+  - R5 updated (withdrawn): Withdrawn by author as administrative coverage check.
+
+P-008 | withdrawn | R4->R5 | by Researcher
+Address requirement R5 (Examine the overall strategy regarding the rivalry with China in the Indian Ocean region.): Evidence does not match R5 keywords.
+  History:
+  - R4 created (open): Added automatically from coverage check R5 (partial) in round 4
+  - R5 updated (withdrawn): Withdrawn by author as administrative coverage check.
+
+P-009 | withdrawn | R4->R5 | by Researcher
+Address requirement R7 (Target length of approximately 1,500 words.): Evidence does not match R7 keywords.
+  History:
+  - R4 created (open): Added automatically from coverage check R7 (partial) in round 4
+  - R5 updated (withdrawn): Withdrawn by author as administrative coverage check.

@@ -1,0 +1,29 @@
+Claims to Check — Final Output v1
+Generated from model memory without sources. This is a list of statements to verify, not a fact-check.
+Source: Model audit | Status: complete
+
+Automatic checks
+Automatic word-level checks, no model involved.
+Premises check: not completed
+Length: 1,204 words vs target 1,500 (1,200 to 1,800): ok
+Hedging phrases: 2 per 1,000 words: ok
+Ledger ids: 0 removed, 0 remaining in text
+Requirement parts: 7 of 7 parts found in the text
+Requirement part check is word-level and can miss paraphrases.
+
+Summary: Specific ship counts and budget percentages should be verified against recent official defense reports.
+
+C-1 [Unverifiable | confidence: medium]
+Quote: "current force levels hover around 140 operational vessels."
+Why: Exact operational vessel counts fluctuate continuously and open-source tallies often differ on what constitutes an active combatant.
+Fix: Label approximate or ask the user for a source.
+
+C-2 [Unverifiable | confidence: medium]
+Quote: "hovered around 14 to 15 percent."
+Why: Naval shares of defense allocations vary depending on how capital versus revenue budgets are calculated annually in India.
+Fix: Label approximate.
+
+C-3 [Unverifiable | confidence: medium]
+Quote: "boasting over 350 ships and submarines"
+Why: While commonly cited in US Department of Defense reports, exact hull counts for the PLAN depend on the inclusion of auxiliary and coast guard vessels.
+Fix: Soften the phrasing to note US defense estimates.

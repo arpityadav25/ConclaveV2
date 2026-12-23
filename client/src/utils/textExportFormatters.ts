@@ -15,7 +15,7 @@ import {
   getOpenAuthorObjectionIdsForRound,
   hasRequirementChangePrefix,
 } from '@/engine/ledger';
-import { getRoundCoverageCheckLine } from '@/engine/focusedPass';
+import { formatCoverageCheckLine, getRoundCoverageCheckLine } from '@/engine/focusedPass';
 import { formatRoundProgressLine } from '@/engine/progress';
 import { hasFinalOutputRequirement } from '@/orchestrator/requirementsLogic';
 import type { DiscussionMessageGroup } from '@/engine/runStore';
@@ -258,6 +258,15 @@ export function formatDiscussionPlainText(
               ? ` (sign-off conflicts with own open objection ${conflictIds.join(', ')})`
               : '';
           lines.push(`Sign-off: ${verdictLabel}${conflictSuffix}${note ? ` - ${note}` : ''}`);
+        }
+        if (out.coverage_check && out.coverage_check.length > 0) {
+          lines.push(formatCoverageCheckLine(out.coverage_check));
+        }
+        if (out.no_findings) {
+          const nfNote = out.no_findings_note
+            ? `No new findings - ${sanitizeModelOutput(out.no_findings_note)}`
+            : 'No new findings.';
+          lines.push(nfNote);
         }
         if (out.warnings && out.warnings.length > 0) {
           lines.push(`Warnings: ${out.warnings.map((w) => sanitizeModelOutput(w)).join(' | ')}`);

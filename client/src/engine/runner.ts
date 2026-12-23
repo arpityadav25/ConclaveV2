@@ -3365,8 +3365,8 @@ async function executeCollaborationLoopInner(
             const originalModelLabel = modelUsedLabel;
             const repairSchemaNote =
               lens === 'coverage'
-                ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string, "note"?: string }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs AND include a verbatim "evidence" quote (max 20 words) from one cited item sharing a key word with the requirement part; "partial"/"not_covered" entries may omit proposals (the engine creates gap proposals automatically) and do not include objections; "no_findings": true is allowed ONLY when every entry is "covered" with valid IDs and valid evidence (no "sign_off", no prose, no markdown fences).'
-                : 'Return ONLY corrected valid JSON matching the Focused Pass Protocol schema: either at least one objection or proposal, OR `"no_findings": true` (no `"sign_off"`, no prose, no markdown fences).';
+                ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: compare R1..Rn against the accepted ledger items/plan (NOT a finished deliverable draft — no draft exists yet) and include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string, "note"?: string }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs AND include a verbatim "evidence" quote (max 20 words) from one cited item sharing a key word with the requirement part; "partial"/"not_covered" entries may omit proposals (the engine creates gap proposals automatically) and do not include objections; "no_findings": true is allowed ONLY when every entry is "covered" with valid IDs and valid evidence (no "sign_off", no prose, no markdown fences).'
+                : 'Return ONLY corrected valid JSON matching the Focused Pass Protocol schema: either at least one objection or proposal, OR "no_findings": true (no "sign_off", no prose, no markdown fences). Each objection MUST be { "target": "requirements" | "<ledger-id>", "text": "<concise objection>", "severity": "low" | "medium" | "high" | "critical", "evidence": "<concrete evidence>", "fix": "<concrete fix>", "repeats": null } — the "text" field is required (do NOT use "description" or omit "text").';
             const repairHeader = [
               wrapUntrustedData('JSON Schema Validation Errors', `- ${validation.errors.join('\n- ')}`),
               '',
@@ -4431,9 +4431,16 @@ async function executeCollaborationLoopInner(
           finalLedger,
           roundHistoryEntries
         );
+        const missingCoverageGapSummary =
+          coverageGaps.addedIds.length > 0 &&
+          coverageGaps.note &&
+          !coverageGaps.addedIds.every((id) => validation.rollingSummary.includes(id))
+            ? coverageGaps.note
+            : null;
         const consistencyNote = [
           checkSummaryLedgerConsistency(validation.rollingSummary, finalLedger),
           checkSummaryCountConsistency(validation.rollingSummary, roundProgress),
+          missingCoverageGapSummary,
         ]
           .filter((n): n is string => Boolean(n))
           .join('; ');

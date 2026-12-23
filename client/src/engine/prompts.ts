@@ -203,7 +203,7 @@ export const FOCUSED_PASS_LENS_INSTRUCTIONS: Record<
   string
 > = {
   coverage:
-    'Lens: coverage. Compare R1..Rn against the ledger. Include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string, "note"?: string }]. EVERY listed part_id must appear once. Each "covered" entry requires valid non-withdrawn/non-rejected ledger_ids AND "evidence": a verbatim quote (max 20 words) from one cited item\'s text that mentions a key word of that part. For "partial" or "not_covered" entries you may include a short "note" (max 200 chars); the engine creates gap proposals automatically if you omit them (valid proposals you write are kept). Do not send objections on a coverage pass (any objections will be dropped). Set "no_findings": true ONLY when every entry is "covered" with valid evidence.',
+    'Lens: coverage. Compare R1..Rn against the accepted ledger items/plan (NOT a finished deliverable draft — no draft exists yet). Include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string, "note"?: string }]. EVERY listed part_id must appear once. Each "covered" entry requires valid non-withdrawn/non-rejected ledger_ids AND "evidence": a verbatim quote (max 20 words) from one cited item\'s text that mentions a key word of that part. For "partial" or "not_covered" entries you may include a short "note" (max 200 chars) explaining what plan item is missing (do NOT say it requires verification against draft text); pure style/format/tone requirements may be noted as such rather than left unverified; the engine creates gap proposals automatically if you omit them (valid proposals you write are kept). Do not send objections on a coverage pass (any objections will be dropped). Set "no_findings": true ONLY when every entry is "covered" with valid evidence.',
   premises:
     'Lens: premises. Challenge the premises and assumptions in the requirements and in accepted items, and provide a short pre-mortem (how could this plan fail?). Report each finding as an OBJECTION with concrete evidence and a fix.',
   claims:
@@ -221,7 +221,8 @@ export const AGENT_FOCUSED_PASS_PROTOCOL = [
   '- Be brief and concrete.',
   '- "no_findings": true is a valid and encouraged answer when there is nothing new under this lens (for coverage, only when every listed part_id is included and "covered" with valid ledger IDs and verbatim evidence).',
   '- Return ONLY a single valid JSON object with keys: agreements (always []), objections, proposals, position_changes (always []), and optional no_findings (true) + no_findings_note (one short sentence). Coverage passes MUST also include "coverage_check" covering every listed part_id (R1..Rn) exactly once.',
-  '- Every objection MUST include non-empty "evidence", non-empty "fix", and "severity" ("low" | "medium" | "high" | "critical").',
+  '- Each objection object MUST use this exact shape: { "target": "requirements" | "<ledger-id>", "text": "<concise objection>", "severity": "low" | "medium" | "high" | "critical", "evidence": "<concrete evidence>", "fix": "<concrete fix>", "repeats": null }. The "text" field is required (do NOT use "description" or omit "text").',
+  '- Each proposal object MUST use: { "text": "<concise proposal>", "rationale": "<why>", "revises": null }.',
   `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
   '- Do NOT include "sign_off" or prose/markdown fences outside the JSON.',
 ].join('\n');

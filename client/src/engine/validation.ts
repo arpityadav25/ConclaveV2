@@ -151,19 +151,36 @@ export function parseAndValidateAgentTurn(
       continue;
     }
     const o = raw as Record<string, unknown>;
-    const text = typeof o.text === 'string' ? sanitizeModelOutput(o.text) : '';
-    if (options.isFocusedPass) {
-      if (!text) {
-        droppedEmptyObjections += 1;
-        continue;
-      }
-      if (options.focusedLens === 'coverage') {
-        droppedCoverageObjections += 1;
-        continue;
-      }
-    }
+    const hasTextKey = Object.prototype.hasOwnProperty.call(o, 'text');
+    let text = typeof o.text === 'string' ? sanitizeModelOutput(o.text) : '';
     const evidence = typeof o.evidence === 'string' ? sanitizeModelOutput(o.evidence) : '';
     const fix = typeof o.fix === 'string' ? sanitizeModelOutput(o.fix) : '';
+    if (options.isFocusedPass) {
+      if (options.focusedLens === 'coverage') {
+        if (!text) {
+          droppedEmptyObjections += 1;
+        } else {
+          droppedCoverageObjections += 1;
+        }
+        continue;
+      }
+      if (!text) {
+        const altDesc =
+          typeof o.description === 'string' ? sanitizeModelOutput(o.description) : '';
+        if (altDesc) {
+          text = altDesc;
+          warnings.push(`Used "description" as text for objection[${i}]`);
+        } else if (!hasTextKey && (evidence || fix)) {
+          errors.push(
+            `objections[${i}] is missing required "text" string (put the objection summary in "text", not "description" or "id").`
+          );
+          continue;
+        } else {
+          droppedEmptyObjections += 1;
+          continue;
+        }
+      }
+    }
     const severity = typeof o.severity === 'string' ? o.severity.trim().toLowerCase() : '';
     const target = typeof o.target === 'string' ? o.target.trim() : '';
     const repeats =
@@ -551,8 +568,9 @@ export function parseAndValidateAgentTurn(
       proposals.length === 0 &&
       no_findings !== true
     ) {
+      const dropHint = warnings.length > 0 ? ` (${warnings.join('; ')})` : '';
       errors.push(
-        'Focused pass turn must include at least one objection or proposal, or set "no_findings": true.'
+        `Focused pass turn must include at least one objection or proposal, or set "no_findings": true.${dropHint}`
       );
     }
   }

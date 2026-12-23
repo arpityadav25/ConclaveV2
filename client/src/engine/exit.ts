@@ -175,6 +175,7 @@ export function evaluateExit(
   let openItemCount = 0;
   let converged = false;
   let convergedExtras: string[] = [];
+  let waivedInvalidCurrentRound = false;
 
   const currentRound = rounds.find((r) => r.number === roundNumber);
   if (currentRound) {
@@ -191,9 +192,11 @@ export function evaluateExit(
             )
             .sort((a, b) => b.number - a.number)[0]?.cross_review_outputs ?? []
         : currentRound.cross_review_outputs ?? [];
+    const currentRoundHasInvalidTurns = currentRound.agent_outputs.some(
+      (t) => t.status === 'invalid'
+    );
     const hasInvalidNormalTurn =
-      !options.allowExhaustedCoverageGateInvalid &&
-      currentRound.agent_outputs.some((t) => t.status === 'invalid');
+      !options.allowExhaustedCoverageGateInvalid && currentRoundHasInvalidTurns;
     const hasInvalidCrossTurn =
       requireCrossReviewSignOff && crossOutputs.some((t) => t.status === 'invalid');
     const hasInvalidTurn = hasInvalidNormalTurn || hasInvalidCrossTurn;
@@ -202,6 +205,8 @@ export function evaluateExit(
       (sev) => sev === 'medium' || sev === 'high' || sev === 'critical'
     );
 
+    waivedInvalidCurrentRound =
+      Boolean(options.allowExhaustedCoverageGateInvalid) && currentRoundHasInvalidTurns;
     if (!hasInvalidTurn && !hasSubstantiveNewObjection) {
       const blockParts: string[] = [];
 
@@ -284,10 +289,16 @@ export function evaluateExit(
       escalatedCount > 0
         ? ` Ended with ${escalatedCount} item(s) awaiting your decision.`
         : '';
+    const validityClause = waivedInvalidCurrentRound
+      ? ''
+      : ', all agent turns were valid';
+    const waivedRoundNote = waivedInvalidCurrentRound
+      ? ' (focused pass ended after invalid turns)'
+      : '';
     const explanation =
       roundNumber < effectiveMinRounds && minRoundsWaived && options.minRoundsWaivedExplanation
         ? `${options.minRoundsWaivedExplanation}${escalatedNote}`
-        : `Early exit after round ${roundNumber}: no new medium, high, or critical objections, all agent turns were valid${suffix}.${escalatedNote}`;
+        : `Early exit after round ${roundNumber}: no new medium, high, or critical objections${validityClause}${suffix}${waivedRoundNote}.${escalatedNote}`;
     return {
       end: true,
       reason: 'early_exit',

@@ -1,0 +1,58 @@
+YOUTUBE SCRIPT - DECISIONS & NOTES
+==================================
+
+Exported: 2026-12-23
+Items: 7
+Engine rules: v13
+
+CONCERNS (1)
+------------
+
+O-001 | resolved | priority: medium | R1->R2 | by Skeptic
+The four-part chronological time-block breakdown lacks an explicit requirement for sourcing qualitative cultural claims, risking superficial generalities about Korean society.
+  Target: P-001
+  Why: Documentary scripts addressing complex cultural phenomena often fall into orientalist tropes or unverified generalizations when moving quickly through historical and societal pressures without defined thematic guardrails.
+  Suggested fix: Require that the script's societal pressure and modern counter-trend sections explicitly ground their narratives in documented socioeconomic factors (such as corporate recruitment practices or the 'Escape the Corset' movement) rather than vague cultural stereotypes.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 updated (resolved): Resolved via the creation of revised proposal P-003.
+
+SUGGESTIONS (6)
+---------------
+
+P-001 | rejected | R1->R2 | by Writer
+Structure the 10-minute script into four clear narrative blocks: 0:00-1:30 Opening Hook & Context, 1:30-4:00 Historical Roots & Economic Development, 4:00-7:30 Societal Pressures & Employment Culture, and 7:30-10:00 Modern Counter-Trends & Conclusion, targeting 1,300 to 1,500 words.
+  History:
+  - R1 created (open): Created by Writer in round 1
+  - R2 updated (rejected): Superseded by revised proposal P-003.
+
+P-002 | accepted | R1 | by Fact-checker
+Include standard documentary verification for statistical claims regarding South Korea's per-capita plastic surgery rankings, framing figures (such as ISAPS data) with appropriate caveats or general consensus terms.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R1 updated (accepted): accepted: all agents agreed (round 1)
+
+P-003 | accepted | R2->R3 | by Writer
+Revise P-001 to explicitly incorporate the socioeconomic anchoring requested in O-001: Structure the 10-minute script into four clear narrative blocks (0:00-1:30 Opening Hook & Context, 1:30-4:00 Historical Roots & Economic Development, 4:00-7:30 Societal Pressures & Employment Culture anchored in corporate recruitment practices, and 7:30-10:00 Modern Counter-Trends including the 'Escape the Corset' movement & Conclusion), targeting 1,300 to 1,500 words.
+  History:
+  - R2 created (open): Created by Writer in round 2
+  - R3 updated (accepted): All agents have reviewed and approved P-003 without objections.
+
+P-004 | withdrawn | R4->R5 | by Writer
+Address requirement R1 (To explore the cultural and economic pressures driving South Korea's plastic surgery trend.): Requires verification against available text.
+  History:
+  - R4 created (open): Added automatically from coverage check R1 (not_covered) in round 4
+  - R5 updated (withdrawn): Withdrawn by author as fully covered by accepted structural proposal P-003.
+
+P-005 | withdrawn | R4->R5 | by Writer
+Address requirement R3 (YouTube voiceover-only script): Requires verification against available text.
+  History:
+  - R4 created (open): Added automatically from coverage check R3 (not_covered) in round 4
+  - R5 updated (withdrawn): Withdrawn by author as fully covered by accepted structural proposal P-003.
+
+P-006 | withdrawn | R4->R5 | by Writer
+Address requirement R6 (Maintain a neutral, analytical documentary tone.): Requires verification against available text.
+  History:
+  - R4 created (open): Added automatically from coverage check R6 (not_covered) in round 4
+  - R4 merged raise (open): Coverage gap for R7 noted by Writer in round 4 (duplicate suppressed) [jaccard 0.50, overlap 0.69]
+  - R5 updated (withdrawn): Withdrawn by author as fully covered by accepted structural proposal P-003.
