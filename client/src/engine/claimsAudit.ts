@@ -8,6 +8,7 @@ import type {
   ClaimAuditKind,
   ClaimsAuditResult,
   CollabRunRecord,
+  FinalOutputAutoChecks,
   FinalOutputMode,
   FinalOutputRecord,
   ModelRecord,
@@ -22,6 +23,7 @@ import { DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
 import { callAgentModel, type CallAgentModelDeps, type CallAgentModelInput } from './callAgentModel';
 import { formatClaimCandidates, scanClaimCandidates } from './claimsScan';
 import { resolveContextWindow } from './context';
+import { computeFinalOutputAutoChecks, formatAutoChecksLines } from './deliverableChecks';
 import { formatHandoffNotice, type RunFailedModelEntry } from './failover';
 import { getFinalOutputMode } from './finalOutputLogic';
 import { withProjectOperationLock } from './locks';
@@ -39,7 +41,16 @@ export const CLAIMS_AUDIT_MAX_ITEMS = 15;
 export const CLAIMS_AUDIT_MAX_QUOTE_WORDS = 25;
 export const CLAIMS_AUDIT_MAX_EXPLANATION_CHARS = 300;
 export const CLAIMS_AUDIT_MAX_SUGGESTED_FIX_CHARS = 200;
+export const CLAIMS_AUDIT_MIN_SUGGESTED_FIX_CHARS = 12;
 export const CLAIMS_AUDIT_TEMPERATURE = 0.2;
+
+const DEFAULT_SUGGESTED_FIX_BY_ISSUE: Record<ClaimAuditIssue, string> = {
+  likely_wrong: 'Check this statement against a reliable source and correct or remove it.',
+  invented_precision: 'Replace the exact figure with an approximate range or ask the user for a source.',
+  inconsistent: 'Reconcile this statement with the rest of the deliverable so both say the same thing.',
+  overstated: 'Soften the wording or label it as approximate.',
+  unverifiable: 'Ask the user for a source, verify it externally, or label it as needing verification.',
+};
 
 const VALID_KINDS = new Set<ClaimAuditKind>([
   'figure',
@@ -384,13 +395,18 @@ export function parseAndValidateClaimsAudit(
       continue;
     }
 
+    const normalizedFix =
+      rawFix.length < CLAIMS_AUDIT_MIN_SUGGESTED_FIX_CHARS
+        ? DEFAULT_SUGGESTED_FIX_BY_ISSUE[rawIssue as ClaimAuditIssue]
+        : rawFix;
+
     kept.push({
       id: '',
       quote: truncateWords(rawQuote, CLAIMS_AUDIT_MAX_QUOTE_WORDS),
       kind: rawKind as ClaimAuditKind,
       issue: rawIssue as ClaimAuditIssue,
       explanation: truncateChars(rawExplanation, CLAIMS_AUDIT_MAX_EXPLANATION_CHARS),
-      suggested_fix: truncateChars(rawFix, CLAIMS_AUDIT_MAX_SUGGESTED_FIX_CHARS),
+      suggested_fix: truncateChars(normalizedFix, CLAIMS_AUDIT_MAX_SUGGESTED_FIX_CHARS),
       confidence: rawConfidence as ClaimAuditConfidence,
     });
   }
@@ -486,13 +502,17 @@ export function formatClaimAuditIssueLabel(issue: ClaimAuditIssue): string {
  */
 export function formatClaimsAuditText(
   audit: ClaimsAuditResult,
-  version: number
+  version: number,
+  autoChecks?: FinalOutputAutoChecks | null
 ): string {
   const lines: string[] = [
     `Claims to Check — Final Output v${version}`,
     CLAIMS_AUDIT_DISCLAIMER,
     `Source: ${audit.source === 'scan_only' ? 'Automatic scan (fallback)' : 'Model audit'} | Status: ${audit.status}`,
   ];
+  if (autoChecks) {
+    lines.push('', ...formatAutoChecksLines(autoChecks));
+  }
   if (audit.truncated_note) lines.push(audit.truncated_note);
   if (audit.error) lines.push(`Note: ${audit.error}`);
   if (audit.summary) lines.push('', `Summary: ${audit.summary}`);
@@ -575,9 +595,11 @@ export async function runClaimsAudit(
     const persistAudit = async (audit: ClaimsAuditResult): Promise<ClaimsAuditResult> => {
       const latest = await db.final_outputs.get(finalOutputId);
       if (latest && latest.project_id === projectId) {
+        const autoChecks = computeFinalOutputAutoChecks(latest, approvedReq, nowFn());
         const updated: FinalOutputRecord = {
           ...latest,
           claims_audit: audit,
+          auto_checks: autoChecks,
         };
         await db.final_outputs.put(updated);
         notifyProjectStoresChanged(projectId, ['final_outputs']);
@@ -586,19 +608,23 @@ export async function runClaimsAudit(
     };
 
     if (!auditedText) {
-      return persistAudit(
-        fallbackFromScan('', 'Deliverable text is empty.', { now: nowFn() })
-      );
+      return persistAudit({
+        ...fallbackFromScan('', 'Deliverable text is empty.', { now: nowFn() }),
+        tokens_in: 0,
+        tokens_out: 0,
+      });
     }
 
     const orchestrator = agents.find((a) => a.kind === 'orchestrator');
     if (!orchestrator && !deps.callAgentModelDeps?.invokeModel && !testMode) {
-      return persistAudit(
-        fallbackFromScan(auditedText, 'Orchestrator slot not found.', {
+      return persistAudit({
+        ...fallbackFromScan(auditedText, 'Orchestrator slot not found.', {
           truncatedNote,
           now: nowFn(),
-        })
-      );
+        }),
+        tokens_in: 0,
+        tokens_out: 0,
+      });
     }
 
     const testModel: ModelRecord = {
@@ -712,15 +738,21 @@ export async function runClaimsAudit(
     let repairErrors: string[] | undefined;
     let lastError = 'Claims audit did not return valid JSON.';
     let totalDropped = 0;
+    let totalTokensIn = 0;
+    let totalTokensOut = 0;
+    let totalTokensThinking = 0;
 
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       if (callbacks.signal?.aborted) {
-        return persistAudit(
-          fallbackFromScan(auditedText, 'Claims audit was cancelled.', {
+        return persistAudit({
+          ...fallbackFromScan(auditedText, 'Claims audit was cancelled.', {
             truncatedNote,
             now: nowFn(),
-          })
-        );
+          }),
+          tokens_in: totalTokensIn,
+          tokens_out: totalTokensOut,
+          ...(totalTokensThinking > 0 ? { tokens_thinking: totalTokensThinking } : {}),
+        });
       }
 
       const retryOutcome = await executeWithTruncationRetries({
@@ -792,6 +824,10 @@ export async function runClaimsAudit(
           }),
       });
 
+      totalTokensIn += retryOutcome.tokensIn;
+      totalTokensOut += retryOutcome.tokensOut;
+      totalTokensThinking += retryOutcome.tokensThinking;
+
       if (retryOutcome.kind !== 'ok') {
         lastError =
           retryOutcome.kind === 'aborted'
@@ -812,6 +848,9 @@ export async function runClaimsAudit(
           generated_at: nowFn(),
           items: parsed.items,
           summary: parsed.summary,
+          tokens_in: totalTokensIn,
+          tokens_out: totalTokensOut,
+          ...(totalTokensThinking > 0 ? { tokens_thinking: totalTokensThinking } : {}),
           ...(parsed.droppedQuotes > 0 ? { dropped_quotes: parsed.droppedQuotes } : {}),
           ...(truncatedNote ? { truncated_note: truncatedNote } : {}),
         };
@@ -834,10 +873,15 @@ export async function runClaimsAudit(
       key: tickerKey,
       setLiveStatus: false,
     });
-    const fallback = fallbackFromScan(auditedText, lastError, {
-      truncatedNote,
-      now: nowFn(),
-    });
+    const fallback: ClaimsAuditResult = {
+      ...fallbackFromScan(auditedText, lastError, {
+        truncatedNote,
+        now: nowFn(),
+      }),
+      tokens_in: totalTokensIn,
+      tokens_out: totalTokensOut,
+      ...(totalTokensThinking > 0 ? { tokens_thinking: totalTokensThinking } : {}),
+    };
     if (totalDropped > 0) fallback.dropped_quotes = totalDropped;
     return persistAudit(fallback);
   };

@@ -2,6 +2,8 @@ import React from 'react';
 import { Download } from 'lucide-react';
 import type { CollabRunDisplayStatus, RoundRecord } from '@/db/types';
 import { COLLAB_DISPLAY_STATUS, deriveRoundDisplayStatus } from '@/engine';
+import { getRoundCoverageCheckLine } from '@/engine/focusedPass';
+import { formatRoundProgressLine } from '@/engine/progress';
 import { buildTextDownloadFilename } from '@/utils/plainText';
 import { formatSummaryPlainText } from '@/utils/textExportFormatters';
 import { triggerTextDownload } from '@/utils/download';
@@ -12,6 +14,32 @@ export interface RollingSummaryTabProps {
   latestSummaryRound: RoundRecord | null;
   rounds: RoundRecord[];
   runDisplayStatus?: CollabRunDisplayStatus;
+}
+
+function RoundMetaLines({ round }: { round: RoundRecord }) {
+  const coverageLine = getRoundCoverageCheckLine(round);
+  const consistencyNote = round.consistency_note?.trim() ?? '';
+  if (!round.progress && !coverageLine && !consistencyNote) return null;
+  return (
+    <>
+      {round.progress && (
+        <p className="mt-2 text-xs font-medium opacity-80 tabular-nums">
+          {formatRoundProgressLine(round.number, round.progress, {
+            kind: round.kind,
+            lens: round.lens,
+          })}
+        </p>
+      )}
+      {coverageLine && (
+        <p className="mt-1 text-xs font-medium opacity-85 tabular-nums">{coverageLine}</p>
+      )}
+      {consistencyNote && (
+        <p className="notice-warn mt-2 rounded-xl px-3 py-1.5 text-xs font-medium">
+          Consistency note: {consistencyNote}
+        </p>
+      )}
+    </>
+  );
 }
 
 export function RollingSummaryTab({
@@ -57,6 +85,7 @@ export function RollingSummaryTab({
             <div className="ui-text-secondary mt-3 text-sm leading-relaxed">
               <MarkdownContent text={latestSummaryRound.summary} />
             </div>
+            <RoundMetaLines round={latestSummaryRound} />
           </>
         ) : (
           <p className="ui-text-muted mt-2 text-sm">
@@ -89,6 +118,7 @@ export function RollingSummaryTab({
                     <p>In progress — summary will appear once this round wraps up.</p>
                   )}
                 </div>
+                <RoundMetaLines round={r} />
               </div>
             );
           })}

@@ -11,6 +11,7 @@ import type {
 } from '@/db/types';
 import { callAgentModel, type CallAgentModelDeps, type CallAgentModelInput } from './callAgentModel';
 import { resolveContextWindow } from './context';
+import { checkLength, formatLengthRetryInstruction } from './deliverableChecks';
 import type { RunFailedModelEntry } from './failover';
 import {
   buildFinalOutputPartContext,
@@ -74,6 +75,11 @@ export type GeneratePartPipelineResult =
       modelUsed: string;
       fallbackIds: string[];
       warnings: string[];
+      sanitizedIds?: string[];
+      remainingIds?: string[];
+      tokensIn?: number;
+      tokensOut?: number;
+      tokensThinking?: number;
       truncated?: boolean;
       agent?: AgentRecord;
       model?: ModelRecord;
@@ -84,12 +90,70 @@ export type GeneratePartPipelineResult =
       modelUsed?: string;
       cancelled?: boolean;
       truncated?: boolean;
+      tokensIn?: number;
+      tokensOut?: number;
+      tokensThinking?: number;
       agent?: AgentRecord;
       model?: ModelRecord | null;
     };
 
 export const TRUNCATION_WARNING_TEXT =
   'This section hit the token limit and may be incomplete. You can rewrite it below.';
+
+const LEDGER_ID_TOKEN_SRC = '[DIPO]-\\d{3,}';
+const LEDGER_ID_GLOBAL_RE = new RegExp(`\\b(${LEDGER_ID_TOKEN_SRC})\\b`, 'g');
+const LEDGER_ID_GROUP_RE = new RegExp(
+  `[ \\t]*(?:\\(\\s*${LEDGER_ID_TOKEN_SRC}(?:\\s*(?:,|;|/|&|\\band\\b)\\s*${LEDGER_ID_TOKEN_SRC})*\\s*\\)|\\[\\s*${LEDGER_ID_TOKEN_SRC}(?:\\s*(?:,|;|/|&|\\band\\b)\\s*${LEDGER_ID_TOKEN_SRC})*\\s*\\])`,
+  'g'
+);
+
+export interface SanitizeDeliverableLedgerIdsResult {
+  text: string;
+  sanitizedIds: string[];
+  remainingIds: string[];
+}
+
+/**
+ * Removes parenthesized/bracketed groups consisting solely of internal ledger IDs
+ * (e.g. "(P-001)", "(P-001, P-003)", "[O-003]") from deliverable prose, tidies
+ * doubled spaces and spacing before punctuation, and reports any standalone ledger
+ * IDs that remain in prose.
+ */
+export function sanitizeDeliverableLedgerIds(text: string): SanitizeDeliverableLedgerIdsResult {
+  const removed = new Set<string>();
+  const stripped = text.replace(LEDGER_ID_GROUP_RE, (match) => {
+    LEDGER_ID_GLOBAL_RE.lastIndex = 0;
+    for (const idMatch of match.matchAll(LEDGER_ID_GLOBAL_RE)) {
+      removed.add(idMatch[1]);
+    }
+    return '';
+  });
+
+  const tidied = stripped
+    .split('\n')
+    .map((line) => {
+      const leadMatch = line.match(/^[ \t]*/);
+      const leading = leadMatch ? leadMatch[0] : '';
+      const rest = line.slice(leading.length);
+      const collapsed = rest
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/[ \t]+([,;:!?]|\.(?!\.\.))/g, '$1');
+      return `${leading}${collapsed}`;
+    })
+    .join('\n');
+
+  const remaining = new Set<string>();
+  LEDGER_ID_GLOBAL_RE.lastIndex = 0;
+  for (const idMatch of tidied.matchAll(LEDGER_ID_GLOBAL_RE)) {
+    remaining.add(idMatch[1]);
+  }
+
+  return {
+    text: tidied,
+    sanitizedIds: Array.from(removed),
+    remainingIds: Array.from(remaining),
+  };
+}
 
 /**
  * Generates one section of the final output through callAgentModel() (with
@@ -164,10 +228,23 @@ export async function generateSingleFinalOutputPart(
 
   const maxAttempts = 2;
   let lastValidationError = '';
+  let totalTokensIn = 0;
+  let totalTokensOut = 0;
+  let totalTokensThinking = 0;
+  let sawTokenUsage = false;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     if (input.callbacks?.signal?.aborted) {
-      return { ok: false, error: 'Generation cancelled.', cancelled: true, agent: activeAgent, model: activeModel };
+      return {
+        ok: false,
+        error: 'Generation cancelled.',
+        cancelled: true,
+        ...(sawTokenUsage
+          ? { tokensIn: totalTokensIn, tokensOut: totalTokensOut, tokensThinking: totalTokensThinking }
+          : {}),
+        agent: activeAgent,
+        model: activeModel,
+      };
     }
 
     const retryReasons: string[] = [];
@@ -259,12 +336,20 @@ export async function generateSingleFinalOutputPart(
         }),
     });
 
+    totalTokensIn += retryOutcome.tokensIn;
+    totalTokensOut += retryOutcome.tokensOut;
+    totalTokensThinking += retryOutcome.tokensThinking;
+    sawTokenUsage = true;
+
     if (retryOutcome.kind !== 'ok') {
       if (retryOutcome.kind === 'aborted') {
         return {
           ok: false,
           error: 'Generation cancelled.',
           cancelled: true,
+          tokensIn: totalTokensIn,
+          tokensOut: totalTokensOut,
+          tokensThinking: totalTokensThinking,
           agent: activeAgent,
           model: activeModel,
         };
@@ -273,6 +358,9 @@ export async function generateSingleFinalOutputPart(
         ok: false,
         error: retryOutcome.failure.error.message,
         modelUsed: retryOutcome.model?.display_name,
+        tokensIn: totalTokensIn,
+        tokensOut: totalTokensOut,
+        tokensThinking: totalTokensThinking,
         agent: activeAgent,
         model: retryOutcome.model,
       };
@@ -313,28 +401,50 @@ export async function generateSingleFinalOutputPart(
         error: lastValidationError,
         modelUsed: lastModelName,
         truncated: isTruncated || undefined,
+        tokensIn: totalTokensIn,
+        tokensOut: totalTokensOut,
+        tokensThinking: totalTokensThinking,
         agent: activeAgent,
         model: activeModel,
       };
     }
 
+    const isDeliverablePart = input.part === 'architecture';
+    const idSanitize = isDeliverablePart
+      ? sanitizeDeliverableLedgerIds(valid.text)
+      : { text: valid.text, sanitizedIds: [], remainingIds: [] };
+    const finalPartText = idSanitize.text;
+
     const foundQualityIssues: string[] = [];
-    if (hasPlaceholderText(valid.text)) {
+    if (hasPlaceholderText(finalPartText)) {
       foundQualityIssues.push(
         'Contains placeholder text (e.g. TODO, TBD, FIXME, or "insert here"). Remove all placeholders and write complete guidance.'
       );
     }
-    if (mode === 'software_build' && hasApplicationCodeFence(valid.text)) {
+    if (mode === 'software_build' && hasApplicationCodeFence(finalPartText)) {
       foundQualityIssues.push(
         'Contains a language-tagged fenced code block. Remove application code and describe data shapes or rules in prose or Markdown tables.'
       );
+    }
+    if (isDeliverablePart && idSanitize.remainingIds.length > 0) {
+      foundQualityIssues.push(
+        `Contains internal ledger id(s) in deliverable prose (${idSanitize.remainingIds.join(', ')}). Remove all ledger ids (D-###, P-###, O-###, I-###) and describe decisions in plain words instead.`
+      );
+    }
+    const lengthCheck = isDeliverablePart ? checkLength(input.approvedReq, finalPartText) : null;
+    if (
+      lengthCheck &&
+      !isTruncated &&
+      (lengthCheck.status === 'short' || lengthCheck.status === 'long')
+    ) {
+      foundQualityIssues.push(formatLengthRetryInstruction(lengthCheck));
     }
 
     const checksUnresolvedIds =
       (input.part === 'unresolved_tradeoffs' || input.part === 'development_prompt') &&
       unresolvedIds.length > 0;
     const missingIds = checksUnresolvedIds
-      ? findMissingUnresolvedIds(valid.text, unresolvedIds)
+      ? findMissingUnresolvedIds(finalPartText, unresolvedIds)
       : [];
 
     if (!isTruncated && (foundQualityIssues.length > 0 || missingIds.length > 0) && attempt < maxAttempts) {
@@ -347,16 +457,38 @@ export async function generateSingleFinalOutputPart(
     if (isTruncated) {
       warnings.push(TRUNCATION_WARNING_TEXT);
     }
-    if (hasPlaceholderText(valid.text)) {
+    if (hasPlaceholderText(finalPartText)) {
       warnings.push(
         'This section still contains placeholder text (such as TODO/TBD/FIXME) after retry. Review and complete it manually.'
       );
     }
-    if (mode === 'software_build' && hasApplicationCodeFence(valid.text)) {
+    if (mode === 'software_build' && hasApplicationCodeFence(finalPartText)) {
       warnings.push(
         'This section still contains a language-tagged fenced code block after retry. Replace application code with prose or Markdown tables.'
       );
     }
+    if (isDeliverablePart && idSanitize.remainingIds.length > 0) {
+      warnings.push(
+        `This deliverable still contains internal ledger id(s) (${idSanitize.remainingIds.join(', ')}) after retry.`
+      );
+    }
+    if (lengthCheck && (lengthCheck.status === 'short' || lengthCheck.status === 'long')) {
+      warnings.push(
+        `Deliverable length (${lengthCheck.actual.toLocaleString('en-US')} words) remained ${lengthCheck.status} against the target after retry.`
+      );
+    }
+
+    const usageFields = {
+      tokensIn: totalTokensIn,
+      tokensOut: totalTokensOut,
+      tokensThinking: totalTokensThinking,
+    };
+    const idAuditFields = isDeliverablePart
+      ? {
+          ...(idSanitize.sanitizedIds.length > 0 ? { sanitizedIds: idSanitize.sanitizedIds } : {}),
+          ...(idSanitize.remainingIds.length > 0 ? { remainingIds: idSanitize.remainingIds } : {}),
+        }
+      : {};
 
     if (missingIds.length > 0) {
       const missingItems = unresolvedItems.filter((item) => missingIds.includes(item.id));
@@ -365,7 +497,7 @@ export async function generateSingleFinalOutputPart(
           ? '## Open decisions (Added Deterministically)'
           : '## Missing Unresolved Items (Added Deterministically)';
       const appended = [
-        valid.text,
+        finalPartText,
         '',
         '---',
         '',
@@ -380,6 +512,8 @@ export async function generateSingleFinalOutputPart(
         modelUsed: lastModelName,
         fallbackIds: missingIds,
         warnings,
+        ...idAuditFields,
+        ...usageFields,
         truncated: isTruncated || undefined,
         agent: activeAgent,
         model: activeModel,
@@ -388,10 +522,12 @@ export async function generateSingleFinalOutputPart(
 
     return {
       ok: true,
-      text: valid.text,
+      text: finalPartText,
       modelUsed: lastModelName,
       fallbackIds: [],
       warnings,
+      ...idAuditFields,
+      ...usageFields,
       truncated: isTruncated || undefined,
       agent: activeAgent,
       model: activeModel,
@@ -402,6 +538,9 @@ export async function generateSingleFinalOutputPart(
     ok: false,
     error: lastValidationError || 'Failed to generate this section.',
     modelUsed: lastModelName,
+    ...(sawTokenUsage
+      ? { tokensIn: totalTokensIn, tokensOut: totalTokensOut, tokensThinking: totalTokensThinking }
+      : {}),
     agent: activeAgent,
     model: activeModel,
   };

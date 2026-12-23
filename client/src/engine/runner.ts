@@ -73,6 +73,7 @@ import {
   applyLedgerOperations,
   applyStallRulings,
   autoAcceptAgreedProposals,
+  checkSummaryCountConsistency,
   checkSummaryLedgerConsistency,
   enforceRequirementChangeApprovalFlags,
   ensureObjectionCoverage,
@@ -3321,6 +3322,14 @@ async function executeCollaborationLoopInner(
             lens === 'coverage' ? listRequirementParts(approvedReq.content) : undefined;
           const coverageValidLedgerIds =
             lens === 'coverage' ? getValidCoverageLedgerIds(ledger) : undefined;
+          const coverageLedgerTextById =
+            lens === 'coverage'
+              ? new Map(
+                  ledger
+                    .filter((item) => item.status !== 'withdrawn' && item.status !== 'rejected')
+                    .map((item) => [item.id, item.text])
+                )
+              : undefined;
           const focusedValidationOpts = {
             allowSignOff: false,
             isFocusedPass: true,
@@ -3331,13 +3340,16 @@ async function executeCollaborationLoopInner(
             ...(coverageValidLedgerIds !== undefined
               ? { validLedgerIds: coverageValidLedgerIds }
               : {}),
+            ...(coverageLedgerTextById !== undefined
+              ? { ledgerTextById: coverageLedgerTextById }
+              : {}),
           };
           let validation = parseAndValidateAgentTurn(rawText, focusedValidationOpts);
           if (!validation.ok && !state.test_mode && activeModel && !wasTruncated && !thoughtOnly) {
             const originalModelLabel = modelUsedLabel;
             const repairSchemaNote =
               lens === 'coverage'
-                ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[] }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs; every "partial"/"not_covered" entry requires at least one gap proposal in "proposals"; "no_findings": true is allowed ONLY when every entry is "covered" with valid IDs (no "sign_off", no prose, no markdown fences).'
+                ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs AND include a verbatim "evidence" quote (max 20 words) from one cited item sharing a key word with the requirement part; every "partial"/"not_covered" entry requires at least one gap proposal in "proposals"; "no_findings": true is allowed ONLY when every entry is "covered" with valid IDs and valid evidence (no "sign_off", no prose, no markdown fences).'
                 : 'Return ONLY corrected valid JSON matching the Focused Pass Protocol schema: either at least one objection or proposal, OR `"no_findings": true` (no `"sign_off"`, no prose, no markdown fences).';
             const repairHeader = [
               wrapUntrustedData('JSON Schema Validation Errors', `- ${validation.errors.join('\n- ')}`),
@@ -4370,11 +4382,6 @@ async function executeCollaborationLoopInner(
         const combinedCoverageNote = [coverage.note, proposalCoverage.note]
           .filter((n): n is string => Boolean(n))
           .join(' ');
-        const consistencyNote = checkSummaryLedgerConsistency(
-          validation.rollingSummary,
-          finalLedger
-        );
-
         const roundHistoryEntries = finalLedger.flatMap((item) =>
           (item.history ?? []).filter((h) => h.round === round!.number)
         );
@@ -4384,6 +4391,12 @@ async function executeCollaborationLoopInner(
           finalLedger,
           roundHistoryEntries
         );
+        const consistencyNote = [
+          checkSummaryLedgerConsistency(validation.rollingSummary, finalLedger),
+          checkSummaryCountConsistency(validation.rollingSummary, roundProgress),
+        ]
+          .filter((n): n is string => Boolean(n))
+          .join('; ');
 
         const updatedRound: RoundRecord = {
           ...round,

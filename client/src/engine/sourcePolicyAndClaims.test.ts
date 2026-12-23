@@ -207,6 +207,7 @@ test('1. Coverage turn missing one part_id, duplicate, or unknown is invalid; ex
         part: `Label for ${id}`,
         status: 'covered',
         ledger_ids: ['P-001'],
+        evidence: 'Covered by baseline proposal P-001.',
       })),
       { no_findings: true }
     ),
@@ -282,7 +283,7 @@ test('2. Existing coverage rules still hold: covered needs real ledger ID, parti
       proposals: [{ text: 'Close R2 gap.', rationale: 'Missing detail.', revises: null }],
       position_changes: [],
       coverage_check: [
-        { part_id: 'R1', status: 'covered', ledger_ids: ['P-001'] },
+        { part_id: 'R1', status: 'covered', ledger_ids: ['P-001'], evidence: 'Covered by P-001.' },
         { part_id: 'R2', status: 'partial', ledger_ids: ['P-001'] },
       ],
     }),
@@ -527,6 +528,6 @@ test('13. Plain sentence yields none; cap of 40, deduplication, and formatter tr
   assert.ok(firstLine.length < 260);
 });
 
-test('14. ENGINE_RULES_VERSION is 7', () => {
-  assert.equal(ENGINE_RULES_VERSION, 7);
+test('14. ENGINE_RULES_VERSION is 10', () => {
+  assert.equal(ENGINE_RULES_VERSION, 10);
 });

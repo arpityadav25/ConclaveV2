@@ -327,6 +327,8 @@ export interface LedgerItemRecord {
   ruled_round?: number;
   // Set true when an Orchestrator stall ruling escalates the item to the user
   escalated?: boolean;
+  // Open requires_user_approval proposal IDs associated with closing this objection
+  resolution_pending_decision?: string[];
   history?: LedgerHistoryEntry[];
 }
 
@@ -415,6 +417,7 @@ export interface CoverageCheckEntry {
   part?: string;
   status: CoverageCheckStatus;
   ledger_ids: string[];
+  evidence?: string;
 }
 
 export interface AgentStructuredOutput {
@@ -426,6 +429,7 @@ export interface AgentStructuredOutput {
   no_findings?: boolean;
   no_findings_note?: string | null;
   coverage_check?: CoverageCheckEntry[];
+  warnings?: string[];
 }
 
 export interface RoundAgentOutputRecord {
@@ -598,6 +602,15 @@ export interface FinalOutputSource {
   warnings?: Partial<Record<FinalOutputPartKey, string[]>>;
   unconfirmed_requirements?: boolean;
   requirements_version?: number | null;
+  sanitized_ids?: Partial<Record<FinalOutputPartKey, string[]>>;
+  remaining_ids?: Partial<Record<FinalOutputPartKey, string[]>>;
+  token_usage?: Partial<Record<FinalOutputPartKey, PartTokenUsage>>;
+}
+
+export interface PartTokenUsage {
+  tokens_in: number;
+  tokens_out: number;
+  tokens_thinking?: number;
 }
 
 export type ClaimsAuditStatus = 'complete' | 'fallback' | 'failed';
@@ -640,6 +653,48 @@ export interface ClaimsAuditResult {
   dropped_quotes?: number;
   truncated_note?: string;
   error?: string;
+  tokens_in?: number;
+  tokens_out?: number;
+  tokens_thinking?: number;
+}
+
+export type LengthTargetKind = 'approx' | 'range' | 'max' | 'min';
+export type LengthCheckStatus = 'ok' | 'short' | 'long' | 'unparsed';
+
+export interface LengthTarget {
+  kind: LengthTargetKind;
+  target?: number;
+  min?: number;
+  max?: number;
+  source: string;
+}
+
+export interface LengthCheckResult {
+  status: LengthCheckStatus;
+  actual: number;
+  target?: number;
+  min?: number;
+  max?: number;
+  source?: string;
+}
+
+export type RequirementTraceStatus = 'found' | 'not_found' | 'length' | 'trivial';
+
+export interface RequirementTraceItem {
+  part_id: string;
+  label: string;
+  status: RequirementTraceStatus;
+  matched_tokens: string[];
+}
+
+export interface FinalOutputAutoChecks {
+  generated_at: number;
+  length: LengthCheckResult;
+  ids: {
+    removed: number;
+    remaining: number;
+  };
+  parts: RequirementTraceItem[];
 }
 
 export interface FinalOutputRecord {
@@ -656,6 +711,7 @@ export interface FinalOutputRecord {
   status: FinalOutputStatus;
   part_status: Record<FinalOutputPartKey, FinalOutputPartStatus>;
   claims_audit?: ClaimsAuditResult;
+  auto_checks?: FinalOutputAutoChecks;
 }
 
 export interface TeamPresetAgentSlot {

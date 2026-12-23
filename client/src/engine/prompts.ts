@@ -27,7 +27,7 @@ export const AGENT_COLLAB_PROTOCOL = [
   '- Challenge other proposals within your role mandate when justified.',
   '- Every objection MUST include concrete "evidence" (why it is a real problem) AND a concrete "fix" (what specific change resolves it).',
   '- Do NOT agree politely just to converge, and do NOT manufacture artificial disagreement.',
-  '- Do NOT list your own proposals in "agreements" (use "position_changes" only if revising, withdrawing, or maintaining an item).',
+  '- Do NOT list your own proposals in "agreements". For "position_changes": maintained = you keep YOUR OWN open objection or proposal unchanged. revised = you changed the text of YOUR OWN item (explain the change). withdrawn = you retract YOUR OWN item. To agree with someone else\'s item use the agreements list, never maintained or revised.',
   '- Reference exact ledger IDs (e.g. P-001, O-004, I-002, D-001) whenever responding to existing items. Double-check the ID matches the item you are describing; use target "requirements" for requirement-level objections instead of attaching them to an unrelated proposal or your own same-turn proposal.',
   '- Round 1: offer initial proposals from your role lens and flag gaps or ambiguities in the approved requirements.',
   '- Round 2+: respond directly to open proposals and objections, state genuine agreements, raise new objections only if warranted, revise or withdraw your own proposals, and record position changes.',
@@ -49,7 +49,7 @@ export const AGENT_CROSS_REVIEW_PROTOCOL = [
   '- You are now seeing EVERY agent\'s turn for this round in full.',
   '- Respond directly to specific points by exact ledger ID (e.g. P-001, O-004, I-002) or agent name/ID. Double-check that every ID matches the exact item you are commenting on.',
   '- Mark genuine agreements in "agreements" (never with your own proposals).',
-  '- Do NOT re-emit your own first-pass objections or proposals verbatim in cross-review. To keep an existing stance from your earlier turn this round, record it in "position_changes" with change "maintained" instead of raising the same objection again.',
+  '- Do NOT re-emit your own first-pass objections or proposals verbatim in cross-review. To keep YOUR OWN existing objection or proposal unchanged from earlier this round, record it in "position_changes" with change "maintained"; to agree with someone else\'s item use "agreements", never "maintained" or "revised".',
   '- Raise an objection in "objections" ONLY if it is genuinely new (with concrete "evidence" and "fix").',
   '- Include the optional top-level "sign_off" key on the JSON object above: { "verdict": "approve" | "object", "note": "brief reason" }. Use "approve" ONLY if no substantive concerns remain for your role, you are not maintaining any open objection, and nothing is awaiting incorporation; otherwise use "object" with a concise note.',
 ].join('\n');
@@ -95,6 +95,7 @@ export const ORCHESTRATOR_LEDGER_PROTOCOL = [
   '- For EVERY objection raised this round, emit a "create" operation with "matches" set to an existing open objection ID (e.g. O-001) if it is the same objection repeated, or null if it is genuinely new. Set "target" to the exact ledger ID the objection critiques, or null for requirement-level concerns (never attach to an unrelated proposal or the author\'s own same-turn proposal).',
   '- Mark an objection "resolved" ONLY if its author withdrew/revised it OR a concrete accepted/revised proposal (P-xxx) or active decision (D-xxx) actually fixes it — always cite that exact ID in "note". Agreeing to "address it later in the final plan" is NOT a resolution; keep the objection "open" until a concrete proposal exists.',
   '- For each proposal listed under "Proposals awaiting disposition", either accept, reject, revise, or withdraw it, or keep it open with a one-line reason (never accept proposals requiring user approval).',
+  '- For each listed objection, create a proposal that applies its suggested fix and begin its text with \'Resolves <objection id>:\'; use the REQUIREMENT CHANGE: prefix when the fix changes an approved requirement. The proposal then follows normal agreement rules.',
   '- When creating a proposal that revises or supersedes an existing proposal (from the agent\'s "revises" field), set the create op\'s "target" to that proposal\'s ID; otherwise leave "target" null.',
   '- Rewrite "rolling_summary" in 300 words or fewer covering: current direction, agreed points, live disagreements, and what changed this round.',
   '- Never fabricate agreement or claim unresolved objections are settled.',
@@ -188,6 +189,7 @@ export const CLAIMS_AUDIT_SCHEMA_HINT = `{
 export const CLAIMS_AUDIT_PROTOCOL = [
   '# Claims Audit Protocol (Fixed Contract)',
   'You review a finished deliverable that was written without any ability to browse or verify facts. Identify the specific statements most likely to be wrong, unverifiable, overstated, internally inconsistent, or to carry invented precision. Use the scanner candidates as anchors but you may add others. For each item: copy a short verbatim quote (max 25 words), classify it, explain in at most two sentences, and suggest a fix (soften, label approximate, remove, or ask the user for a source). Do not assert a correction you are not confident about: say "check this" with low confidence instead. Do not rewrite the document. Maximum 15 items, most important first. Prioritize figures, named sources, acronym expansions, uncertainty margins, dates, and strong comparative or causal claims. If there are no concerns, return an empty list with a one-sentence summary.',
+  'Do not report ledger ids, word count or missing requirement parts; automatic checks cover those. Each suggested_fix must be one full sentence.',
   '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose or markdown code fences.',
   `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
   '',
@@ -200,7 +202,7 @@ export const FOCUSED_PASS_LENS_INSTRUCTIONS: Record<
   string
 > = {
   coverage:
-    'Lens: coverage. Compare the numbered requirement parts (R1..Rn) against the ledger and summary. Include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[] }] (optional short "part" label allowed). EVERY listed part_id (R1..Rn) must appear EXACTLY once — no omissions, duplicates, or unknown IDs. Every "covered" entry must cite at least one existing non-withdrawn/non-rejected ledger ID. Every "partial" or "not_covered" entry requires at least one gap PROPOSAL in "proposals" in this same turn. Set "no_findings": true ONLY when every coverage_check entry is "covered" with valid ledger IDs.',
+    'Lens: coverage. Compare R1..Rn against the ledger. Include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string }]. EVERY listed part_id must appear once. Each "covered" entry requires valid non-withdrawn/non-rejected ledger_ids AND "evidence": a verbatim quote (max 20 words) from one cited item\'s text that mentions a key word of that part. Each "partial" or "not_covered" entry requires a gap proposal in "proposals". Set "no_findings": true ONLY when every entry is "covered" with valid evidence.',
   premises:
     'Lens: premises. Challenge the premises and assumptions in the requirements and in accepted items, and provide a short pre-mortem (how could this plan fail?). Report each finding as an OBJECTION with concrete evidence and a fix.',
   claims:
@@ -216,7 +218,7 @@ export const AGENT_FOCUSED_PASS_PROTOCOL = [
   '- Do NOT restate accepted items or prior discussion.',
   '- Do NOT agree with items and do NOT include a "sign_off" field.',
   '- Be brief and concrete.',
-  '- "no_findings": true is a valid and encouraged answer when there is nothing new under this lens (for coverage, only when every listed part_id is included and "covered" with valid ledger IDs).',
+  '- "no_findings": true is a valid and encouraged answer when there is nothing new under this lens (for coverage, only when every listed part_id is included and "covered" with valid ledger IDs and verbatim evidence).',
   '- Return ONLY a single valid JSON object with keys: agreements (always []), objections, proposals, position_changes (always []), and optional no_findings (true) + no_findings_note (one short sentence). Coverage passes MUST also include "coverage_check" covering every listed part_id (R1..Rn) exactly once.',
   '- Every objection MUST include non-empty "evidence", non-empty "fix", and "severity" ("low" | "medium" | "high" | "critical").',
   `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,

@@ -284,10 +284,14 @@ test('expired or tampered cookie is rejected across endpoints', async () => {
     false
   );
 
-  // Tampered payload or signature fails verification
+  // Tampered payload or signature fails verification (flip middle char to avoid unused base64url trailing bits)
   const [payloadB64, sigB64] = issued.value.split('.');
-  const tamperedPayload = `${payloadB64.slice(0, -1)}${payloadB64.endsWith('A') ? 'B' : 'A'}.${sigB64}`;
-  const tamperedSig = `${payloadB64}.${sigB64.slice(0, -1)}${sigB64.endsWith('A') ? 'B' : 'A'}`;
+  const flipMiddleChar = (s: string) => {
+    const mid = Math.floor(s.length / 2);
+    return `${s.slice(0, mid)}${s[mid] === 'A' ? 'B' : 'A'}${s.slice(mid + 1)}`;
+  };
+  const tamperedPayload = `${flipMiddleChar(payloadB64)}.${sigB64}`;
+  const tamperedSig = `${payloadB64}.${flipMiddleChar(sigB64)}`;
   assert.equal(verifySessionCookieValue(tamperedPayload, token, { now: issuedNow + 100 }).valid, false);
   assert.equal(verifySessionCookieValue(tamperedSig, token, { now: issuedNow + 100 }).valid, false);
 

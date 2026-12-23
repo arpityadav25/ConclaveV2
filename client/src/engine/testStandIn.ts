@@ -7,6 +7,7 @@ import type {
 } from '@/db/types';
 import type { LedgerOperation } from './ledger';
 import { scanClaimCandidates } from './claimsScan';
+import { computeDiscriminatingTokensByPart, tokenizeContentWords } from './deliverableChecks';
 
 export const FAILOVER_TEST_PRIMARY_ID = 'test-model-primary-quota';
 export const FAILOVER_TEST_FALLBACK1_ID = 'test-model-fallback-1';
@@ -602,31 +603,71 @@ export function generateTestFocusedPassResponse(input: {
       ? listRequirementPartsForStandIn(approvedReq)
       : ['Core objective', 'Functional requirements', 'Constraints']
     ).slice(0, 15);
-    const validIds = ledger
-      .filter((item) => item.status !== 'withdrawn' && item.status !== 'rejected')
-      .map((item) => item.id);
-    const hasLedgerBacking = validIds.length > 0;
-    const mustEmitGap = emitFinding || !hasLedgerBacking;
+    const validItems = ledger.filter(
+      (item) => item.status !== 'withdrawn' && item.status !== 'rejected'
+    );
+    const hasLedgerBacking = validItems.length > 0;
+    const discByPart = computeDiscriminatingTokensByPart(parts);
+    const extractEvidenceSnippet = (text: string, disc: Set<string>): string => {
+      const words = text.trim().split(/\s+/).filter(Boolean);
+      if (words.length <= 18) return words.join(' ');
+      if (disc.size > 0) {
+        const hitIdx = words.findIndex((w) => {
+          for (const tok of tokenizeContentWords(w)) {
+            if (disc.has(tok)) return true;
+          }
+          return false;
+        });
+        if (hitIdx >= 0) {
+          const start = Math.max(0, Math.min(words.length - 18, hitIdx - 6));
+          return words.slice(start, start + 18).join(' ');
+        }
+      }
+      return words.slice(0, 18).join(' ');
+    };
 
+    let anyGap = false;
     const coverage_check = parts.map((part, idx) => {
       const part_id = `R${idx + 1}`;
-      if (mustEmitGap && (!hasLedgerBacking || idx === 0)) {
+      const forceGap = (emitFinding && idx === 0) || !hasLedgerBacking;
+      if (forceGap) {
+        anyGap = true;
         return {
           part_id,
           part,
           status: hasLedgerBacking ? 'partial' : 'not_covered',
-          ledger_ids: hasLedgerBacking ? [validIds[0]] : [],
+          ledger_ids: hasLedgerBacking ? [validItems[0].id] : [],
+        };
+      }
+      const partDisc = discByPart[idx];
+      const matchedItem =
+        partDisc.size === 0
+          ? validItems[idx % validItems.length]
+          : validItems.find((item) => {
+              for (const tok of tokenizeContentWords(item.text)) {
+                if (partDisc.has(tok)) return true;
+              }
+              return false;
+            });
+      if (!matchedItem) {
+        anyGap = true;
+        return {
+          part_id,
+          part,
+          status: 'partial',
+          ledger_ids: [validItems[0].id],
         };
       }
       return {
         part_id,
         part,
         status: 'covered',
-        ledger_ids: [validIds[idx % validIds.length]],
+        ledger_ids: [matchedItem.id],
+        evidence: extractEvidenceSnippet(matchedItem.text, partDisc),
       };
     });
 
-    payload = mustEmitGap
+    payload = anyGap
       ? {
           agreements: [],
           objections: [],

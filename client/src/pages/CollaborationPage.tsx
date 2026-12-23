@@ -65,10 +65,13 @@ import {
   startCollaborationRun,
   stopCollaborationRun,
   subscribeToProjectRun,
+  formatProjectTokensLine,
+  getProjectTokenTotals,
   totalRunTokens,
   type CollabChangedStore,
   type PreviewNextTurnResult,
   type ProjectRunSnapshot,
+  type ProjectTokenTotals,
   type RunPrerequisiteReport,
 } from '@/engine';
 import {
@@ -162,6 +165,7 @@ function CollaborationPageInner({
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [modelSwaps, setModelSwaps] = useState<ModelSwapRecord[]>([]);
   const [finalOutputs, setFinalOutputs] = useState<FinalOutputRecord[]>([]);
+  const [projectTokenTotals, setProjectTokenTotals] = useState<ProjectTokenTotals | null>(null);
   const [settingUpTestModels, setSettingUpTestModels] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -905,6 +909,26 @@ function CollaborationPageInner({
   const totalTokens = totalRunTokens(runState);
   const isPauseDisabled = pausePending || Boolean(runState?.pause_requested) || stopping;
 
+  useEffect(() => {
+    let cancelled = false;
+    void getProjectTokenTotals(projectId)
+      .then((totals) => {
+        if (!cancelled) setProjectTokenTotals(totals);
+      })
+      .catch(() => {
+        // Non-fatal: keep previous totals on transient read error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    projectId,
+    runState?.tokens_in,
+    runState?.tokens_out,
+    runState?.tokens_thinking,
+    finalOutputs,
+  ]);
+
   // Auto-refresh models when an active cooldown expires so Paused badges clear on time
   useEffect(() => {
     const activeCooldowns = models
@@ -963,6 +987,11 @@ function CollaborationPageInner({
             <span className="mx-2 opacity-60">·</span>
             <span className="tabular-nums">{totalTokens.toLocaleString()} tokens used</span>
           </p>
+          {projectTokenTotals && (
+            <p className="ui-text-muted mt-0.5 text-xs tabular-nums">
+              {formatProjectTokensLine(projectTokenTotals)}
+            </p>
+          )}
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">

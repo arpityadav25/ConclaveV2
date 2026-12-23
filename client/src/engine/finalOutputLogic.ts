@@ -9,6 +9,7 @@ import type {
   LedgerItemRecord,
   LedgerItemType,
   ModelSwapRecord,
+  PartTokenUsage,
   RequirementRecord,
   RequirementsContent,
   RoundRecord,
@@ -21,6 +22,7 @@ import {
   isFinalOutputConfirmed,
 } from '@/orchestrator/requirementsLogic';
 import type { ProviderMessage } from '@/providers/types';
+import { formatLengthTargetPromptLine, parseLengthTarget } from './deliverableChecks';
 import { formatHandoffNotice } from './failover';
 import { isEscalatedActiveItem } from './ledger';
 import { FINAL_OUTPUT_SOURCE_POLICY } from './prompts';
@@ -266,6 +268,7 @@ export interface UnresolvedLedgerSummaryItem {
   competing_positions: string[];
   escalated?: boolean;
   escalation_note?: string | null;
+  closed_pending_decision?: string[];
 }
 
 export const PLACEHOLDER_RE =
@@ -314,8 +317,11 @@ export function buildUnresolvedLedgerList(
   return ledger
     .filter(
       (i) =>
-        (i.type === 'objection' || i.type === 'open_issue' || i.type === 'proposal') &&
-        (i.status === 'open' || i.unresolved === true)
+        ((i.type === 'objection' || i.type === 'open_issue' || i.type === 'proposal') &&
+          (i.status === 'open' || i.unresolved === true)) ||
+        (i.type === 'objection' &&
+          Array.isArray(i.resolution_pending_decision) &&
+          i.resolution_pending_decision.length > 0)
     )
     .map((item) => {
       const competing: string[] = [];
@@ -353,6 +359,9 @@ export function buildUnresolvedLedgerList(
         raise_count: item.raise_count ?? 1,
         competing_positions: competing,
         ...(isEscalated ? { escalated: true, escalation_note: escalationNote } : {}),
+        ...(item.resolution_pending_decision && item.resolution_pending_decision.length > 0
+          ? { closed_pending_decision: [...item.resolution_pending_decision] }
+          : {}),
       };
     })
     .sort((a, b) => {
@@ -377,8 +386,12 @@ export function formatDeterministicUnresolvedList(
         ? `R${item.round}–R${item.updated_round}`
         : `R${item.round}`;
     const escalatedLabel = item.escalated ? ' — Needs your decision' : '';
+    const closedPendingLabel =
+      item.closed_pending_decision && item.closed_pending_decision.length > 0
+        ? ` — Closed pending your decision on ${item.closed_pending_decision.join(', ')}`
+        : '';
     lines.push(
-      `- **${item.id}** (${item.type}${sevLabel}, status: ${item.status}, ${rounds}, author: ${item.author_name})${escalatedLabel}: ${item.text}`
+      `- **${item.id}** (${item.type}${sevLabel}, status: ${item.status}, ${rounds}, author: ${item.author_name})${escalatedLabel}${closedPendingLabel}: ${item.text}`
     );
     if (item.escalated && item.escalation_note) {
       lines.push(`  - Escalation note: ${item.escalation_note}`);
@@ -462,6 +475,9 @@ export function buildFinalOutputSource(
     mode?: FinalOutputMode;
     unconfirmed_requirements?: boolean;
     requirements_version?: number | null;
+    sanitized_ids?: Partial<Record<FinalOutputPartKey, string[]>>;
+    remaining_ids?: Partial<Record<FinalOutputPartKey, string[]>>;
+    token_usage?: Partial<Record<FinalOutputPartKey, PartTokenUsage>>;
   }
 ): FinalOutputSource {
   const unresolvedItems = buildUnresolvedLedgerList(ledger);
@@ -476,6 +492,30 @@ export function buildFinalOutputSource(
     for (const [k, list] of Object.entries(deterministicFallbackIdsByPart)) {
       if (list && list.length > 0) {
         nonEmptyFallbackByPart[k as FinalOutputPartKey] = Array.from(new Set(list));
+      }
+    }
+  }
+  const nonEmptySanitized: Partial<Record<FinalOutputPartKey, string[]>> = {};
+  if (meta?.sanitized_ids) {
+    for (const [k, list] of Object.entries(meta.sanitized_ids)) {
+      if (list && list.length > 0) {
+        nonEmptySanitized[k as FinalOutputPartKey] = Array.from(new Set(list));
+      }
+    }
+  }
+  const nonEmptyRemaining: Partial<Record<FinalOutputPartKey, string[]>> = {};
+  if (meta?.remaining_ids) {
+    for (const [k, list] of Object.entries(meta.remaining_ids)) {
+      if (list && list.length > 0) {
+        nonEmptyRemaining[k as FinalOutputPartKey] = Array.from(new Set(list));
+      }
+    }
+  }
+  const nonEmptyTokenUsage: Partial<Record<FinalOutputPartKey, PartTokenUsage>> = {};
+  if (meta?.token_usage) {
+    for (const [k, usage] of Object.entries(meta.token_usage)) {
+      if (usage) {
+        nonEmptyTokenUsage[k as FinalOutputPartKey] = usage;
       }
     }
   }
@@ -503,6 +543,9 @@ export function buildFinalOutputSource(
     ...(meta?.requirements_version !== undefined
       ? { requirements_version: meta.requirements_version }
       : {}),
+    ...(Object.keys(nonEmptySanitized).length > 0 ? { sanitized_ids: nonEmptySanitized } : {}),
+    ...(Object.keys(nonEmptyRemaining).length > 0 ? { remaining_ids: nonEmptyRemaining } : {}),
+    ...(Object.keys(nonEmptyTokenUsage).length > 0 ? { token_usage: nonEmptyTokenUsage } : {}),
   };
 }
 
@@ -623,6 +666,7 @@ function buildPartInstructions(
     acceptedProposalIds?: string[];
     openHighCriticalIds?: string[];
     openRequirementChangeProposals?: Array<{ id: string; summary: string }>;
+    closedPendingDecisionObjections?: Array<{ id: string; pendingIds: string[]; summary: string }>;
   } = {}
 ): string {
   const mode: FinalOutputMode = options.mode ?? 'software_build';
@@ -631,6 +675,21 @@ function buildPartInstructions(
   const hasReqChanges = reqChanges.length > 0;
   const reqChangeIds = reqChanges.map((p) => p.id);
   const reqChangeSummaries = reqChanges.map((p) => p.summary);
+  const closedPending = options.closedPendingDecisionObjections ?? [];
+  const closedPendingNote =
+    closedPending.length > 0
+      ? ` Also note these objections closed pending owner approval: ${closedPending
+          .map((c) => `Closed pending your decision on ${c.pendingIds.join(', ')}: ${c.summary}`)
+          .join('; ')}.`
+      : '';
+  const noLedgerIdsRule =
+    'Do not write internal ledger ids (D-###, P-###, O-###, I-###) anywhere in the deliverable text. Describe the decision in plain words instead.';
+  const unconfirmed = checkRequirementsConfirmationForDeliverable(options.approvedReq);
+  const unconfirmedNoticeRule = unconfirmed.unconfirmed
+    ? [
+        `Unconfirmed requirements notice (REQUIRED at the very top of the Final deliverable): Begin Part 1 with a brief, clearly labeled note stating that the requirements are still unconfirmed and listing these reasons: ${unconfirmed.reasons.join(' ')}`,
+      ]
+    : [];
 
   const part1ConsistencyRule =
     'Before finishing, check silently that nothing in the output contradicts an accepted proposal or a resolved constraint; any list, total, or summary derived from the body (for example shopping lists, cost totals, schedules) must include every item the body uses and no item the body does not use.';
@@ -639,6 +698,9 @@ function buildPartInstructions(
     ? `Keep all approved requirements unchanged — do NOT apply any requirement-change proposal (${reqChangeIds.join(', ')}) because only the project owner can approve requirement changes.`
     : '';
 
+  const parsedLengthTarget = part === 'architecture' ? parseLengthTarget(options.approvedReq) : null;
+  const lengthTargetLine = parsedLengthTarget ? formatLengthTargetPromptLine(parsedLengthTarget) : '';
+
   const qualityRetryNote =
     qualityRetryReasons && qualityRetryReasons.length > 0
       ? `\nCRITICAL RETRY: Fix these output rule violations from your previous draft: ${qualityRetryReasons.join(' ')} Describe everything cleanly without violations.`
@@ -646,7 +708,6 @@ function buildPartInstructions(
 
   if (mode === 'document') {
     const fo = options.approvedReq?.content.final_output;
-    const unconfirmed = checkRequirementsConfirmationForDeliverable(options.approvedReq);
     const honestyRules = [
       'Honesty rules (strict):',
       '- Use ONLY what is in the requirements and discussion records.',
@@ -664,11 +725,6 @@ function buildPartInstructions(
       fo?.structure ? `Requested structure, length & style cues: ${fo.structure}` : '',
       fo?.format ? `Preferred reading/download format: ${fo.format}` : '',
     ].filter(Boolean);
-    const unconfirmedNoticeRule = unconfirmed.unconfirmed
-      ? [
-          `Unconfirmed requirements notice (REQUIRED at the very top of the Final deliverable): Begin Part 1 with a brief, clearly labeled note stating that the requirements are still unconfirmed and listing these reasons: ${unconfirmed.reasons.join(' ')}`,
-        ]
-      : [];
 
     if (part === 'architecture') {
       const acceptedRule =
@@ -678,17 +734,19 @@ function buildPartInstructions(
       const hasHighCritical = Boolean(options.openHighCriticalIds && options.openHighCriticalIds.length > 0);
       const caveatRule = hasReqChanges
         ? hasHighCritical
-          ? `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines total, in priority order — open high or critical concerns first (${options.openHighCriticalIds!.join(', ')}), then these unapproved requirement-change proposals worded as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).`
-          : `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines total (open high or critical concerns first if any, then requirement-change proposals), mentioning each requirement-change proposal as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).`
+          ? `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines total, in priority order — open high or critical concerns first (${options.openHighCriticalIds!.join(', ')}), then these unapproved requirement-change proposals worded as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).${closedPendingNote}`
+          : `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines total (open high or critical concerns first if any, then requirement-change proposals), mentioning each requirement-change proposal as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).${closedPendingNote}`
         : hasHighCritical
-          ? `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines mentioning these still-open high or critical concerns in plain words: ${options.openHighCriticalIds!.join(', ')}.`
-          : 'If any high or critical concern remains open, mention it in plain words in a short "Caveats" note of at most 3 lines at the end of the deliverable.';
+          ? `Caveats note (REQUIRED at the end of the deliverable): Include a short "Caveats" note of at most 3 lines mentioning these still-open high or critical concerns in plain words: ${options.openHighCriticalIds!.join(', ')}.${closedPendingNote}`
+          : `If any high or critical concern remains open, mention it in plain words in a short "Caveats" note of at most 3 lines at the end of the deliverable.${closedPendingNote}`;
       return [
         'You are writing Part 1 of 3 of the final Conclave output: **Final deliverable**.',
         `Collaboration run end reason: ${endReason ?? 'ended'}.`,
         'Write the ACTUAL deliverable requested by the project owner (for example, the full video script, report, guide, essay, or memo) — NOT a software architecture plan and NOT a build prompt.',
         ...outputSpecLines,
-        'Follow the requested sections, length, tone, and style cues (such as B-roll notes, stage directions, or executive callouts) from the requirements and active decisions (citing ledger D-### IDs only where helpful without breaking the flow of the deliverable).',
+        'Follow the requested sections, length, tone, and style cues (such as B-roll notes, stage directions, or executive callouts) from the requirements and active decisions.',
+        lengthTargetLine,
+        noLedgerIdsRule,
         acceptedRule,
         keepApprovedReqRule,
         caveatRule,
@@ -758,19 +816,22 @@ function buildPartInstructions(
     const hasHighCritical = Boolean(options.openHighCriticalIds && options.openHighCriticalIds.length > 0);
     const openHighRule = hasReqChanges
       ? hasHighCritical
-        ? `In the existing open-issues section, mention these still-open high or critical concerns in plain words first (${options.openHighCriticalIds!.join(', ')}), and also mention each requirement-change proposal as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).`
-        : `In the existing open-issues section, mention each requirement-change proposal as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).`
+        ? `In the existing open-issues section, mention these still-open high or critical concerns in plain words first (${options.openHighCriticalIds!.join(', ')}), and also mention each requirement-change proposal as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).${closedPendingNote}`
+        : `In the existing open-issues section, mention each requirement-change proposal as "Proposed change not applied, needs your approval: <summary>" (${reqChangeSummaries.join('; ')}).${closedPendingNote}`
       : hasHighCritical
-        ? `In the existing open-issues section, mention these still-open high or critical concerns in plain words: ${options.openHighCriticalIds!.join(', ')}.`
-        : 'In the existing open-issues section, mention any still-open high or critical concern in plain words.';
+        ? `In the existing open-issues section, mention these still-open high or critical concerns in plain words: ${options.openHighCriticalIds!.join(', ')}.${closedPendingNote}`
+        : `In the existing open-issues section, mention any still-open high or critical concern in plain words.${closedPendingNote}`;
     return [
       'You are writing Part 1 of 3 of the final Conclave result: **Architecture / Plan**.',
       `Collaboration run end reason: ${endReason ?? 'ended'}.`,
-      'Produce a clear, cohesive final plan covering: executive summary, goals & constraints, agreed design/architecture decisions (citing ledger D-### IDs), module/component boundaries, data model concepts in prose or tables, key workflows, risks/mitigations, and implementation phases.',
+      'Produce a clear, cohesive final plan covering: executive summary, goals & constraints, agreed design/architecture decisions, module/component boundaries, data model concepts in prose or tables, key workflows, risks/mitigations, and implementation phases.',
+      lengthTargetLine,
+      noLedgerIdsRule,
       acceptedRule,
       keepApprovedReqRule,
       openHighRule,
       part1ConsistencyRule,
+      ...unconfirmedNoticeRule,
       'Do NOT invent agreement on unresolved items — note briefly where an item remains open and refer to the Unresolved Trade-offs section.',
       ...commonRules,
       qualityRetryNote,
@@ -868,6 +929,18 @@ export function buildFinalOutputPartContext(
     id: p.id,
     summary: summarizeRequirementChangeProposal(p),
   }));
+  const closedPendingDecisionObjections = input.ledger
+    .filter(
+      (i) =>
+        i.type === 'objection' &&
+        Array.isArray(i.resolution_pending_decision) &&
+        i.resolution_pending_decision.length > 0
+    )
+    .map((i) => ({
+      id: i.id,
+      pendingIds: [...i.resolution_pending_decision!],
+      summary: toSingleLine(i.text, 120),
+    }));
 
   const mode: FinalOutputMode = input.mode ?? 'software_build';
   const labels = getFinalOutputPartLabels(mode);
@@ -880,6 +953,7 @@ export function buildFinalOutputPartContext(
     acceptedProposalIds: acceptedProposals.map((p) => p.id),
     openHighCriticalIds: openHighCritical.map((i) => i.id),
     openRequirementChangeProposals: openRequirementChanges,
+    closedPendingDecisionObjections,
   });
   const systemPrompt = `${baseSystem}\n\n${partInstructions}`;
 

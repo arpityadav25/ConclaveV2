@@ -10,11 +10,13 @@ import type {
   FinalOutputStatus,
   MessageRecord,
   ModelRecord,
+  PartTokenUsage,
 } from '@/db/types';
 import { getLatestApprovedRequirements } from '@/orchestrator/requirements';
 import { getModelKey, isVaultUnlocked } from '@/vault';
 import { DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
 import { runClaimsAudit } from './claimsAudit';
+import { computeFinalOutputAutoChecks } from './deliverableChecks';
 import { isClaimsAuditEnabled } from './depth';
 import {
   earliestCooldownEnd,
@@ -35,6 +37,7 @@ import {
 import {
   TRUNCATION_WARNING_TEXT,
   generateSingleFinalOutputPart,
+  sanitizeDeliverableLedgerIds,
   type FinalOutputDeps,
   type GenerateFinalOutputCallbacks,
   type GeneratePartPipelineInput,
@@ -73,6 +76,7 @@ async function persistTickerIfNotRunning(projectId: string): Promise<void> {
 export {
   TRUNCATION_WARNING_TEXT,
   generateSingleFinalOutputPart,
+  sanitizeDeliverableLedgerIds,
   type FinalOutputDeps,
   type GenerateFinalOutputCallbacks,
   type GeneratePartPipelineInput,
@@ -539,6 +543,15 @@ export async function generateFinalOutput(
       const partErrors: Partial<Record<FinalOutputPartKey, string>> = {};
       const partWarnings: Partial<Record<FinalOutputPartKey, string[]>> = {};
       const fallbackIdsByPart: Partial<Record<FinalOutputPartKey, string[]>> = {};
+      const sanitizedIdsByPart: Partial<Record<FinalOutputPartKey, string[]>> = {};
+      const remainingIdsByPart: Partial<Record<FinalOutputPartKey, string[]>> = {};
+      const tokenUsageByPart: Partial<Record<FinalOutputPartKey, PartTokenUsage>> = {};
+      const buildMeta = () => ({
+        ...sourceMeta,
+        sanitized_ids: { ...sanitizedIdsByPart },
+        remaining_ids: { ...remainingIdsByPart },
+        token_usage: { ...tokenUsageByPart },
+      });
 
       let activeOrchestrator = ctx.orchestrator;
       let activeOrchestratorModel = ctx.orchestratorModel;
@@ -594,7 +607,7 @@ export async function generateFinalOutput(
             partErrors,
             partWarnings,
             fallbackIdsByPart,
-            sourceMeta
+            buildMeta()
           ),
           status: 'generating',
           part_status: {
@@ -631,7 +644,7 @@ export async function generateFinalOutput(
               { ...partErrors },
               { ...partWarnings },
               { ...fallbackIdsByPart },
-              sourceMeta
+              buildMeta()
             );
             record.status = deriveStoppedStatus(record);
             await saveRecord({ ...record, part_status: { ...record.part_status } });
@@ -671,6 +684,16 @@ export async function generateFinalOutput(
             throw new Error(check.reason);
           }
 
+          if (res.tokensIn !== undefined || res.tokensOut !== undefined) {
+            tokenUsageByPart[part] = {
+              tokens_in: res.tokensIn ?? 0,
+              tokens_out: res.tokensOut ?? 0,
+              ...(res.tokensThinking && res.tokensThinking > 0
+                ? { tokens_thinking: res.tokensThinking }
+                : {}),
+            };
+          }
+
           if (res.ok) {
             record[part] = res.text;
             record.part_status[part] = res.truncated ? 'partial' : 'complete';
@@ -684,6 +707,16 @@ export async function generateFinalOutput(
               partWarnings[part] = res.warnings;
             } else {
               delete partWarnings[part];
+            }
+            if (res.sanitizedIds && res.sanitizedIds.length > 0) {
+              sanitizedIdsByPart[part] = res.sanitizedIds;
+            } else {
+              delete sanitizedIdsByPart[part];
+            }
+            if (res.remainingIds && res.remainingIds.length > 0) {
+              remainingIdsByPart[part] = res.remainingIds;
+            } else {
+              delete remainingIdsByPart[part];
             }
             delete partErrors[part];
             markTickerItemState(
@@ -714,11 +747,14 @@ export async function generateFinalOutput(
             { ...partErrors },
             { ...partWarnings },
             { ...fallbackIdsByPart },
-            sourceMeta
+            buildMeta()
           );
           record.status = wasCancelled
             ? deriveStoppedStatus(record)
             : deriveOverallStatus(record.part_status, { finished: !res.ok || isLastPart });
+          if (record.status === 'complete') {
+            record.auto_checks = computeFinalOutputAutoChecks(record, ctx.approvedReq, nowFn());
+          }
 
           await saveRecord({ ...record, part_status: { ...record.part_status } });
           await callbacks.onUpdate?.({ ...record, part_status: { ...record.part_status } });
@@ -768,7 +804,7 @@ export async function generateFinalOutput(
             { ...partErrors },
             { ...partWarnings },
             { ...fallbackIdsByPart },
-            sourceMeta
+            buildMeta()
           );
           activeRecord.status = deriveStoppedStatus(activeRecord);
           const check = await verifyCanPersistFinalOutput(projectId, activeRecord.id).catch(() => ({ ok: false as const, reason: '' }));
@@ -875,6 +911,21 @@ export async function regenerateFinalOutputPart(
         unconfirmed_requirements: reqCheck.unconfirmed,
         requirements_version: ctx.approvedReq?.version ?? null,
       };
+      const sanitizedIdsByPart: Partial<Record<FinalOutputPartKey, string[]>> = {
+        ...(sourceRecord.source.sanitized_ids ?? {}),
+      };
+      const remainingIdsByPart: Partial<Record<FinalOutputPartKey, string[]>> = {
+        ...(sourceRecord.source.remaining_ids ?? {}),
+      };
+      const tokenUsageByPart: Partial<Record<FinalOutputPartKey, PartTokenUsage>> = {
+        ...(sourceRecord.source.token_usage ?? {}),
+      };
+      const buildMeta = () => ({
+        ...sourceMeta,
+        sanitized_ids: { ...sanitizedIdsByPart },
+        remaining_ids: { ...remainingIdsByPart },
+        token_usage: { ...tokenUsageByPart },
+      });
       const partLabel = partLabels[part];
       updateProjectRunSnapshot(
         projectId,
@@ -909,7 +960,7 @@ export async function regenerateFinalOutputPart(
             partErrors,
             partWarnings,
             hasFallbackByPart ? fallbackIdsByPart : undefined,
-            sourceMeta
+            buildMeta()
           ),
           status: 'generating',
           part_status: {
@@ -961,6 +1012,16 @@ export async function regenerateFinalOutputPart(
         let nextPrompt = sourceRecord.development_prompt;
         let wasCancelled = false;
 
+        if (res.tokensIn !== undefined || res.tokensOut !== undefined) {
+          tokenUsageByPart[part] = {
+            tokens_in: res.tokensIn ?? 0,
+            tokens_out: res.tokensOut ?? 0,
+            ...(res.tokensThinking && res.tokensThinking > 0
+              ? { tokens_thinking: res.tokensThinking }
+              : {}),
+          };
+        }
+
         if (res.ok) {
           if (part === 'architecture') nextArchitecture = res.text;
           else if (part === 'unresolved_tradeoffs') {
@@ -976,6 +1037,16 @@ export async function regenerateFinalOutputPart(
             partWarnings[part] = res.warnings;
           } else {
             delete partWarnings[part];
+          }
+          if (res.sanitizedIds && res.sanitizedIds.length > 0) {
+            sanitizedIdsByPart[part] = res.sanitizedIds;
+          } else {
+            delete sanitizedIdsByPart[part];
+          }
+          if (res.remainingIds && res.remainingIds.length > 0) {
+            remainingIdsByPart[part] = res.remainingIds;
+          } else {
+            delete remainingIdsByPart[part];
           }
           nextPartStatus[part] = res.truncated ? 'partial' : 'complete';
           modelsUsed[part] = res.modelUsed;
@@ -1016,7 +1087,7 @@ export async function regenerateFinalOutputPart(
             partErrors,
             partWarnings,
             nextFallbackMap,
-            sourceMeta
+            buildMeta()
           ),
           status: 'failed',
           part_status: nextPartStatus,
@@ -1024,6 +1095,9 @@ export async function regenerateFinalOutputPart(
         nextRecord.status = wasCancelled
           ? deriveStoppedStatus(nextRecord)
           : deriveOverallStatus(nextPartStatus, { finished: true });
+        if (nextRecord.status === 'complete') {
+          nextRecord.auto_checks = computeFinalOutputAutoChecks(nextRecord, ctx.approvedReq, nowFn());
+        }
 
         await saveRecord(nextRecord);
         await callbacks.onUpdate?.(nextRecord);
@@ -1053,7 +1127,7 @@ export async function regenerateFinalOutputPart(
               partErrors,
               partWarnings,
               hasFallbackByPart ? fallbackIdsByPart : undefined,
-              sourceMeta
+              buildMeta()
             ),
             status: deriveStoppedStatus({ ...placeholderRef, part_status: nextPartStatus }),
           };
@@ -1150,6 +1224,21 @@ export async function retryMissingFinalOutputParts(
         unconfirmed_requirements: reqCheck.unconfirmed,
         requirements_version: ctx.approvedReq?.version ?? null,
       };
+      const sanitizedIdsByPart: Partial<Record<FinalOutputPartKey, string[]>> = {
+        ...(sourceRecord.source.sanitized_ids ?? {}),
+      };
+      const remainingIdsByPart: Partial<Record<FinalOutputPartKey, string[]>> = {
+        ...(sourceRecord.source.remaining_ids ?? {}),
+      };
+      const tokenUsageByPart: Partial<Record<FinalOutputPartKey, PartTokenUsage>> = {
+        ...(sourceRecord.source.token_usage ?? {}),
+      };
+      const buildMeta = () => ({
+        ...sourceMeta,
+        sanitized_ids: { ...sanitizedIdsByPart },
+        remaining_ids: { ...remainingIdsByPart },
+        token_usage: { ...tokenUsageByPart },
+      });
       const overallTickerKey = `final-retry-overall-${idFn()}`;
       updateProjectRunSnapshot(
         projectId,
@@ -1190,7 +1279,7 @@ export async function retryMissingFinalOutputParts(
             { ...partErrors },
             { ...partWarnings },
             hasFallbackByPart ? { ...fallbackIdsByPart } : undefined,
-            sourceMeta
+            buildMeta()
           ),
           status: 'generating',
           part_status: {
@@ -1226,7 +1315,7 @@ export async function retryMissingFinalOutputParts(
               { ...partErrors },
               { ...partWarnings },
               hasFallbackByPart ? { ...fallbackIdsByPart } : undefined,
-              sourceMeta
+              buildMeta()
             );
             record.status = deriveStoppedStatus(record);
             await saveRecord({ ...record, part_status: { ...record.part_status } });
@@ -1266,6 +1355,16 @@ export async function retryMissingFinalOutputParts(
             throw new Error(check.reason);
           }
 
+          if (res.tokensIn !== undefined || res.tokensOut !== undefined) {
+            tokenUsageByPart[part] = {
+              tokens_in: res.tokensIn ?? 0,
+              tokens_out: res.tokensOut ?? 0,
+              ...(res.tokensThinking && res.tokensThinking > 0
+                ? { tokens_thinking: res.tokensThinking }
+                : {}),
+            };
+          }
+
           if (res.ok) {
             record[part] = res.text;
             record.part_status[part] = res.truncated ? 'partial' : 'complete';
@@ -1279,6 +1378,16 @@ export async function retryMissingFinalOutputParts(
               partWarnings[part] = res.warnings;
             } else {
               delete partWarnings[part];
+            }
+            if (res.sanitizedIds && res.sanitizedIds.length > 0) {
+              sanitizedIdsByPart[part] = res.sanitizedIds;
+            } else {
+              delete sanitizedIdsByPart[part];
+            }
+            if (res.remainingIds && res.remainingIds.length > 0) {
+              remainingIdsByPart[part] = res.remainingIds;
+            } else {
+              delete remainingIdsByPart[part];
             }
             delete partErrors[part];
             markTickerItemState(
@@ -1310,11 +1419,14 @@ export async function retryMissingFinalOutputParts(
             { ...partErrors },
             { ...partWarnings },
             nextFallbackMap,
-            sourceMeta
+            buildMeta()
           );
           record.status = wasCancelled
             ? deriveStoppedStatus(record)
             : deriveOverallStatus(record.part_status, { finished: !res.ok || isLastPart });
+          if (record.status === 'complete') {
+            record.auto_checks = computeFinalOutputAutoChecks(record, ctx.approvedReq, nowFn());
+          }
 
           await saveRecord({ ...record, part_status: { ...record.part_status } });
           await callbacks.onUpdate?.({ ...record, part_status: { ...record.part_status } });
@@ -1364,7 +1476,7 @@ export async function retryMissingFinalOutputParts(
             { ...partErrors },
             { ...partWarnings },
             hasFallbackByPart ? { ...fallbackIdsByPart } : undefined,
-            sourceMeta
+            buildMeta()
           );
           activeRecord.status = deriveStoppedStatus(activeRecord);
           const check = await verifyCanPersistFinalOutput(projectId, activeRecord.id).catch(() => ({ ok: false as const, reason: '' }));

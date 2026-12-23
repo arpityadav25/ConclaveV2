@@ -1,10 +1,12 @@
 import type {
   AgentRecord,
+  LedgerHistoryEntry,
   LedgerItemRecord,
   LedgerItemStatus,
   LedgerItemType,
   LedgerSeverity,
   RoundAgentOutputRecord,
+  RoundProgress,
   RoundRecord,
   StallRulingEntry,
 } from '@/db/types';
@@ -222,13 +224,17 @@ function hasConcreteResolutionForObjection(
   roundNumber: number,
   working: LedgerItemRecord[],
   authorResolvedRefs: Set<string>,
-  batchResolvedProposalIds: Set<string>
+  batchResolvedProposalIds: Set<string>,
+  batchPendingApprovalIds: Set<string> = new Set()
 ): boolean {
   if (authorResolvedRefs.has(item.id)) return true;
 
   const isConcreteItem = (candidate: LedgerItemRecord | undefined): boolean => {
     if (!candidate) return false;
     if (candidate.type === 'proposal') {
+      if (candidate.requires_user_approval === true || batchPendingApprovalIds.has(candidate.id)) {
+        return false;
+      }
       return (
         candidate.status === 'accepted' ||
         candidate.status === 'revised' ||
@@ -256,6 +262,8 @@ function hasConcreteResolutionForObjection(
     if (
       targetItem &&
       targetItem.type === 'proposal' &&
+      targetItem.requires_user_approval !== true &&
+      !batchPendingApprovalIds.has(targetItem.id) &&
       (targetItem.status === 'revised' || targetItem.status === 'accepted') &&
       (targetItem.updated_round === roundNumber || batchResolvedProposalIds.has(targetItem.id))
     ) {
@@ -264,6 +272,101 @@ function hasConcreteResolutionForObjection(
   }
 
   return false;
+}
+
+function findPendingApprovalDependencyForObjection(
+  item: LedgerItemRecord,
+  op: UpdateLedgerOperation,
+  roundNumber: number,
+  working: LedgerItemRecord[],
+  batchPendingApprovalIds: Set<string>
+): string[] {
+  const deps = new Set<string>();
+  const isPendingApprovalProposal = (candidate: LedgerItemRecord | undefined): boolean => {
+    if (!candidate || candidate.type !== 'proposal') return false;
+    return candidate.requires_user_approval === true || batchPendingApprovalIds.has(candidate.id);
+  };
+
+  const citedIds = [
+    ...extractReferencedLedgerIds(op.note),
+    ...extractReferencedLedgerIds(op.text),
+  ];
+  for (const refId of citedIds) {
+    if (refId === item.id) continue;
+    const refItem = working.find((i) => i.id === refId);
+    if (isPendingApprovalProposal(refItem)) {
+      deps.add(refItem!.id);
+    }
+  }
+
+  if (item.target_id) {
+    const targetItem = working.find((i) => i.id === item.target_id);
+    if (
+      isPendingApprovalProposal(targetItem) &&
+      (targetItem!.status === 'revised' ||
+        targetItem!.status === 'accepted' ||
+        targetItem!.updated_round === roundNumber ||
+        batchPendingApprovalIds.has(targetItem!.id))
+    ) {
+      deps.add(targetItem!.id);
+    }
+  }
+
+  return Array.from(deps).sort();
+}
+
+function findOpenPendingDecisionProposalsReferencingObjection(
+  objectionId: string,
+  opNote: string,
+  opText: string,
+  working: LedgerItemRecord[],
+  roundAgentOutputs: RoundAgentOutputRecord[],
+  batchPendingApprovalIds: Set<string>
+): string[] {
+  const matched = new Set<string>();
+  const closingCited = new Set([
+    ...extractReferencedLedgerIds(opNote),
+    ...extractReferencedLedgerIds(opText),
+  ]);
+
+  const openApprovalProposals = working.filter(
+    (i) =>
+      i.type === 'proposal' &&
+      isOpenProposalStatus(i.status) &&
+      (i.requires_user_approval === true || batchPendingApprovalIds.has(i.id))
+  );
+
+  for (const prop of openApprovalProposals) {
+    if (closingCited.has(prop.id)) {
+      matched.add(prop.id);
+      continue;
+    }
+    if (extractReferencedLedgerIds(prop.text).includes(objectionId)) {
+      matched.add(prop.id);
+      continue;
+    }
+    const propStripped = stripRequirementChangePrefix(prop.text);
+    const rationaleMentions = roundAgentOutputs.some((turn) => {
+      if (turn.status !== 'valid' || !turn.output) return false;
+      return turn.output.proposals.some((ap) => {
+        if (!ap.rationale || !extractReferencedLedgerIds(ap.rationale).includes(objectionId)) {
+          return false;
+        }
+        if (ap.revises?.trim() === prop.id) return true;
+        const apStripped = stripRequirementChangePrefix(ap.text ?? '');
+        if (!apStripped) return false;
+        const sim = computeSuggestionSimilarity(apStripped, propStripped);
+        if (sim >= SUGGESTION_SIMILARITY_THRESHOLD) return true;
+        if (hasRequirementChangePrefix(ap.text ?? '') && sim >= 0.4) return true;
+        return false;
+      });
+    });
+    if (rationaleMentions) {
+      matched.add(prop.id);
+    }
+  }
+
+  return Array.from(matched).sort();
 }
 
 function sanitizeNewObjectionTarget(
@@ -443,15 +546,19 @@ export function applyLedgerOperations(
   // Track non-requirement-change proposals transitioning to accepted/revised in this
   // same batch so objection resolutions citing them aren't rejected due to op ordering.
   const batchResolvedProposalIds = new Set<string>();
+  const batchPendingApprovalIds = new Set<string>();
   for (const op of orderedOps) {
     if (op.op !== 'update') continue;
-    if (op.status !== 'accepted' && op.status !== 'revised') continue;
     const candidate = working.find((i) => i.id === op.id);
     if (!candidate || candidate.type !== 'proposal') continue;
     const nextText = op.text && op.text.trim() ? op.text.trim() : candidate.text;
     const requiresApproval =
       candidate.requires_user_approval === true || hasRequirementChangePrefix(nextText);
-    if (requiresApproval && op.status === 'accepted') continue;
+    if (requiresApproval) {
+      batchPendingApprovalIds.add(candidate.id);
+      continue;
+    }
+    if (op.status !== 'accepted' && op.status !== 'revised') continue;
     batchResolvedProposalIds.add(candidate.id);
   }
 
@@ -519,12 +626,38 @@ export function applyLedgerOperations(
             roundNumber,
             working,
             authorResolvedRefs,
-            batchResolvedProposalIds
+            batchResolvedProposalIds,
+            batchPendingApprovalIds
           )
         ) {
-          rejectedOps.push(
-            `Update rejected for "${op.id}": cannot mark resolved without author withdrawal/revision or a cited accepted/revised proposal (P-xxx) or active decision (D-xxx).`
+          const pendingDeps = findPendingApprovalDependencyForObjection(
+            item,
+            op,
+            roundNumber,
+            working,
+            batchPendingApprovalIds
           );
+          if (pendingDeps.length > 0) {
+            const pendingNote = `Not resolved: depends on pending user decision ${pendingDeps.join(', ')}`;
+            rejectedOps.push(`Update rejected for "${op.id}": ${pendingNote}.`);
+            working[idx] = {
+              ...item,
+              history: [
+                ...(item.history ?? []),
+                {
+                  round: roundNumber,
+                  action: 'updated',
+                  status: item.status,
+                  note: pendingNote,
+                  at: now,
+                },
+              ],
+            };
+          } else {
+            rejectedOps.push(
+              `Update rejected for "${op.id}": cannot mark resolved without author withdrawal/revision or a cited accepted/revised proposal (P-xxx) or active decision (D-xxx).`
+            );
+          }
           continue;
         }
       }
@@ -545,9 +678,48 @@ export function applyLedgerOperations(
         isStallRuling;
       if (!changed) continue;
 
+      const isClosingObjection =
+        item.type === 'objection' &&
+        item.status === 'open' &&
+        (nextStatus === 'resolved' || nextStatus === 'withdrawn');
+      const pendingDecisionIds = isClosingObjection
+        ? findOpenPendingDecisionProposalsReferencingObjection(
+            item.id,
+            trimmedNote,
+            op.text ?? '',
+            working,
+            roundAgentOutputs,
+            batchPendingApprovalIds
+          )
+        : [];
+      const mergedPendingDecisionIds =
+        pendingDecisionIds.length > 0
+          ? Array.from(new Set([...(item.resolution_pending_decision ?? []), ...pendingDecisionIds])).sort()
+          : item.resolution_pending_decision;
+
       const historyNote = isStallRuling
         ? `Orchestrator ruling (stall): ${trimmedNote}`
         : trimmedNote || `Status set to ${nextStatus}`;
+
+      const nextHistory: LedgerHistoryEntry[] = [
+        ...(item.history ?? []),
+        {
+          round: roundNumber,
+          action: 'updated',
+          status: nextStatus,
+          note: historyNote,
+          at: now,
+        },
+      ];
+      if (pendingDecisionIds.length > 0) {
+        nextHistory.push({
+          round: roundNumber,
+          action: 'updated',
+          status: nextStatus,
+          note: `Closed on the basis of pending user decision ${pendingDecisionIds.join(', ')}`,
+          at: now,
+        });
+      }
 
       const updated: LedgerItemRecord = {
         ...item,
@@ -557,16 +729,10 @@ export function applyLedgerOperations(
         unresolved: nextStatus === 'open' ? item.unresolved : false,
         ...(isStallRuling ? { ruled_round: roundNumber } : {}),
         ...(nextRequiresApproval ? { requires_user_approval: true } : {}),
-        history: [
-          ...(item.history ?? []),
-          {
-            round: roundNumber,
-            action: 'updated',
-            status: nextStatus,
-            note: historyNote,
-            at: now,
-          },
-        ],
+        ...(mergedPendingDecisionIds && mergedPendingDecisionIds.length > 0
+          ? { resolution_pending_decision: mergedPendingDecisionIds }
+          : {}),
+        history: nextHistory,
       };
       working[idx] = updated;
       appliedUpdates.push(updated.id);
@@ -917,7 +1083,7 @@ export function computeSuggestionSimilarity(a: string, b: string): number {
   return union === 0 ? 0 : intersection / union;
 }
 
-function computeProposalDuplicateMetrics(
+export function computeProposalDuplicateMetrics(
   a: string,
   b: string
 ): { jaccard: number; overlap: number; minTokens: number; isDuplicate: boolean } {
@@ -1713,7 +1879,11 @@ export function formatLedgerForContext(
     lines.push('', 'Resolved / Closed / Superseded Items (one-line summary):');
     for (const item of closedItems) {
       const short = item.text.length > 100 ? `${item.text.slice(0, 97)}...` : item.text;
-      lines.push(`- ${item.id} (${item.type}, ${item.status}, R${item.updated_round}): ${short}`);
+      const pendingDecisionTag =
+        item.resolution_pending_decision && item.resolution_pending_decision.length > 0
+          ? ` [closed pending decision ${item.resolution_pending_decision.join(', ')}]`
+          : '';
+      lines.push(`- ${item.id} (${item.type}, ${item.status}, R${item.updated_round})${pendingDecisionTag}: ${short}`);
     }
   }
 
@@ -1782,6 +1952,84 @@ export function checkSummaryLedgerConsistency(
   }
 
   return entries.length > 0 ? entries.join('; ') : null;
+}
+
+const NUMBER_WORDS = [
+  'zero',
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
+  'eleven',
+  'twelve',
+] as const;
+
+const NUMBER_WORD_TO_INT = new Map<string, number>(
+  NUMBER_WORDS.map((word, idx) => [word, idx])
+);
+
+const SUMMARY_NEW_COUNT_RE =
+  /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)\s+new\s+(?:open\s+)?(objection|proposal|issue)s?\b/gi;
+
+function formatCountLike(count: number, useWord: boolean): string {
+  if (useWord && count >= 0 && count < NUMBER_WORDS.length) {
+    return NUMBER_WORDS[count];
+  }
+  return String(count);
+}
+
+/**
+ * Pure non-destructive check comparing explicit "<n> new (open )?(objection|proposal|issue)s?"
+ * counts in the Orchestrator rolling summary against deterministic RoundProgress counts.
+ */
+export function checkSummaryCountConsistency(
+  summary: string,
+  progress: RoundProgress
+): string | null {
+  const trimmed = summary.trim();
+  if (!trimmed) return null;
+
+  const actualByKind = {
+    objection:
+      progress.new_objections_by_severity.low +
+      progress.new_objections_by_severity.medium +
+      progress.new_objections_by_severity.high +
+      progress.new_objections_by_severity.critical +
+      progress.new_objections_by_severity.null,
+    proposal: progress.new_proposals,
+    issue: progress.new_issues,
+  };
+
+  const entries: string[] = [];
+  const seen = new Set<string>();
+
+  for (const match of trimmed.matchAll(SUMMARY_NEW_COUNT_RE)) {
+    const rawNum = match[1].toLowerCase();
+    const kind = match[2].toLowerCase() as keyof typeof actualByKind;
+    const isWord = NUMBER_WORD_TO_INT.has(rawNum);
+    const claimed = isWord ? NUMBER_WORD_TO_INT.get(rawNum)! : Number.parseInt(rawNum, 10);
+    if (!Number.isFinite(claimed)) continue;
+
+    const actual = actualByKind[kind];
+    if (claimed === actual) continue;
+
+    const dedupeKey = `${kind}:${claimed}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const noun = claimed === 1 ? kind : `${kind}s`;
+    const claimedLabel = isWord ? rawNum : String(claimed);
+    const actualLabel = formatCountLike(actual, isWord);
+    entries.push(`Summary says ${claimedLabel} new ${noun}; ledger shows ${actualLabel}.`);
+  }
+
+  return entries.length > 0 ? entries.join(' ') : null;
 }
 
 export function isObjectionOpenAtEndOfRound(

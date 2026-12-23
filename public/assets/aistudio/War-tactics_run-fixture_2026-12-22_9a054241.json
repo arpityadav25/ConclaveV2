@@ -1,0 +1,518 @@
+{
+  "fixture_version": 1,
+  "name": "War tactics",
+  "exported_at": "2026-12-22T12:32:08.906Z",
+  "requirements": {
+    "version": 1,
+    "content": {
+      "project_overview": {
+        "project_name": "Indian Navy Ocean Strategy",
+        "objective": "Research and analyze how the Indian Navy maintains superiority in the Indian Ocean against Chinese rivalry, focusing on modern operational tactics and overall strategy.",
+        "problem": "Lack of a structured, comprehensive overview of the Indian Navy's modern operational tactics and overarching strategy in countering strategic rivals in the Indian Ocean.",
+        "intended_outcome": "A clear, well-structured 1,500-word research report detailing the Indian Navy's modern tactics, strategic challenges, and comparative outlook."
+      },
+      "final_output": {
+        "deliverable": "Comprehensive research report",
+        "structure": "Structured into an executive summary, core operational tactics, strategic challenges, and a comparative outlook; approximately 1,500 words in length.",
+        "format": "Word document (.docx)",
+        "confirmed": true
+      },
+      "functional_requirements": [
+        "Research and analyze modern operational tactics used by the Indian Navy.",
+        "Examine the overall strategy regarding the rivalry with China in the Indian Ocean region."
+      ],
+      "non_functional_requirements": [
+        {
+          "category": "Reliability",
+          "items": [
+            "Base findings on credible open-source defense research and public domain information."
+          ]
+        }
+      ],
+      "constraints": [
+        "Target length of approximately 1,500 words.",
+        "Rely on open-source defense research."
+      ],
+      "assumptions": [
+        "No strict external deadlines or specific proprietary source requirements."
+      ],
+      "open_questions": [],
+      "important_decisions": [
+        "Focused on modern operational tactics and overall strategy against Chinese rivalry.",
+        "Final output format approved as a Word document (~1,500 words with executive summary, core operational tactics, strategic challenges, and comparative outlook)."
+      ]
+    }
+  },
+  "config": {
+    "depth": "deep",
+    "min_rounds": 4,
+    "max_rounds": 8,
+    "token_budget": 500000,
+    "block_on_open_items": true,
+    "require_cross_review_sign_off": true,
+    "engine_rules_version": 7,
+    "focused_passes_enabled": true,
+    "min_rounds_mode": "strict",
+    "coverage_gate_enabled": true
+  },
+  "model_slots": [
+    {
+      "slot": "model_1",
+      "display_name": "Model 1",
+      "context_window": 128000
+    },
+    {
+      "slot": "model_2",
+      "display_name": "Model 2",
+      "context_window": 128000
+    },
+    {
+      "slot": "model_3",
+      "display_name": "Model 3",
+      "context_window": 128000
+    },
+    {
+      "slot": "model_4",
+      "display_name": "Model 4",
+      "context_window": 128000
+    },
+    {
+      "slot": "model_5",
+      "display_name": "Model 5",
+      "context_window": 128000
+    },
+    {
+      "slot": "model_6",
+      "display_name": "Model 6",
+      "context_window": 128000
+    },
+    {
+      "slot": "model_7",
+      "display_name": "Model 7",
+      "context_window": 128000
+    }
+  ],
+  "agents": [
+    {
+      "id": "orch-d626f697-f281-4f9e-9d5f-39bc87f5210b",
+      "kind": "orchestrator",
+      "name": "Orchestrator",
+      "position": 0,
+      "primary_tag": null,
+      "secondary_tags": [],
+      "model_slot": "model_1",
+      "fallback_model_slots": [
+        "model_2"
+      ],
+      "fallback_mode": "manual"
+    },
+    {
+      "id": "agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17",
+      "kind": "agent",
+      "name": "Researcher",
+      "position": 1,
+      "primary_tag": "researcher",
+      "secondary_tags": [],
+      "model_slot": "model_3",
+      "fallback_model_slots": [
+        "model_1"
+      ],
+      "fallback_mode": "manual"
+    },
+    {
+      "id": "agent-c672b9e0-d331-418f-ab3d-351a83fd7e03",
+      "kind": "agent",
+      "name": "Fact-checker",
+      "position": 2,
+      "primary_tag": "fact-checker",
+      "secondary_tags": [],
+      "model_slot": "model_4",
+      "fallback_model_slots": [
+        "model_5"
+      ],
+      "fallback_mode": "manual"
+    },
+    {
+      "id": "agent-3637c834-201d-4df8-a292-64697a333ca6",
+      "kind": "agent",
+      "name": "Skeptic",
+      "position": 3,
+      "primary_tag": "assumption-hunter",
+      "secondary_tags": [],
+      "model_slot": "model_6",
+      "fallback_model_slots": [
+        "model_7"
+      ],
+      "fallback_mode": "manual"
+    }
+  ],
+  "calls": [
+    {
+      "round": 1,
+      "step": "agent_turns",
+      "agent_id": "agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17",
+      "agent_name": "Researcher",
+      "model_slot": "model_3",
+      "raw_response": "{\n  \"agreements\": [],\n  \"objections\": [],\n  \"proposals\": [\n    {\n      \"text\": \"Propose structuring the research report around key established open-source defense pillars: Information Fusion Centre - Indian Ocean Region (IFC-IOR) for maritime domain awareness, carrier battle group deployments, logistics exchange agreements (LEMOA, etc.), and anti-submarine warfare (ASW) capabilities in the Indo-Pacific.\",\n      \"rationale\": \"Establishes a concrete, publicly verifiable analytical framework aligned with open-source defense research requirements before drafting begins.\",\n      \"revises\": null\n    }\n  ],\n  \"position_changes\": []\n}",
+      "tokens_in": 2183,
+      "tokens_out": 148,
+      "latency_ms": 6804
+    },
+    {
+      "round": 1,
+      "step": "agent_turns",
+      "agent_id": "agent-c672b9e0-d331-418f-ab3d-351a83fd7e03",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_4",
+      "raw_response": "{\n  \"agreements\": [],\n  \"objections\": [],\n  \"proposals\": [\n    {\n      \"text\": \"Propose explicitly labeling all specific hull counts, aircraft numbers, and delivery timelines as estimates derived from general open-source consensus (e.g., Jane's or IISS Military Balance approximations) to maintain compliance with the source policy.\",\n      \"rationale\": \"As a Fact-checker, ensuring numeric and capability claims regarding Chinese and Indian naval assets are framed with proper uncertainty margins prevents unsupported exact assertions in the final report.\"\n    }\n  ],\n  \"position_changes\": []\n}",
+      "tokens_in": 2384,
+      "tokens_out": 133,
+      "latency_ms": 7967
+    },
+    {
+      "round": 1,
+      "step": "agent_turns",
+      "agent_id": "agent-3637c834-201d-4df8-a292-64697a333ca6",
+      "agent_name": "Skeptic",
+      "model_slot": "model_6",
+      "raw_response": "{\n  \"agreements\": [],\n  \"objections\": [],\n  \"proposals\": [\n    {\n      \"text\": \"Propose adding an explicit acknowledgment of source bias and information asymmetry in open-source defense literature within the strategic challenges section.\",\n      \"rationale\": \"The core plan assumes open-source defense research provides a complete and objective picture, ignoring the reality that sensitive naval tactics and strategic intents are frequently obscured, classified, or politicized in public domains.\",\n      \"revises\": null\n    }\n  ],\n  \"position_changes\": []\n}",
+      "tokens_in": 2540,
+      "tokens_out": 125,
+      "tokens_thinking": 1290,
+      "latency_ms": 10956
+    },
+    {
+      "round": 1,
+      "step": "cross_review",
+      "agent_id": "agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17",
+      "agent_name": "Researcher",
+      "model_slot": "model_3",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"P-001\",\n      \"note\": \"Agree with structuring the report around key open-source defense pillars like IFC-IOR, carrier battle groups, logistics agreements, and ASW capabilities.\"\n    },\n    {\n      \"ref\": \"P-002\",\n      \"note\": \"Agree with explicitly labeling hull counts, aircraft numbers, and delivery timelines as estimates based on open-source consensus to comply with source policies.\"\n    },\n    {\n      \"ref\": \"P-003\",\n      \"note\": \"Agree with incorporating an explicit acknowledgment of source bias and information asymmetry in open-source defense literature.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"All proposals align well with research constraints and open-source verification standards.\"\n  }\n}",
+      "tokens_in": 2970,
+      "tokens_out": 222,
+      "latency_ms": 5906
+    },
+    {
+      "round": 1,
+      "step": "cross_review",
+      "agent_id": "agent-c672b9e0-d331-418f-ab3d-351a83fd7e03",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_4",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"P-001\",\n      \"note\": \"Agree with structuring around open-source defense pillars like IFC-IOR and LEMOA to maintain verifiable baselines.\"\n    },\n    {\n      \"ref\": \"P-003\",\n      \"note\": \"Agree that acknowledging source bias and information asymmetry in open-source defense literature is essential for rigorous analysis.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"P-002\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining proposal to explicitly label naval asset counts and timelines as estimates.\"\n    }\n  ],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"All initial proposals from agents are sound and align with fact-checking constraints.\"\n  }\n}",
+      "tokens_in": 3001,
+      "tokens_out": 214,
+      "latency_ms": 5162
+    },
+    {
+      "round": 1,
+      "step": "cross_review",
+      "agent_id": "agent-3637c834-201d-4df8-a292-64697a333ca6",
+      "agent_name": "Skeptic",
+      "model_slot": "model_6",
+      "raw_response": "{\n  \"agreements\": [],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"P-001\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining my initial proposal regarding source bias and information asymmetry in open-source defense research.\"\n    }\n  ],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"Initial proposals from all agents cover the necessary methodological framework and constraints without critical unresolved assumptions.\"\n  }\n}",
+      "tokens_in": 3016,
+      "tokens_out": 127,
+      "latency_ms": 5315
+    },
+    {
+      "round": 1,
+      "step": "orchestrator_update",
+      "agent_id": "orch-d626f697-f281-4f9e-9d5f-39bc87f5210b",
+      "agent_name": "Orchestrator",
+      "model_slot": "model_1",
+      "raw_response": "{\n  \"ledger_operations\": [\n    {\n      \"op\": \"create\",\n      \"type\": \"proposal\",\n      \"text\": \"Propose structuring the research report around key established open-source defense pillars: Information Fusion Centre - Indian Ocean Region (IFC-IOR) for maritime domain awareness, carrier battle group deployments, logistics exchange agreements (LEMOA, etc.), and anti-submarine warfare (ASW) capabilities in the Indo-Pacific.\",\n      \"severity\": null,\n      \"author\": \"agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17\",\n      \"target\": null,\n      \"evidence\": null,\n      \"fix\": null,\n      \"matches\": null\n    },\n    {\n      \"op\": \"create\",\n      \"type\": \"proposal\",\n      \"text\": \"Propose explicitly labeling all specific hull counts, aircraft numbers, and delivery timelines as estimates derived from general open-source consensus (e.g., Jane's or IISS Military Balance approximations) to maintain compliance with the source policy.\",\n      \"severity\": null,\n      \"author\": \"agent-c672b9e0-d331-418f-ab3d-351a83fd7e03\",\n      \"target\": null,\n      \"evidence\": null,\n      \"fix\": null,\n      \"matches\": null\n    },\n    {\n      \"op\": \"create\",\n      \"type\": \"proposal\",\n      \"text\": \"Propose adding an explicit acknowledgment of source bias and information asymmetry in open-source defense literature within the strategic challenges section.\",\n      \"severity\": null,\n      \"author\": \"agent-3637c834-201d-4df8-a292-64697a333ca6\",\n      \"target\": null,\n      \"evidence\": null,\n      \"fix\": null,\n      \"matches\": null\n    }\n  ],\n  \"rolling_summary\": \"During Round 1, the agent team established a strong baseline framework for the 1,500-word research report on the Indian Navy Ocean Strategy. The Researcher proposed structuring the report around established open-source defense pillars (IFC-IOR, carrier battle groups, LEMOA, and ASW capabilities). The Fact-checker proposed explicitly labeling quantitative metrics and timelines as open-source consensus estimates to comply with source policies. The Skeptic proposed incorporating an acknowledgment of source bias and information asymmetry within the strategic challenges section. All three proposals received broad cross-agent agreement with no objections raised, setting a solid, verifiable analytical foundation for subsequent drafting.\"\n}",
+      "tokens_in": 2985,
+      "tokens_out": 599,
+      "latency_ms": 19697
+    },
+    {
+      "round": 2,
+      "step": "agent_turns",
+      "agent_id": "agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17",
+      "agent_name": "Researcher",
+      "model_slot": "model_3",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"P-001\",\n      \"note\": \"Agree with structuring the research report around established open-source defense pillars (IFC-IOR, carrier battle groups, LEMOA, and ASW capabilities) as it directly satisfies the requirement for credible open-source research.\"\n    },\n    {\n      \"ref\": \"P-002\",\n      \"note\": \"Agree with explicitly labeling quantitative metrics as open-source consensus estimates to comply with the strict source policy prohibiting unverified precise figures.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"P-001\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining my initial proposal for the report structure.\"\n    }\n  ]\n}",
+      "tokens_in": 3122,
+      "tokens_out": 196,
+      "latency_ms": 1509
+    },
+    {
+      "round": 2,
+      "step": "agent_turns",
+      "agent_id": "agent-c672b9e0-d331-418f-ab3d-351a83fd7e03",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_4",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"P-001\",\n      \"note\": \"Agree with structuring the report around established open-source defense pillars (IFC-IOR, carrier battle groups, LEMOA, ASW) to ensure verifiability.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"P-002\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining my initial proposal to ensure all quantitative metrics and timelines are explicitly labeled as open-source consensus estimates.\"\n    }\n  ]\n}",
+      "tokens_in": 3352,
+      "tokens_out": 149,
+      "latency_ms": 9606
+    },
+    {
+      "round": 2,
+      "step": "agent_turns",
+      "agent_id": "agent-3637c834-201d-4df8-a292-64697a333ca6",
+      "agent_name": "Skeptic",
+      "model_slot": "model_6",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"P-001\",\n      \"note\": \"Agree with structuring the report around established open-source defense pillars to ensure verifiable analysis.\"\n    },\n    {\n      \"ref\": \"P-002\",\n      \"note\": \"Agree with labeling quantitative metrics and timelines as open-source consensus estimates.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": []\n}",
+      "tokens_in": 3515,
+      "tokens_out": 114,
+      "latency_ms": 38717
+    },
+    {
+      "round": 2,
+      "step": "cross_review",
+      "agent_id": "agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17",
+      "agent_name": "Researcher",
+      "model_slot": "model_3",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"P-001\",\n      \"note\": \"Agree with structuring the report around established open-source defense pillars to ensure verifiable analysis.\"\n    },\n    {\n      \"ref\": \"P-002\",\n      \"note\": \"Agree with explicitly labeling quantitative metrics as open-source consensus estimates to comply with source policies.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"P-001\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining my initial proposal for report structure.\"\n    }\n  ],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"All necessary structural pillars and source verification guardrails are agreed upon by the team.\"\n  }\n}",
+      "tokens_in": 3438,
+      "tokens_out": 203,
+      "latency_ms": 1409
+    },
+    {
+      "round": 2,
+      "step": "cross_review",
+      "agent_id": "agent-c672b9e0-d331-418f-ab3d-351a83fd7e03",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_4",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"P-001\",\n      \"note\": \"Agree with structuring the report around established open-source defense pillars (IFC-IOR, carrier battle groups, LEMOA, ASW) to ensure verifiability.\"\n    },\n    {\n      \"ref\": \"P-002\",\n      \"note\": \"Agree with explicitly labeling quantitative metrics as open-source consensus estimates to comply with the source policy.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"P-002\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining my initial proposal to ensure all quantitative metrics and timelines are explicitly labeled as open-source consensus estimates.\"\n    }\n  ],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"All proposals have received full consensus and no substantive factual or source policy concerns remain open.\"\n  }\n}",
+      "tokens_in": 3476,
+      "tokens_out": 235,
+      "latency_ms": 7977
+    },
+    {
+      "round": 2,
+      "step": "cross_review",
+      "agent_id": "agent-3637c834-201d-4df8-a292-64697a333ca6",
+      "agent_name": "Skeptic",
+      "model_slot": "model_6",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"P-001\",\n      \"note\": \"Agree with structuring the report around established open-source defense pillars to ensure verifiable analysis.\"\n    },\n    {\n      \"ref\": \"P-002\",\n      \"note\": \"Agree with labeling quantitative metrics and timelines as open-source consensus estimates.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"All necessary structural and source-policy safeguards are in place and agreed upon by the team.\"\n  }\n}",
+      "tokens_in": 3337,
+      "tokens_out": 158,
+      "latency_ms": 1640
+    },
+    {
+      "round": 2,
+      "step": "orchestrator_update",
+      "agent_id": "orch-d626f697-f281-4f9e-9d5f-39bc87f5210b",
+      "agent_name": "Orchestrator",
+      "model_slot": "model_1",
+      "raw_response": "{\n  \"ledger_operations\": [\n    {\n      \"op\": \"update\",\n      \"id\": \"P-001\",\n      \"status\": \"accepted\",\n      \"text\": null,\n      \"note\": \"Accepted by unanimous consensus across the team during Round 2.\"\n    },\n    {\n      \"op\": \"update\",\n      \"id\": \"P-002\",\n      \"status\": \"accepted\",\n      \"text\": null,\n      \"note\": \"Accepted by unanimous consensus across the team during Round 2.\"\n    }\n  ],\n  \"rolling_summary\": \"During Round 2, the agent team reviewed and unanimously approved both active proposals (P-001 regarding the report's structural defense pillars like IFC-IOR, carrier battle groups, LEMOA, and ASW capabilities, and P-002 regarding explicitly labeling quantitative metrics as open-source consensus estimates). All agents submitted formal sign-offs indicating complete alignment on the report's scope, structure, and source verification guardrails, preparing the team to transition toward drafting.\"\n}",
+      "tokens_in": 3446,
+      "tokens_out": 237,
+      "latency_ms": 2312
+    },
+    {
+      "round": 3,
+      "step": "focused_turns",
+      "agent_id": "agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17",
+      "agent_name": "Researcher",
+      "model_slot": "model_3",
+      "raw_response": "{\n  \"agreements\": [],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [],\n  \"no_findings\": true,\n  \"no_findings_note\": \"All requirements R1 through R8 are fully covered by accepted ledger items P-001, P-002, and P-003.\",\n  \"coverage_check\": [\n    {\n      \"part_id\": \"R1\",\n      \"status\": \"covered\",\n      \"ledger_ids\": [\"P-001\", \"P-003\"]\n    },\n    {\n      \"part_id\": \"R2\",\n      \"status\": \"covered\",\n      \"ledger_ids\": [\"P-001\", \"P-002\"]\n    },\n    {\n      \"part_id\": \"R3\",\n      \"status\": \"covered\",\n      \"ledger_ids\": [\"P-001\"]\n    },\n    {\n      \"part_id\": \"R4\",\n      \"status\": \"covered\",\n      \"ledger_ids\": [\"P-001\", \"P-003\"]\n    },\n    {\n      \"part_id\": \"R5\",\n      \"status\": \"covered\",\n      \"ledger_ids\": [\"P-001\"]\n    },\n    {\n      \"part_id\": \"R6\",\n      \"status\": \"covered\",\n      \"ledger_ids\": [\"P-002\", \"P-003\"]\n    },\n    {\n      \"part_id\": \"R7\",\n      \"status\": \"covered\",\n      \"ledger_ids\": [\"P-001\", \"P-002\"]\n    },\n    {\n      \"part_id\": \"R8\",\n      \"status\": \"covered\",\n      \"ledger_ids\": [\"P-002\", \"P-003\"]\n    }\n  ]\n}",
+      "tokens_in": 2219,
+      "tokens_out": 449,
+      "latency_ms": 5902
+    },
+    {
+      "round": 4,
+      "step": "focused_turns",
+      "agent_id": "agent-c672b9e0-d331-418f-ab3d-351a83fd7e03",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_4",
+      "raw_response": "{\n  \"agreements\": [],\n  \"objections\": [\n    {\n      \"id\": \"OBJ-001\",\n      \"target\": \"Assumption that a 1,500-word open-source report can comprehensively analyze classified or rapidly evolving naval tactics without speculative gaps.\",\n      \"text\": \"The foundational premise assumes that an open-source report can capture complex modern naval tactics accurately, overlooking the reality that critical operational data is classified.\",\n      \"evidence\": \"Modern naval tactics (such as submarine deployment patterns, uncrewed underwater vehicle integration, and real-time sensor networking) are heavily classified, meaning an open-source report relies heavily on speculative think-tank analysis rather than ground-truth operational data.\",\n      \"fix\": \"Explicitly reframe the report's scope in the methodology section to state it evaluates 'publicly observable doctrine and strategic posture' rather than definitive operational tactics.\",\n      \"severity\": \"medium\"\n    },\n    {\n      \"id\": \"OBJ-002\",\n      \"target\": \"Pre-mortem failure mode: The comparative outlook against China relies on static force comparisons (ship counts) rather than operational readiness and logistics capability, leading to a flawed strategic conclusion.\",\n      \"text\": \"The analysis plan fails to account for industrial and logistical realities, risking a flawed strategic conclusion driven entirely by static hull counts.\",\n      \"evidence\": \"Open-source comparisons of the Indian Navy versus the PLA Navy frequently default to raw hull counts without accounting for shipyard capacity, industrial base disparities, and long-range logistical sustainment.\",\n      \"fix\": \"Incorporate a mandatory requirement in the comparative outlook section to evaluate logistics, basing access (e.g., String of Pearls vs. India's island outposts), and industrial shipbuilding capacity rather than just fleet size.\",\n      \"severity\": \"high\"\n    }\n  ],\n  \"proposals\": [],\n  \"position_changes\": []\n}",
+      "tokens_in": 3083,
+      "tokens_out": 758,
+      "latency_ms": 14618
+    },
+    {
+      "round": 4,
+      "step": "focused_turns",
+      "agent_id": "agent-3637c834-201d-4df8-a292-64697a333ca6",
+      "agent_name": "Skeptic",
+      "model_slot": "model_6",
+      "raw_response": "{\n  \"agreements\": [],\n  \"objections\": [\n    {\n      \"id\": \"OBJ-001\",\n      \"category\": \"premises\",\n      \"text\": \"The plan assumes that open-source defense research and public domain information are sufficient to provide an accurate, up-to-date assessment of modern Indian Navy operational tactics against China without encountering severe classification gaps or outdated doctrine.\",\n      \"evidence\": \"Modern naval tactics, submarine deployment patterns, intelligence-sharing agreements (such as White Shipping agreements and LEMOA/BECA operational utilization), and real-time electronic warfare capabilities are heavily classified by both India and China. Relying exclusively on open-source reports (e.g., think-tank papers, media articles) risks producing a surface-level or fundamentally inaccurate depiction of actual operational readiness.\",\n      \"fix\": \"Explicitly scope the report's claims as 'open-source analytical perspectives' rather than definitive operational doctrine, and include a pre-mortem analysis section detailing how classified capabilities or unacknowledged intelligence gaps invalidate public-domain assumptions.\",\n      \"severity\": \"high\"\n    },\n    {\n      \"id\": \"OBJ-002\",\n      \"category\": \"premises\",\n      \"text\": \"The plan assumes that a 1,500-word limit is sufficient to adequately cover four distinct, complex areas (executive summary, core operational tactics, strategic challenges, and comparative outlook) involving great power competition without sacrificing analytical depth.\",\n      \"evidence\": \"Distilling naval strategy, anti-submarine warfare (ASW) chains, Andaman and Nicobar command logistics, string-of-pearls counter-strategies, and a comparative outlook into ~1,500 words results in an average of only ~350 words per section, forcing superficial generalizations.\",\n      \"fix\": \"Revise the word count target to a flexible range of 1,500–2,000 words or prioritize core operational tactics and strategic challenges while trimming comparative breadth.\",\n      \"severity\": \"medium\"\n    }\n  ],\n  \"proposals\": [],\n  \"position_changes\": []\n}",
+      "tokens_in": 3182,
+      "tokens_out": 908,
+      "latency_ms": 16162
+    },
+    {
+      "round": 4,
+      "step": "orchestrator_update",
+      "agent_id": "orch-d626f697-f281-4f9e-9d5f-39bc87f5210b",
+      "agent_name": "Orchestrator",
+      "model_slot": "model_1",
+      "raw_response": "{\n  \"ledger_operations\": [\n    {\n      \"op\": \"create\",\n      \"type\": \"objection\",\n      \"text\": \"The plan assumes that open-source defense research and public domain information are sufficient to provide an accurate, up-to-date assessment of modern Indian Navy operational tactics against China without encountering severe classification gaps or outdated doctrine.\",\n      \"severity\": \"high\",\n      \"author\": \"agent-3637c834-201d-4df8-a292-64697a333ca6\",\n      \"target\": null,\n      \"evidence\": \"Modern naval tactics, submarine deployment patterns, intelligence-sharing agreements, and real-time electronic warfare capabilities are heavily classified by both India and China. Relying exclusively on open-source reports risks producing a surface-level depiction of actual operational readiness.\",\n      \"fix\": \"Explicitly scope the report's claims as 'open-source analytical perspectives' rather than definitive operational doctrine, and include an analysis section detailing classified capabilities or unacknowledged intelligence gaps.\",\n      \"matches\": null\n    },\n    {\n      \"op\": \"create\",\n      \"type\": \"objection\",\n      \"text\": \"The plan assumes that a 1,500-word limit is sufficient to adequately cover four distinct, complex areas involving great power competition without sacrificing analytical depth.\",\n      \"severity\": \"medium\",\n      \"author\": \"agent-3637c834-201d-4df8-a292-64697a333ca6\",\n      \"target\": null,\n      \"evidence\": \"Distilling naval strategy, anti-submarine warfare chains, command logistics, and comparative outlook into ~1,500 words results in ~350 words per section, forcing superficial generalizations.\",\n      \"fix\": \"Revise the word count target to a flexible range or prioritize core operational tactics while trimming comparative breadth.\",\n      \"matches\": null\n    },\n    {\n      \"op\": \"create\",\n      \"type\": \"objection\",\n      \"text\": \"The foundational premise assumes that an open-source report can capture complex modern naval tactics accurately, overlooking the reality that critical operational data is classified.\",\n      \"severity\": \"medium\",\n      \"author\": \"agent-c672b9e0-d331-418f-ab3d-351a83fd7e03\",\n      \"target\": null,\n      \"evidence\": \"Modern naval tactics are heavily classified, meaning an open-source report relies heavily on speculative think-tank analysis rather than ground-truth operational data.\",\n      \"fix\": \"Explicitly reframe the report's scope in the methodology section to state it evaluates 'publicly observable doctrine and strategic posture'.\",\n      \"matches\": \"O-001\"\n    },\n    {\n      \"op\": \"create\",\n      \"type\": \"objection\",\n      \"text\": \"The analysis plan fails to account for industrial and logistical realities, risking a flawed strategic conclusion driven entirely by static hull counts.\",\n      \"severity\": \"high\",\n      \"author\": \"agent-c672b9e0-d331-418f-ab3d-351a83fd7e03\",\n      \"target\": null,\n      \"evidence\": \"Open-source comparisons of the Indian Navy versus the PLA Navy frequently default to raw hull counts without accounting for shipyard capacity, industrial base disparities, and long-range logistical sustainment.\",\n      \"fix\": \"Incorporate a mandatory requirement in the comparative outlook section to evaluate logistics, basing access, and industrial shipbuilding capacity.\",\n      \"matches\": null\n    }\n  ],\n  \"rolling_summary\": \"During Round 4 (focused pass on premises), the agents raised critical objections regarding the foundational assumptions of the project. Skeptic and Fact-checker both challenged the premise that an open-source research report can accurately capture classified modern naval tactics and operational readiness without significant gaps or speculation. Additionally, Skeptic raised concerns that the 1,500-word constraint is too restrictive to cover the breadth of topics without superficiality, while Fact-checker noted that the comparative outlook risks relying on flawed static hull counts rather than industrial and logistical realities. Four new open objections were added to the ledger, and no proposals were submitted this round.\"\n}",
+      "tokens_in": 2946,
+      "tokens_out": 962,
+      "latency_ms": 11179
+    },
+    {
+      "round": 5,
+      "step": "agent_turns",
+      "agent_id": "agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17",
+      "agent_name": "Researcher",
+      "model_slot": "model_3",
+      "raw_response": "```json\n{\n  \"agreements\": [\n    {\n      \"ref\": \"O-001\",\n      \"note\": \"Agree that open-source limitations require explicit framing of the scope around publicly observable doctrine rather than classified ground-truth.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"note\": \"Agree that 1,500 words is extremely tight for four complex areas, making a flexible word count range or prioritized sections necessary.\"\n    },\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree that static hull counts are insufficient and industrial/logistical factors must be factored into the comparative outlook.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": []\n}\n```",
+      "tokens_in": 3887,
+      "tokens_out": 184,
+      "latency_ms": 5481
+    },
+    {
+      "round": 5,
+      "step": "agent_turns",
+      "agent_id": "agent-c672b9e0-d331-418f-ab3d-351a83fd7e03",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_4",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"O-001\",\n      \"note\": \"Agree with the limitation of open-source data regarding classified naval tactics and the need to frame the scope around publicly observable doctrine.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"note\": \"Agree that 1,500 words is restrictive for covering four complex strategic areas without superficiality.\"\n    },\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree that static hull counts are insufficient and that industrial/logistical factors must be explicitly incorporated.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": []\n}",
+      "tokens_in": 4194,
+      "tokens_out": 172,
+      "latency_ms": 1478
+    },
+    {
+      "round": 5,
+      "step": "agent_turns",
+      "agent_id": "agent-3637c834-201d-4df8-a292-64697a333ca6",
+      "agent_name": "Skeptic",
+      "model_slot": "model_6",
+      "raw_response": "```json\n{\n  \"agreements\": [\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree that industrial capacity and logistics must be included to avoid flawed static hull count conclusions.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"O-001\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining O-001 to ensure the methodology explicitly frames findings around publicly observable doctrine.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining O-002 to address the tight 1,500-word constraint.\"\n    }\n  ]\n}\n```",
+      "tokens_in": 4366,
+      "tokens_out": 186,
+      "latency_ms": 8358
+    },
+    {
+      "round": 5,
+      "step": "cross_review",
+      "agent_id": "agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17",
+      "agent_name": "Researcher",
+      "model_slot": "model_3",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"O-001\",\n      \"note\": \"Agree with Skeptic's maintained objection regarding open-source limits and scoping.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"note\": \"Agree with Skeptic's maintained objection regarding the 1,500-word constraint depth.\"\n    },\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree with Fact-checker's objection regarding industrial and logistical factors.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"All necessary agreements and acknowledgments of open-source and structural constraints are recorded.\"\n  }\n}",
+      "tokens_in": 3889,
+      "tokens_out": 200,
+      "latency_ms": 5641
+    },
+    {
+      "round": 5,
+      "step": "cross_review",
+      "agent_id": "agent-c672b9e0-d331-418f-ab3d-351a83fd7e03",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_4",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"O-001\",\n      \"note\": \"Agree that open-source limits require explicit framing around publicly observable doctrine.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"note\": \"Agree that the 1,500-word constraint is restrictive and requires careful structuring to avoid superficiality.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"O-003\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining O-003 to ensure logistics and industrial shipbuilding capacity are mandatory components of the comparative analysis.\"\n    }\n  ],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"All agents are aligned on addressing open-source limitations, word count constraints, and logistical factors in the final report.\"\n  }\n}",
+      "tokens_in": 4034,
+      "tokens_out": 225,
+      "latency_ms": 5439
+    },
+    {
+      "round": 5,
+      "step": "cross_review",
+      "agent_id": "agent-3637c834-201d-4df8-a292-64697a333ca6",
+      "agent_name": "Skeptic",
+      "model_slot": "model_6",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree that industrial capacity and logistics must be included to avoid flawed static hull count conclusions.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"O-001\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining O-001 to ensure the methodology explicitly frames findings around publicly observable doctrine.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining O-002 to address the tight 1,500-word constraint.\"\n    }\n  ],\n  \"sign_off\": {\n    \"verdict\": \"object\",\n    \"note\": \"Open objections O-001 and O-002 remain unresolved pending formal incorporation into the plan methodology and word count constraints.\"\n  }\n}",
+      "tokens_in": 4043,
+      "tokens_out": 234,
+      "latency_ms": 1910
+    },
+    {
+      "round": 5,
+      "step": "orchestrator_update",
+      "agent_id": "orch-d626f697-f281-4f9e-9d5f-39bc87f5210b",
+      "agent_name": "Orchestrator",
+      "model_slot": "model_1",
+      "raw_response": "{\n  \"ledger_operations\": [],\n  \"rolling_summary\": \"During Round 5, agents reviewed the open objections (O-001, O-002, O-003) regarding open-source data limitations, the 1,500-word constraint, and the need to include industrial and logistical factors in comparative analysis rather than relying solely on static hull counts. Researcher, Fact-checker, and Skeptic all expressed agreement on these substantive points. However, because no concrete proposals were introduced to formally resolve or update the project requirements or methodology to address O-001 and O-002, Skeptic maintained those objections and withheld full sign-off. The current direction remains aligned on incorporating public-doctrine framing and logistical depth, but formal resolution awaits concrete proposals in the next round.\"\n}",
+      "tokens_in": 3722,
+      "tokens_out": 174,
+      "latency_ms": 6166
+    },
+    {
+      "round": 6,
+      "step": "agent_turns",
+      "agent_id": "agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17",
+      "agent_name": "Researcher",
+      "model_slot": "model_3",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"O-001\",\n      \"note\": \"Agree with Skeptic's ongoing point that the methodology section must explicitly state we are evaluating publicly observable doctrine and strategic posture.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"note\": \"Agree that a 1,500-word cap is restrictive for four major analytical areas and requires a flexible target or prioritized framing.\"\n    },\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree with Fact-checker that the comparative outlook must incorporate industrial capacity, shipyards, and logistics rather than relying on hull counts.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [\n    {\n      \"text\": \"REQUIREMENT CHANGE: Revise the target length from a strict 1,500 words to an approximate target range of 1,500 to 1,800 words, and explicitly incorporate methodology framing around publicly observable doctrine as well as industrial/logistical factors in the comparative outlook.\",\n      \"rationale\": \"Resolves O-001, O-002, and O-003 by formally updating the project requirements and structure to accommodate the necessary analytical depth without superficiality.\",\n      \"revises\": null\n    }\n  ],\n  \"position_changes\": []\n}",
+      "tokens_in": 3393,
+      "tokens_out": 316,
+      "latency_ms": 9063
+    },
+    {
+      "round": 6,
+      "step": "agent_turns",
+      "agent_id": "agent-c672b9e0-d331-418f-ab3d-351a83fd7e03",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_4",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"O-001\",\n      \"note\": \"Agree with framing findings around publicly observable doctrine to handle open-source constraints.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"note\": \"Agree that the word count constraint needs flexibility to avoid superficiality.\"\n    },\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree that industrial capacity and logistics must be prioritized over static hull counts.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": []\n}",
+      "tokens_in": 3839,
+      "tokens_out": 149,
+      "latency_ms": 1083
+    },
+    {
+      "round": 6,
+      "step": "agent_turns",
+      "agent_id": "agent-3637c834-201d-4df8-a292-64697a333ca6",
+      "agent_name": "Skeptic",
+      "model_slot": "model_6",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"O-001\",\n      \"note\": \"Agree with Researcher's proposal to formalize the requirement change addressing open-source doctrine framing.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"note\": \"Agree that expanding the word count to an approximate range of 1,500 to 1,800 words resolves the depth constraint.\"\n    },\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree that incorporating industrial and logistical factors resolves the static hull count flaw.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"O-001\",\n      \"change\": \"revised\",\n      \"note\": \"Withdrawing and marking as resolved given Researcher's formal requirement change proposal addressing open-source scope.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"change\": \"revised\",\n      \"note\": \"Withdrawing and marking as resolved given Researcher's proposal to expand the word count target.\"\n    }\n  ]\n}",
+      "tokens_in": 4029,
+      "tokens_out": 277,
+      "latency_ms": 7450
+    },
+    {
+      "round": 6,
+      "step": "cross_review",
+      "agent_id": "agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17",
+      "agent_name": "Researcher",
+      "model_slot": "model_3",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"O-001\",\n      \"note\": \"Agree with resolving O-001 via the formal requirement change proposal.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"note\": \"Agree with resolving O-002 via the word count expansion proposal.\"\n    },\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree with incorporating industrial and logistical metrics into the comparative outlook.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"O-003\",\n      \"change\": \"maintained\",\n      \"note\": \"Maintaining agreement on O-003 as it is fully addressed by the recent proposals.\"\n    }\n  ],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"All substantive objections have been addressed by the latest requirement change proposal, and consensus is reached.\"\n  }\n}",
+      "tokens_in": 3876,
+      "tokens_out": 246,
+      "latency_ms": 6105
+    },
+    {
+      "round": 6,
+      "step": "cross_review",
+      "agent_id": "agent-c672b9e0-d331-418f-ab3d-351a83fd7e03",
+      "agent_name": "Fact-checker",
+      "model_slot": "model_4",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"O-001\",\n      \"note\": \"Agree with resolving O-001 via the formal methodology framing proposal.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"note\": \"Agree with resolving O-002 via the word count expansion proposal.\"\n    },\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree with resolving O-003 via the inclusion of industrial and logistical factors.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"O-003\",\n      \"change\": \"revised\",\n      \"note\": \"Marking O-003 as resolved and maintained via consensus and Researcher's requirement change proposal.\"\n    }\n  ],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"All substantive concerns regarding source constraints, word count depth, and industrial/logistical factors have been fully addressed by consensus and requirement change proposals.\"\n  }\n}",
+      "tokens_in": 4046,
+      "tokens_out": 265,
+      "latency_ms": 6547
+    },
+    {
+      "round": 6,
+      "step": "cross_review",
+      "agent_id": "agent-3637c834-201d-4df8-a292-64697a333ca6",
+      "agent_name": "Skeptic",
+      "model_slot": "model_6",
+      "raw_response": "{\n  \"agreements\": [\n    {\n      \"ref\": \"O-001\",\n      \"note\": \"Agree that Researcher's formal requirement change proposal addresses the open-source doctrine framing constraint.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"note\": \"Agree that expanding the word count to an approximate range of 1,500 to 1,800 words resolves the depth constraint.\"\n    },\n    {\n      \"ref\": \"O-003\",\n      \"note\": \"Agree that incorporating industrial and logistical factors resolves the static hull count flaw.\"\n    }\n  ],\n  \"objections\": [],\n  \"proposals\": [],\n  \"position_changes\": [\n    {\n      \"ref\": \"O-001\",\n      \"change\": \"revised\",\n      \"note\": \"Withdrawn as Researcher's proposal formally updates the project requirements to address open-source scope.\"\n    },\n    {\n      \"ref\": \"O-002\",\n      \"change\": \"revised\",\n      \"note\": \"Withdrawn as Researcher's proposal addresses the word count flexibility constraint.\"\n    }\n  ],\n  \"sign_off\": {\n    \"verdict\": \"approve\",\n    \"note\": \"All substantive role concerns and assumptions have been fully addressed by Researcher's formal requirement change proposal.\"\n  }\n}",
+      "tokens_in": 4082,
+      "tokens_out": 316,
+      "latency_ms": 1551
+    },
+    {
+      "round": 6,
+      "step": "orchestrator_update",
+      "agent_id": "orch-d626f697-f281-4f9e-9d5f-39bc87f5210b",
+      "agent_name": "Orchestrator",
+      "model_slot": "model_1",
+      "raw_response": "{\n  \"ledger_operations\": [\n    {\n      \"op\": \"create\",\n      \"type\": \"proposal\",\n      \"text\": \"REQUIREMENT CHANGE: Revise the target length from a strict 1,500 words to an approximate target range of 1,500 to 1,800 words, and explicitly incorporate methodology framing around publicly observable doctrine as well as industrial/logistical factors in the comparative outlook.\",\n      \"severity\": null,\n      \"author\": \"agent-5c488bce-1d45-44ef-ad57-01b8fef7fe17\",\n      \"target\": null,\n      \"evidence\": null,\n      \"fix\": null,\n      \"matches\": null\n    },\n    {\n      \"op\": \"update\",\n      \"id\": \"O-001\",\n      \"status\": \"resolved\",\n      \"text\": null,\n      \"note\": \"Resolved by Researcher's formal requirement change proposal (P-004 equivalent) addressing open-source scope and methodology framing.\"\n    },\n    {\n      \"op\": \"update\",\n      \"id\": \"O-002\",\n      \"status\": \"resolved\",\n      \"text\": null,\n      \"note\": \"Resolved by Researcher's proposal to expand the word count target to 1,500–1,800 words.\"\n    },\n    {\n      \"op\": \"update\",\n      \"id\": \"O-003\",\n      \"status\": \"resolved\",\n      \"text\": null,\n      \"note\": \"Resolved by agreement to incorporate industrial and logistical metrics into the comparative outlook via the formal requirement update.\"\n    }\n  ],\n  \"rolling_summary\": \"During Round 6, the agent team reached full consensus. Researcher introduced a formal requirement change proposal addressing O-001, O-002, and O-003 by expanding the target word count to an approximate range of 1,500 to 1,800 words, explicitly framing the methodology around publicly observable open-source doctrine, and mandating the inclusion of industrial capacity and logistical factors in the comparative outlook. Fact-checker, Skeptic, and Researcher all agreed with these adjustments, and all three active objections (O-001, O-002, O-003) were marked as resolved based on the concrete proposal and full consensus sign-off.\"\n}",
+      "tokens_in": 4016,
+      "tokens_out": 546,
+      "latency_ms": 2374
+    }
+  ],
+  "expected": {
+    "status": "ended",
+    "end_reason": "early_exit",
+    "rounds_completed": 6,
+    "ledger_statuses": {
+      "O-001": "resolved",
+      "O-002": "resolved",
+      "O-003": "resolved",
+      "P-001": "accepted",
+      "P-002": "accepted",
+      "P-003": "accepted",
+      "P-004": "open"
+    }
+  }
+}

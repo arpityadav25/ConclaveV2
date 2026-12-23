@@ -259,6 +259,9 @@ export function formatDiscussionPlainText(
               : '';
           lines.push(`Sign-off: ${verdictLabel}${conflictSuffix}${note ? ` - ${note}` : ''}`);
         }
+        if (out.warnings && out.warnings.length > 0) {
+          lines.push(`Warnings: ${out.warnings.map((w) => sanitizeModelOutput(w)).join(' | ')}`);
+        }
       } else {
         const body = markdownToPlainText(msg.content).trimEnd();
         if (body) lines.push(body);

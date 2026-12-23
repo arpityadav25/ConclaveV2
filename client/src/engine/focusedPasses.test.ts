@@ -178,6 +178,9 @@ function emptyFocusedRaw(note = 'Nothing new.'): string {
   });
 }
 
+const FP_P001_TEXT =
+  'Baseline plan validates focused lenses, skips orchestrator_update when empty, guarantees zero network calls, and stays theory only.';
+
 function emptyCoverageRaw(ledgerId = 'P-001', note = 'All requirement parts covered.'): string {
   return JSON.stringify({
     agreements: [],
@@ -185,12 +188,12 @@ function emptyCoverageRaw(ledgerId = 'P-001', note = 'All requirement parts cove
     proposals: [],
     position_changes: [],
     coverage_check: [
-      { part_id: 'R1', status: 'covered', ledger_ids: [ledgerId] },
-      { part_id: 'R2', status: 'covered', ledger_ids: [ledgerId] },
-      { part_id: 'R3', status: 'covered', ledger_ids: [ledgerId] },
-      { part_id: 'R4', status: 'covered', ledger_ids: [ledgerId] },
-      { part_id: 'R5', status: 'covered', ledger_ids: [ledgerId] },
-      { part_id: 'R6', status: 'covered', ledger_ids: [ledgerId] },
+      { part_id: 'R1', status: 'covered', ledger_ids: [ledgerId], evidence: 'validates focused lenses' },
+      { part_id: 'R2', status: 'covered', ledger_ids: [ledgerId], evidence: 'guarantees zero network calls' },
+      { part_id: 'R3', status: 'covered', ledger_ids: [ledgerId], evidence: 'focused lenses' },
+      { part_id: 'R4', status: 'covered', ledger_ids: [ledgerId], evidence: 'skips orchestrator_update when empty' },
+      { part_id: 'R5', status: 'covered', ledger_ids: [ledgerId], evidence: 'zero network calls' },
+      { part_id: 'R6', status: 'covered', ledger_ids: [ledgerId], evidence: 'stays theory only' },
     ],
     no_findings: true,
     no_findings_note: note,
@@ -283,7 +286,7 @@ function makeConvergedRound1Calls(): RunFixture['calls'] {
       raw_response: JSON.stringify({
         agreements: [],
         objections: [],
-        proposals: [{ text: 'Baseline architecture plan.', rationale: 'Meets core goals.', revises: null }],
+        proposals: [{ text: FP_P001_TEXT, rationale: 'Meets core goals.', revises: null }],
         position_changes: [],
       }),
     },
@@ -322,7 +325,7 @@ function makeConvergedRound1Calls(): RunFixture['calls'] {
           {
             op: 'create',
             type: 'proposal',
-            text: 'Baseline architecture plan.',
+            text: FP_P001_TEXT,
             severity: null,
             author: 'a1',
             target: null,
@@ -642,12 +645,12 @@ test('4. Focused pass with findings runs orchestrator_update (no cross-review), 
         proposals: [{ text: 'Add rollback checklist.', rationale: 'Missing operational coverage.', revises: null }],
         position_changes: [],
         coverage_check: [
-          { part_id: 'R1', status: 'covered', ledger_ids: ['P-001'] },
+          { part_id: 'R1', status: 'covered', ledger_ids: ['P-001'], evidence: 'validates focused lenses' },
           { part_id: 'R2', status: 'partial', ledger_ids: ['P-001'] },
-          { part_id: 'R3', status: 'covered', ledger_ids: ['P-001'] },
-          { part_id: 'R4', status: 'covered', ledger_ids: ['P-001'] },
-          { part_id: 'R5', status: 'covered', ledger_ids: ['P-001'] },
-          { part_id: 'R6', status: 'covered', ledger_ids: ['P-001'] },
+          { part_id: 'R3', status: 'covered', ledger_ids: ['P-001'], evidence: 'focused lenses' },
+          { part_id: 'R4', status: 'covered', ledger_ids: ['P-001'], evidence: 'skips orchestrator_update when empty' },
+          { part_id: 'R5', status: 'covered', ledger_ids: ['P-001'], evidence: 'zero network calls' },
+          { part_id: 'R6', status: 'covered', ledger_ids: ['P-001'], evidence: 'stays theory only' },
         ],
       }),
     },
@@ -1126,7 +1129,7 @@ test('11. buildRunFixture and validateRunFixture accept focused_turns steps and 
   assert.equal(validateRunFixture(exported).ok, true);
 });
 
-// 12. ENGINE_RULES_VERSION === 7
-test('12. ENGINE_RULES_VERSION is 7', () => {
-  assert.equal(ENGINE_RULES_VERSION, 7);
+// 12. ENGINE_RULES_VERSION === 10
+test('12. ENGINE_RULES_VERSION is 10', () => {
+  assert.equal(ENGINE_RULES_VERSION, 10);
 });

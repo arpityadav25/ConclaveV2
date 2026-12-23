@@ -16,6 +16,7 @@ import type {
   StallRulingOutput,
 } from '@/db/types';
 import { extractJsonBlock } from '@/orchestrator/requirementsLogic';
+import { computeDiscriminatingTokensByPart, tokenizeContentWords } from './deliverableChecks';
 import { formatCoverageCheckLine, MAX_COVERAGE_LISTED_PARTS } from './focusedPass';
 import {
   computeSuggestionSimilarity,
@@ -37,6 +38,21 @@ const VALID_LEDGER_TYPES = new Set<LedgerItemType>([
   'proposal',
   'objection',
 ]);
+
+const WITHDRAWAL_NOTE_RE = /withdraw|retract|resolved|no longer|drop/i;
+const AGREEMENT_NOTE_RE = /\bagree/i;
+const MAX_COVERAGE_EVIDENCE_WORDS = 20;
+
+function normalizeForCoverageMatch(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[*_`#>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 export function countWords(text: string): number {
   const trimmed = text.trim();
@@ -65,6 +81,7 @@ export function parseAndValidateAgentTurn(
     requirementParts?: readonly string[];
     expectedPartIds?: readonly string[];
     validLedgerIds?: readonly string[] | ReadonlySet<string>;
+    ledgerTextById?: Readonly<Record<string, string>> | ReadonlyMap<string, string>;
   } = {}
 ): { ok: true; output: AgentStructuredOutput } | { ok: false; errors: string[] } {
   const jsonBlock = extractJsonBlock(rawText);
@@ -183,6 +200,7 @@ export function parseAndValidateAgentTurn(
   }
 
   const position_changes: AgentPositionChangeOutput[] = [];
+  const warnings: string[] = [];
   for (let i = 0; i < (obj.position_changes as unknown[]).length; i += 1) {
     const raw = (obj.position_changes as unknown[])[i];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -199,10 +217,21 @@ export function parseAndValidateAgentTurn(
       );
     }
     if (ref && VALID_POS_CHANGES.has(change)) {
+      const note = typeof pc.note === 'string' ? sanitizeModelOutput(pc.note) : '';
+      const typedChange = change as AgentPositionChangeOutput['change'];
+      if ((typedChange === 'revised' || typedChange === 'maintained') && WITHDRAWAL_NOTE_RE.test(note)) {
+        warnings.push(
+          `Possible mislabel: note describes a withdrawal but the stance is '${typedChange}'`
+        );
+      } else if (typedChange === 'maintained' && AGREEMENT_NOTE_RE.test(note)) {
+        warnings.push(
+          "Possible mislabel: note expresses agreement; use agreements for other agents' items"
+        );
+      }
       position_changes.push({
         ref,
-        change: change as AgentPositionChangeOutput['change'],
-        note: typeof pc.note === 'string' ? sanitizeModelOutput(pc.note) : '',
+        change: typedChange,
+        note,
       });
     }
   }
@@ -301,9 +330,23 @@ export function parseAndValidateAgentTurn(
             : null;
       const expectedIdSet = expectedPartIds !== null ? new Set(expectedPartIds) : null;
 
+      const lookupLedgerText = (id: string): string | undefined => {
+        if (!options.ledgerTextById) return undefined;
+        if (options.ledgerTextById instanceof Map) {
+          return options.ledgerTextById.get(id);
+        }
+        return (options.ledgerTextById as Readonly<Record<string, string>>)[id];
+      };
+      const listedParts =
+        options.requirementParts !== undefined
+          ? options.requirementParts.slice(0, MAX_COVERAGE_LISTED_PARTS)
+          : null;
+      const discriminatingByPart =
+        listedParts !== null ? computeDiscriminatingTokensByPart(listedParts) : null;
+
       if (!Object.prototype.hasOwnProperty.call(obj, 'coverage_check') || !Array.isArray(obj.coverage_check)) {
         errors.push(
-          'Coverage-lens turn must include a "coverage_check" array of { "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[] } entries covering every listed part_id exactly once.'
+          'Coverage-lens turn must include a "coverage_check" array of { "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string } entries covering every listed part_id exactly once.'
         );
       } else {
         const parsedEntries: CoverageCheckEntry[] = [];
@@ -321,6 +364,7 @@ export function parseAndValidateAgentTurn(
           const partId = typeof e.part_id === 'string' ? e.part_id.trim().toUpperCase() : '';
           const partLabel = typeof e.part === 'string' ? sanitizeModelOutput(e.part).trim() : '';
           const status = typeof e.status === 'string' ? e.status.trim().toLowerCase() : '';
+          const evidence = typeof e.evidence === 'string' ? sanitizeModelOutput(e.evidence).trim() : '';
           if (!partId || !/^R\d+$/.test(partId)) {
             errors.push(`coverage_check[${i}].part_id must be a valid numbered ID like "R1" (got "${typeof e.part_id === 'string' ? e.part_id : ''}").`);
             allEntriesCoveredWithValidIds = false;
@@ -374,6 +418,58 @@ export function parseAndValidateAgentTurn(
                 `coverage_check[${i}] ("${partId}") cites unknown or withdrawn/rejected ledger ID(s): ${unknownIds.join(', ')}. Cite only existing active/open/resolved/accepted ledger IDs.`
               );
               allEntriesCoveredWithValidIds = false;
+            } else if (!evidence) {
+              errors.push(
+                `${partId}: marked "covered" but missing required verbatim "evidence" quote (max ${MAX_COVERAGE_EVIDENCE_WORDS} words) from a cited ledger item.`
+              );
+              allEntriesCoveredWithValidIds = false;
+            } else if (countWords(evidence) > MAX_COVERAGE_EVIDENCE_WORDS) {
+              errors.push(
+                `${partId}: evidence quote exceeds ${MAX_COVERAGE_EVIDENCE_WORDS} words (got ${countWords(evidence)}). Use a shorter verbatim quote from the cited ledger item.`
+              );
+              allEntriesCoveredWithValidIds = false;
+            } else {
+              const normalizedEvidence = normalizeForCoverageMatch(evidence);
+              if (!normalizedEvidence) {
+                errors.push(
+                  `${partId}: evidence quote is empty after normalization; provide a verbatim quote from a cited ledger item.`
+                );
+                allEntriesCoveredWithValidIds = false;
+              } else {
+                if (options.ledgerTextById) {
+                  const matchesCitedItem = validCited.some((id) => {
+                    const itemText = lookupLedgerText(id);
+                    if (typeof itemText !== 'string' || !itemText.trim()) return false;
+                    return normalizeForCoverageMatch(itemText).includes(normalizedEvidence);
+                  });
+                  if (!matchesCitedItem) {
+                    errors.push(
+                      `${partId}: evidence quote is not a verbatim substring of cited ledger item(s) (${validCited.join(', ')}).`
+                    );
+                    allEntriesCoveredWithValidIds = false;
+                  }
+                }
+                if (discriminatingByPart !== null) {
+                  const partIndex = Number.parseInt(partId.slice(1), 10) - 1;
+                  const partDisc = discriminatingByPart[partIndex];
+                  if (partDisc && partDisc.size > 0) {
+                    const evTokens = tokenizeContentWords(evidence);
+                    let sharesDiscToken = false;
+                    for (const tok of evTokens) {
+                      if (partDisc.has(tok)) {
+                        sharesDiscToken = true;
+                        break;
+                      }
+                    }
+                    if (!sharesDiscToken) {
+                      errors.push(
+                        `${partId}: evidence does not mention this requirement part; mark it partial and propose a fix.`
+                      );
+                      allEntriesCoveredWithValidIds = false;
+                    }
+                  }
+                }
+              }
             }
           } else {
             allEntriesCoveredWithValidIds = false;
@@ -389,6 +485,7 @@ export function parseAndValidateAgentTurn(
             ...(partLabel ? { part: partLabel } : {}),
             status: typedStatus,
             ledger_ids: ledgerIds,
+            ...(evidence ? { evidence } : {}),
           });
         }
 
@@ -407,7 +504,7 @@ export function parseAndValidateAgentTurn(
 
         if (no_findings === true && !allEntriesCoveredWithValidIds) {
           errors.push(
-            '"no_findings": true on a coverage pass is only valid when every coverage_check entry has status "covered" with valid existing ledger IDs.'
+            '"no_findings": true on a coverage pass is only valid when every coverage_check entry has status "covered" with valid existing ledger IDs and valid evidence.'
           );
         }
 
@@ -439,6 +536,7 @@ export function parseAndValidateAgentTurn(
       ...(no_findings !== undefined ? { no_findings } : {}),
       ...(no_findings_note ? { no_findings_note } : {}),
       ...(coverage_check !== undefined ? { coverage_check } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
     },
   };
 }

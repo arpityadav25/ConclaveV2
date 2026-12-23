@@ -22,6 +22,8 @@ import type {
   RoundRecord,
 } from '@/db/types';
 import {
+  AUTO_CHECKS_NOTE,
+  AUTO_CHECKS_PARAPHRASE_NOTE,
   CLAIMS_AUDIT_DISCLAIMER,
   FINAL_OUTPUT_MODE_LABELS,
   FINAL_OUTPUT_PART_KEYS,
@@ -32,6 +34,7 @@ import {
   formatClaimsAuditText,
   formatConsolidatedPromptMarkdown,
   formatFullResultMarkdown,
+  formatLengthCheckLine,
   generateFinalOutput,
   getFinalOutputFailureSummary,
   getFinalOutputMode,
@@ -46,6 +49,7 @@ import {
   retryMissingFinalOutputParts,
   runClaimsAudit,
   saveFinalOutputPartEdit,
+  summarizeRequirementTrace,
 } from '@/engine';
 import { estimateTokens } from '@/orchestrator/context';
 import { humanizeErrorMessage } from '@/providers';
@@ -349,7 +353,11 @@ export function FinalOutputTab({
 
   function handleDownloadClaimsText() {
     if (!currentRecord?.claims_audit) return;
-    const text = formatClaimsAuditText(currentRecord.claims_audit, currentRecord.version);
+    const text = formatClaimsAuditText(
+      currentRecord.claims_audit,
+      currentRecord.version,
+      currentRecord.auto_checks
+    );
     const filename = buildTextDownloadFilename(projectName, `v${currentRecord.version}-claims-to-check`);
     triggerTextDownload(filename, text);
   }
@@ -1308,8 +1316,11 @@ export function FinalOutputTab({
             </div>
           </section>
 
-          {(currentRecord.status === 'complete' || currentRecord.claims_audit) && (() => {
+          {(currentRecord.status === 'complete' ||
+            currentRecord.claims_audit ||
+            currentRecord.auto_checks) && (() => {
             const audit = currentRecord.claims_audit;
+            const autoChecks = currentRecord.auto_checks;
             const auditCount = audit?.items.length ?? 0;
             const canRunAudit =
               currentRecord.status === 'complete' &&
@@ -1345,7 +1356,7 @@ export function FinalOutputTab({
                           onClick={() =>
                             void handleCopy(
                               'claims_audit',
-                              formatClaimsAuditText(audit, currentRecord.version)
+                              formatClaimsAuditText(audit, currentRecord.version, autoChecks)
                             )
                           }
                           className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium"
@@ -1384,6 +1395,73 @@ export function FinalOutputTab({
 
                 {auditOpen && (
                   <div className="space-y-3 p-4">
+                    {autoChecks && (() => {
+                      const trace = summarizeRequirementTrace(autoChecks.parts);
+                      const lengthIsOk = autoChecks.length.status === 'ok';
+                      const lengthIsUnparsed = autoChecks.length.status === 'unparsed';
+                      const idsClean = autoChecks.ids.remaining === 0;
+
+                      return (
+                        <div
+                          aria-label="Automatic checks"
+                          className="glass-inset space-y-2 rounded-xl p-3 text-xs leading-relaxed"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="ui-text-primary font-semibold">Automatic checks</span>
+                            <span className="ui-text-muted text-[11px]">{AUTO_CHECKS_NOTE}</span>
+                          </div>
+                          <ul className="space-y-1.5">
+                            <li className="flex flex-wrap items-center gap-2">
+                              <span className="ui-text-secondary font-medium">Length:</span>
+                              <span className="ui-text-primary">
+                                {formatLengthCheckLine(autoChecks.length)}
+                              </span>
+                              {!lengthIsUnparsed && (
+                                <span
+                                  className={`${lengthIsOk ? 'notice-ok' : 'notice-warn'} rounded-md px-1.5 py-0.5 text-[11px] font-medium`}
+                                >
+                                  {lengthIsOk ? 'OK' : autoChecks.length.status}
+                                </span>
+                              )}
+                            </li>
+                            <li className="flex flex-wrap items-center gap-2">
+                              <span className="ui-text-secondary font-medium">Ledger ids:</span>
+                              <span className="ui-text-primary">
+                                {autoChecks.ids.removed} removed, {autoChecks.ids.remaining} remaining in text
+                              </span>
+                              {!idsClean && (
+                                <span className="notice-warn rounded-md px-1.5 py-0.5 text-[11px] font-medium">
+                                  Remaining
+                                </span>
+                              )}
+                            </li>
+                            <li className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="ui-text-secondary font-medium">
+                                  Requirement parts:
+                                </span>
+                                <span className="ui-text-primary">
+                                  {trace.found} of {trace.checked} parts found in the text
+                                </span>
+                              </div>
+                              {trace.notFound.length > 0 && (
+                                <ul className="ui-text-muted list-disc space-y-0.5 pl-5 text-[11px]">
+                                  {trace.notFound.map((part) => (
+                                    <li key={part.part_id} className="break-words">
+                                      <span className="font-mono">{part.part_id}:</span> {part.label}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                              <p className="ui-text-muted text-[11px] italic">
+                                {AUTO_CHECKS_PARAPHRASE_NOTE}
+                              </p>
+                            </li>
+                          </ul>
+                        </div>
+                      );
+                    })()}
+
                     <p className="ui-text-muted text-xs leading-relaxed">
                       {CLAIMS_AUDIT_DISCLAIMER}
                     </p>

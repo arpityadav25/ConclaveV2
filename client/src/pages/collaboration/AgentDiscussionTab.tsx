@@ -601,6 +601,11 @@ export function AgentDiscussionTab({
                             </div>
                           );
                         })()}
+                        {structured.output.warnings && structured.output.warnings.length > 0 && (
+                          <div className="text-xs text-[var(--warn-text)]">
+                            {structured.output.warnings.join(' · ')}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="ui-text-secondary text-sm">

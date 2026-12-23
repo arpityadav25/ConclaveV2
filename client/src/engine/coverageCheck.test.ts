@@ -95,15 +95,34 @@ const SIX_PART_REQ: RequirementsContent = {
   important_decisions: [],
 };
 
+const P001_TEXT =
+  'Baseline planning blueprint covers ledger verification, deterministic summary lines, cap at two passes, and no implementation code.';
+
+const EVIDENCE_BY_PART_INDEX = [
+  'Baseline planning blueprint',
+  'covers ledger verification',
+  'Baseline planning blueprint',
+  'covers ledger verification',
+  'deterministic summary lines',
+  'cap at two passes',
+  'no implementation code',
+];
+
 function makeSixPartCheck(
   ledgerId: string,
   partialIndex?: number
-): Array<{ part_id: string; part?: string; status: 'covered' | 'partial' | 'not_covered'; ledger_ids: string[] }> {
+): Array<{ part_id: string; part?: string; status: 'covered' | 'partial' | 'not_covered'; ledger_ids: string[]; evidence?: string }> {
   const parts = listRequirementParts(SIX_PART_REQ);
   return parts.map((part, idx) =>
     partialIndex === idx
       ? { part_id: `R${idx + 1}`, part, status: 'partial', ledger_ids: [ledgerId] }
-      : { part_id: `R${idx + 1}`, part, status: 'covered', ledger_ids: [ledgerId] }
+      : {
+          part_id: `R${idx + 1}`,
+          part,
+          status: 'covered',
+          ledger_ids: [ledgerId],
+          evidence: EVIDENCE_BY_PART_INDEX[idx] ?? 'Baseline planning blueprint',
+        }
   );
 }
 
@@ -146,7 +165,7 @@ function makeConvergedR1Calls(): RunFixture['calls'] {
       raw_response: JSON.stringify({
         agreements: [],
         objections: [],
-        proposals: [{ text: 'Baseline blueprint covering core goals.', rationale: 'Initial baseline.', revises: null }],
+        proposals: [{ text: P001_TEXT, rationale: 'Initial baseline.', revises: null }],
         position_changes: [],
       }),
     },
@@ -199,7 +218,7 @@ function makeConvergedR1Calls(): RunFixture['calls'] {
       model_slot: 'model_1',
       raw_response: JSON.stringify({
         ledger_operations: [
-          { op: 'create', type: 'proposal', text: 'Baseline blueprint covering core goals.', severity: null, author: 'a1', target: null, matches: null },
+          { op: 'create', type: 'proposal', text: P001_TEXT, severity: null, author: 'a1', target: null, matches: null },
         ],
         rolling_summary: 'R1 agreed baseline P-001.',
       }),
@@ -277,7 +296,13 @@ test('2. coverage_check covered entry requires existing non-withdrawn/non-reject
       objections: [],
       proposals: [],
       position_changes: [],
-      coverage_check: parts.map((p, i) => ({ part_id: `R${i + 1}`, part: p, status: 'covered', ledger_ids: ['P-001'] })),
+      coverage_check: parts.map((p, i) => ({
+        part_id: `R${i + 1}`,
+        part: p,
+        status: 'covered',
+        ledger_ids: ['P-001'],
+        evidence: EVIDENCE_BY_PART_INDEX[i],
+      })),
       no_findings: true,
     }),
     {
@@ -286,6 +311,7 @@ test('2. coverage_check covered entry requires existing non-withdrawn/non-reject
       focusedLens: 'coverage',
       requirementParts: parts,
       validLedgerIds: ['P-001'],
+      ledgerTextById: { 'P-001': P001_TEXT },
     }
   );
   assert.equal(good.ok, true);
@@ -299,9 +325,9 @@ test('2. coverage_check covered entry requires existing non-withdrawn/non-reject
 test('3. partial or not_covered entry requires a proposal in the same turn', () => {
   const parts = listRequirementParts(SIX_PART_REQ).slice(0, 3);
   const entries = [
-    { part_id: 'R1', part: parts[0], status: 'covered', ledger_ids: ['P-001'] },
+    { part_id: 'R1', part: parts[0], status: 'covered', ledger_ids: ['P-001'], evidence: EVIDENCE_BY_PART_INDEX[0] },
     { part_id: 'R2', part: parts[1], status: 'partial', ledger_ids: ['P-001'] },
-    { part_id: 'R3', part: parts[2], status: 'covered', ledger_ids: ['P-001'] },
+    { part_id: 'R3', part: parts[2], status: 'covered', ledger_ids: ['P-001'], evidence: EVIDENCE_BY_PART_INDEX[2] },
   ];
 
   const withoutProp = parseAndValidateAgentTurn(
@@ -318,6 +344,7 @@ test('3. partial or not_covered entry requires a proposal in the same turn', () 
       focusedLens: 'coverage',
       requirementParts: parts,
       validLedgerIds: ['P-001'],
+      ledgerTextById: { 'P-001': P001_TEXT },
     }
   );
   assert.equal(withoutProp.ok, false);
@@ -339,6 +366,7 @@ test('3. partial or not_covered entry requires a proposal in the same turn', () 
       focusedLens: 'coverage',
       requirementParts: parts,
       validLedgerIds: ['P-001'],
+      ledgerTextById: { 'P-001': P001_TEXT },
     }
   );
   assert.equal(withProp.ok, true);
@@ -492,6 +520,7 @@ test('5. Valid all-covered coverage pass satisfies gate and emits deterministic 
     focusedLens: 'coverage',
     requirementParts: listRequirementParts(SIX_PART_REQ),
     validLedgerIds: res.ledger.map((i) => i.id),
+    ledgerTextById: new Map(res.ledger.map((i) => [i.id, i.text])),
   });
   assert.equal(standInCheck.ok, true);
   assert.equal(
@@ -765,7 +794,7 @@ test('8. Replay harness runs gap coverage pass -> normal round -> clean coverage
   assert.equal(res.rounds[3].lens, 'premises');
 });
 
-// 9. ENGINE_RULES_VERSION is 7
-test('9. ENGINE_RULES_VERSION is 7', () => {
-  assert.equal(ENGINE_RULES_VERSION, 7);
+// 9. ENGINE_RULES_VERSION is 10
+test('9. ENGINE_RULES_VERSION is 10', () => {
+  assert.equal(ENGINE_RULES_VERSION, 10);
 });

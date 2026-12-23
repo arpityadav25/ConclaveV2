@@ -15,6 +15,7 @@ import type { ProviderMessage } from '@/providers/types';
 import { formatHandoffNotice } from './failover';
 import { formatNumberedRequirementParts } from './focusedPass';
 import {
+  computeProposalDuplicateMetrics,
   formatLedgerForContext,
   isEscalatedActiveItem,
   isOpenProposalStatus,
@@ -750,6 +751,83 @@ export function buildOrchestratorUpdateContext(
         )
       : null;
 
+  const allRoundTurns = [...input.round.agent_outputs, ...crossReviewOutputs];
+  const agreedByNonAuthor = new Set<string>();
+  const ledgerById = new Map(input.ledger.map((item) => [item.id, item]));
+  for (const turn of allRoundTurns) {
+    if (turn.status !== 'valid' || !turn.output) continue;
+    for (const ag of turn.output.agreements) {
+      const target = ledgerById.get(ag.ref);
+      if (target && target.type === 'objection' && target.author_id !== turn.agent_id) {
+        agreedByNonAuthor.add(target.id);
+      }
+    }
+  }
+
+  const proposalsInLedger = input.ledger.filter((item) => item.type === 'proposal');
+  const severityRank = (sev: LedgerItemRecord['severity']): number => {
+    switch (sev) {
+      case 'critical':
+        return 4;
+      case 'high':
+        return 3;
+      case 'medium':
+        return 2;
+      case 'low':
+        return 1;
+      default:
+        return 0;
+    }
+  };
+  const hasLinkedProposal = (objection: LedgerItemRecord): boolean => {
+    const idRe = new RegExp(`\\b${objection.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    const fixText = objection.fix?.trim() ?? '';
+    return proposalsInLedger.some((p) => {
+      if (p.target_id === objection.id) return true;
+      if (idRe.test(p.text)) return true;
+      if (
+        fixText &&
+        (p.status === 'open' || p.status === 'revised' || p.status === 'accepted') &&
+        computeProposalDuplicateMetrics(p.text, fixText).isDuplicate
+      ) {
+        return true;
+      }
+      return false;
+    });
+  };
+
+  const objectionsReadyForProposal = input.ledger
+    .filter((item) => {
+      if (item.type !== 'objection' || item.status !== 'open') return false;
+      if (isEscalatedActiveItem(item)) return false;
+      if (!item.fix?.trim()) return false;
+      const triggeredByFocused =
+        input.round.kind === 'focused' && item.round === input.round.number;
+      const triggeredByAgreement = agreedByNonAuthor.has(item.id);
+      if (!triggeredByFocused && !triggeredByAgreement) return false;
+      return !hasLinkedProposal(item);
+    })
+    .sort((a, b) => {
+      const sevDiff = severityRank(b.severity) - severityRank(a.severity);
+      if (sevDiff !== 0) return sevDiff;
+      if (a.round !== b.round) return a.round - b.round;
+      return a.id.localeCompare(b.id);
+    })
+    .slice(0, 3);
+
+  const objectionsReadyBlock =
+    objectionsReadyForProposal.length > 0
+      ? wrapUntrustedData(
+          'Objections ready for a resolution proposal',
+          objectionsReadyForProposal
+            .map(
+              (item) =>
+                `- ${item.id} (${item.severity ?? 'unrated'}, by ${item.author_name}, round ${item.round}): ${getOneLineSnippet(item.text)}\n  Suggested fix: ${getOneLineSnippet(item.fix ?? '')}`
+            )
+            .join('\n')
+        )
+      : null;
+
   let includeResolvedLedger = true;
   let summaryMode: 'full' | 'short' | 'none' = 'full';
 
@@ -781,6 +859,9 @@ export function buildOrchestratorUpdateContext(
     );
     if (proposalsAwaitingBlock) {
       sections.push(proposalsAwaitingBlock);
+    }
+    if (objectionsReadyBlock) {
+      sections.push(objectionsReadyBlock);
     }
     sections.push(
       wrapUntrustedData('Previous Rolling Summary', summaryText),
