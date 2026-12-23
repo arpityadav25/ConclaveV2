@@ -123,6 +123,7 @@ export interface CreateLedgerOperation {
   evidence: string | null;
   fix: string | null;
   matches: string | null;
+  provisional_id?: string | null;
 }
 
 export interface UpdateLedgerOperation {
@@ -143,6 +144,83 @@ export interface ApplyLedgerResult {
   mergedObjections: string[];
   newObjections: Array<{ id: string; severity: LedgerSeverity }>;
   rejectedOps: string[];
+  provisionalIdMap?: Record<string, string>;
+}
+
+export interface RoundProvisionalItem {
+  provisionalId: string;
+  type: 'proposal' | 'objection';
+  agentId: string;
+  agentName: string;
+  index: number;
+  text: string;
+  severity?: LedgerSeverity | null;
+  target?: string | null;
+}
+
+/**
+ * Assigns deterministic provisional IDs (NEW-P1, NEW-P2, ..., NEW-O1, NEW-O2, ...)
+ * to new proposals and objections raised in Phase 1 of a round so cross-review turns
+ * and Orchestrator same-batch updates bind unambiguously even when items are suppressed
+ * or reordered.
+ */
+export function assignRoundProvisionalIds(
+  agentOutputs: readonly RoundAgentOutputRecord[]
+): RoundProvisionalItem[] {
+  const items: RoundProvisionalItem[] = [];
+  let proposalSeq = 0;
+  let objectionSeq = 0;
+  for (const turn of agentOutputs) {
+    if (turn.status !== 'valid' || !turn.output) continue;
+    turn.output.proposals.forEach((prop, index) => {
+      const text = prop.text?.trim();
+      if (!text) return;
+      proposalSeq += 1;
+      items.push({
+        provisionalId: `NEW-P${proposalSeq}`,
+        type: 'proposal',
+        agentId: turn.agent_id,
+        agentName: turn.agent_name,
+        index,
+        text,
+        target: prop.revises?.trim() || null,
+      });
+    });
+    turn.output.objections.forEach((obj, index) => {
+      const text = obj.text?.trim();
+      if (!text) return;
+      objectionSeq += 1;
+      items.push({
+        provisionalId: `NEW-O${objectionSeq}`,
+        type: 'objection',
+        agentId: turn.agent_id,
+        agentName: turn.agent_name,
+        index,
+        text,
+        severity: obj.severity ?? null,
+        target: obj.target?.trim() || null,
+      });
+    });
+  }
+  return items;
+}
+
+export function formatRoundProvisionalIdsText(
+  items: readonly RoundProvisionalItem[],
+  audience: 'cross_review' | 'orchestrator'
+): string {
+  if (items.length === 0) return '';
+  const header =
+    audience === 'cross_review'
+      ? 'When agreeing with, objecting to, revising, or withdrawing a new item raised in Phase 1 of this round, cite its provisional ID (NEW-P1, NEW-O1, ...) so references bind deterministically:'
+      : 'Include "provisional_id" (e.g. "NEW-P1") on create ops for Phase 1 items below. You may reference that provisional_id on same-batch update ops so references bind even if duplicates are suppressed or reordered:';
+  const lines = items.map((item) => {
+    const snippet =
+      item.text.length > 140 ? `${item.text.slice(0, 137).trimEnd()}...` : item.text;
+    const sev = item.type === 'objection' && item.severity ? `, ${item.severity}` : '';
+    return `- ${item.provisionalId} (${item.type}${sev}, by ${item.agentName}): ${snippet}`;
+  });
+  return [header, ...lines].join('\n');
 }
 
 function hasTargetChangedSinceRound(
@@ -211,6 +289,35 @@ function resolveAuthorAgent(
   }
 
   return { authorAgent: trimmed, authorName: trimmed };
+}
+
+export function isAuthorOfItem(
+  item: LedgerItemRecord | null | undefined,
+  agentId: string,
+  agentsById?: Map<string, AgentRecord>,
+  agentName?: string
+): boolean {
+  if (!item) return false;
+  if (agentsById) {
+    return resolveAuthorAgent(item.author_agent, agentsById).authorAgent === agentId;
+  }
+  const author = (item.author_agent ?? '').trim().toLowerCase();
+  if (!author) return false;
+  if (author === agentId.trim().toLowerCase()) return true;
+  if (agentName && author === agentName.trim().toLowerCase()) return true;
+  const parenIdMatch = (item.author_agent ?? '').trim().match(/\((?:id:\s*)?([^()]+)\)\s*$/i);
+  if (parenIdMatch && parenIdMatch[1].trim().toLowerCase() === agentId.trim().toLowerCase()) {
+    return true;
+  }
+  return false;
+}
+
+export function isExplicitWithdrawalNote(note: string | undefined): boolean {
+  if (!note) return false;
+  return (
+    /\bwithdraw(?:n|ing|s)?\b|\bretract(?:ed|ing|s)?\b/i.test(note) &&
+    !/\b(not|n't|never)\b.{0,20}\b(withdraw|retract)/i.test(note)
+  );
 }
 
 const LEDGER_REF_ID_RE = /\b([DIPO]-\d{3,})\b/g;
@@ -458,20 +565,10 @@ export function applyLedgerOperations(
     string,
     { stance: 'maintained' | 'revised' | 'withdrawn' | 'agree'; round: number }
   >();
-  const isAuthorOfItem = (
+  const checkIsAuthorOfItem = (
     item: LedgerItemRecord | null | undefined,
     agentId: string
-  ): boolean => {
-    if (!item) return false;
-    return resolveAuthorAgent(item.author_agent, agentsById).authorAgent === agentId;
-  };
-  const isExplicitWithdrawalNote = (note: string | undefined): boolean => {
-    if (!note) return false;
-    return (
-      /\bwithdraw(?:n|ing|s)?\b|\bretract(?:ed|ing|s)?\b/i.test(note) &&
-      !/\b(not|n't|never)\b.{0,20}\b(withdraw|retract)/i.test(note)
-    );
-  };
+  ): boolean => isAuthorOfItem(item, agentId, agentsById);
   const recordStanceTurn = (turn: RoundAgentOutputRecord, turnRound: number) => {
     if (turn.status !== 'valid' || !turn.output) return;
     for (const a of turn.output.agreements) {
@@ -497,7 +594,7 @@ export function applyLedgerOperations(
           if (
             targetItem &&
             (targetItem.type === 'objection' || targetItem.type === 'proposal') &&
-            isAuthorOfItem(targetItem, turn.agent_id) &&
+            checkIsAuthorOfItem(targetItem, turn.agent_id) &&
             isExplicitWithdrawalNote(pc.note)
           ) {
             effectiveStance = 'withdrawn';
@@ -550,7 +647,7 @@ export function applyLedgerOperations(
       if (!refId) continue;
       const targetIdx = working.findIndex((i) => i.id === refId);
       const targetItem = targetIdx !== -1 ? working[targetIdx] : null;
-      const isAuthor = isAuthorOfItem(targetItem, turn.agent_id);
+      const isAuthor = checkIsAuthorOfItem(targetItem, turn.agent_id);
 
       let effectiveChange = pc.change;
       let interpretedFromNote = false;
@@ -874,6 +971,19 @@ export function applyLedgerOperations(
     processUpdateOp(op);
   }
 
+  const provisionalToRealId = new Map<string, string>();
+  const recordProvisionalBinding = (rawId: string | null | undefined, realId: string): void => {
+    const key = rawId?.trim().toUpperCase();
+    if (!key) return;
+    provisionalToRealId.set(key, realId);
+  };
+  const resolveProvisionalRef = (rawRef: string | null | undefined): string | null => {
+    if (!rawRef) return null;
+    const trimmed = rawRef.trim();
+    if (!trimmed) return null;
+    return provisionalToRealId.get(trimmed.toUpperCase()) ?? trimmed;
+  };
+
   for (const op of createOps) {
     // Create operation
     const { authorAgent, authorName } = resolveAuthorAgent(op.author, agentsById);
@@ -913,6 +1023,7 @@ export function applyLedgerOperations(
               ],
             };
             mergedObjections.push(existingObj.id);
+            recordProvisionalBinding(op.provisional_id, existingObj.id);
             continue;
           }
         }
@@ -983,13 +1094,15 @@ export function applyLedgerOperations(
           ],
         };
         mergedObjections.push(existingObj.id);
+        recordProvisionalBinding(op.provisional_id, existingObj.id);
         continue;
       }
     }
 
     const trimmedOpText = op.text.trim();
     if (op.type === 'proposal') {
-      const normalizedTarget = normalizeLedgerTarget(op.target);
+      const resolvedPropTarget = resolveProvisionalRef(op.target);
+      const normalizedTarget = normalizeLedgerTarget(resolvedPropTarget);
       const isExplicitRevision =
         normalizedTarget !== null &&
         working.some((i) => i.type === 'proposal' && i.id === normalizedTarget);
@@ -1016,6 +1129,7 @@ export function applyLedgerOperations(
               ],
             };
           }
+          recordProvisionalBinding(op.provisional_id, dupItem.id);
           continue;
         }
       }
@@ -1031,9 +1145,15 @@ export function applyLedgerOperations(
     const requiresUserApproval =
       op.type === 'proposal' && hasRequirementChangePrefix(trimmedOpText);
 
+    const resolvedTarget = resolveProvisionalRef(op.target);
     let sanitizedObjectionTarget: string | null = null;
     if (op.type === 'objection') {
-      const sanitized = sanitizeNewObjectionTarget(op.target, authorAgent, roundNumber, working);
+      const sanitized = sanitizeNewObjectionTarget(
+        resolvedTarget,
+        authorAgent,
+        roundNumber,
+        working
+      );
       sanitizedObjectionTarget = sanitized.targetId;
       if (sanitized.rejectedReason) {
         rejectedOps.push(sanitized.rejectedReason);
@@ -1078,6 +1198,7 @@ export function applyLedgerOperations(
 
     working.push(record);
     appliedCreates.push(newId);
+    recordProvisionalBinding(op.provisional_id, newId);
     if (op.type === 'objection' && severity) {
       countedRaisesThisRound.add(`${newId}::${authorAgent}`);
       newObjections.push({ id: newId, severity });
@@ -1086,16 +1207,33 @@ export function applyLedgerOperations(
 
   if (deferredUpdates.length > 0) {
     const appliedCreatesSet = new Set(appliedCreates);
-    for (const op of deferredUpdates) {
-      if (!appliedCreatesSet.has(op.id)) continue;
+    const resolvedDeferred = deferredUpdates.map((op) => {
+      const mapped = resolveProvisionalRef(op.id) ?? op.id;
+      return mapped !== op.id ? { ...op, id: mapped } : op;
+    });
+    const provisionalTargets = new Map<string, Set<string>>();
+    for (const [provKey, realId] of provisionalToRealId.entries()) {
+      const existing = provisionalTargets.get(realId) ?? new Set<string>();
+      existing.add(provKey);
+      provisionalTargets.set(realId, existing);
+    }
+
+    for (const op of resolvedDeferred) {
+      const isKnownNow = appliedCreatesSet.has(op.id) || working.some((i) => i.id === op.id);
+      if (!isKnownNow) continue;
       recordBatchProposalTransition(op);
       const createdItem = working.find((i) => i.id === op.id);
       if (createdItem && createdItem.type === 'objection') {
+        const provKeys = provisionalTargets.get(createdItem.id);
         for (const turn of roundAgentOutputs) {
           if (turn.status !== 'valid' || !turn.output) continue;
           for (const pc of turn.output.position_changes) {
-            if (pc.ref?.trim() !== createdItem.id) continue;
-            const isAuthor = isAuthorOfItem(createdItem, turn.agent_id);
+            const pcRef = pc.ref?.trim() ?? '';
+            const matchesItem =
+              pcRef === createdItem.id ||
+              (provKeys ? provKeys.has(pcRef.toUpperCase()) : false);
+            if (!matchesItem) continue;
+            const isAuthor = checkIsAuthorOfItem(createdItem, turn.agent_id);
             const eff =
               (pc.change === 'maintained' || pc.change === 'revised') &&
               isExplicitWithdrawalNote(pc.note)
@@ -1112,8 +1250,9 @@ export function applyLedgerOperations(
         }
       }
     }
-    for (const op of deferredUpdates) {
-      if (!appliedCreatesSet.has(op.id)) {
+    for (const op of resolvedDeferred) {
+      const isKnownNow = appliedCreatesSet.has(op.id) || working.some((i) => i.id === op.id);
+      if (!isKnownNow) {
         rejectedOps.push(`Update rejected: unknown ledger ID "${op.id}".`);
         continue;
       }
@@ -1128,6 +1267,9 @@ export function applyLedgerOperations(
     mergedObjections,
     newObjections,
     rejectedOps,
+    ...(provisionalToRealId.size > 0
+      ? { provisionalIdMap: Object.fromEntries(provisionalToRealId.entries()) }
+      : {}),
   };
 }
 

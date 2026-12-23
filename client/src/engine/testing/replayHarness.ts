@@ -1,6 +1,7 @@
 import type {
   AgentRecord,
   CollabRunRecord,
+  FocusedPassLens,
   LedgerItemRecord,
   MessageRecord,
   ModelRecord,
@@ -36,6 +37,8 @@ export interface ReplayOptions {
   minRoundsOverride?: number;
   /** Optional explicit override for maxRounds passed to startCollaborationRun. */
   maxRoundsOverride?: number;
+  /** Optional explicit override for requiredLenses passed to startCollaborationRun. */
+  requiredLensesOverride?: FocusedPassLens[];
 }
 
 export interface ReplayResult {
@@ -466,6 +469,7 @@ export async function replayFixture(
       focusedPassesEnabled: fixture.config.focused_passes_enabled ?? false,
       minRoundsMode: fixture.config.min_rounds_mode,
       coverageGateEnabled: fixture.config.coverage_gate_enabled ?? false,
+      ...(options.requiredLensesOverride ? { requiredLenses: options.requiredLensesOverride } : {}),
     });
   } finally {
     globalThis.fetch = origFetch;

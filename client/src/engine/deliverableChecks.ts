@@ -872,6 +872,189 @@ export function checkSectionBudgets(
   });
 }
 
+export interface MatchedShortSection {
+  label: string;
+  heading: string;
+  sectionIndex: number;
+  budget: number;
+  actual: number;
+  text: string;
+}
+
+function matchBudgetToSection(
+  budget: SectionBudget,
+  sections: ReadonlyArray<{ heading: string; text: string; words: number }>
+): { sectionIndex: number; heading: string; actual: number; text: string } | null {
+  const labelTokens = Array.from(tokenizeContentWords(budget.label));
+  if (labelTokens.length === 0) return null;
+  let bestScore = 0;
+  let bestIdx = -1;
+  for (let i = 0; i < sections.length; i += 1) {
+    const sec = sections[i];
+    if (!sec.heading) continue;
+    const headingTokens = tokenizeContentWords(sec.heading);
+    let hits = 0;
+    for (const tok of labelTokens) {
+      if (headingTokens.has(tok)) hits += 1;
+    }
+    const overlap = hits / labelTokens.length;
+    if (overlap >= 0.5 && overlap > bestScore) {
+      bestScore = overlap;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx < 0) return null;
+  const matched = sections[bestIdx];
+  return {
+    sectionIndex: bestIdx,
+    heading: matched.heading,
+    actual: matched.words,
+    text: matched.text,
+  };
+}
+
+/**
+ * Returns matched deliverable sections whose word count is below 70% of their budget,
+ * sorted by largest word deficit first.
+ */
+export function findShortDeliverableSections(
+  budgets: readonly SectionBudget[],
+  bodyText: string
+): MatchedShortSection[] {
+  if (budgets.length === 0 || !bodyText.trim()) return [];
+  const sections = splitDeliverableSections(bodyText);
+  const short: MatchedShortSection[] = [];
+  const seenIndices = new Set<number>();
+  for (const b of budgets) {
+    const match = matchBudgetToSection(b, sections);
+    if (!match || seenIndices.has(match.sectionIndex)) continue;
+    if (match.actual < b.words * 0.7) {
+      seenIndices.add(match.sectionIndex);
+      short.push({
+        label: b.label,
+        heading: match.heading,
+        sectionIndex: match.sectionIndex,
+        budget: b.words,
+        actual: match.actual,
+        text: match.text,
+      });
+    }
+  }
+  return short.sort((a, b) => (b.budget - b.actual) - (a.budget - a.actual));
+}
+
+/**
+ * When a short deliverable has no explicit ledger section budgets but has >= 2 headed
+ * body sections, selects the shortest substantive sections proportionally to close the deficit.
+ */
+export function inferShortSectionsForDeficit(
+  bodyText: string,
+  targetTotalWords: number
+): MatchedShortSection[] {
+  const headed = splitDeliverableSections(bodyText).filter(
+    (s) => s.heading.trim().length > 0 && s.words >= 15
+  );
+  if (headed.length < 2) return [];
+  const currentTotal = headed.reduce((sum, s) => sum + s.words, 0);
+  const deficit = targetTotalWords - currentTotal;
+  if (deficit <= 0) return [];
+  const avg = currentTotal / headed.length;
+  const candidates = headed
+    .map((sec, idx) => ({ sec, idx }))
+    .filter(({ sec }) => sec.words <= avg * 1.15)
+    .sort((a, b) => a.sec.words - b.sec.words)
+    .slice(0, Math.min(2, headed.length));
+  if (candidates.length === 0) return [];
+  const share = Math.ceil(deficit / candidates.length);
+  return candidates.map(({ sec, idx }) => ({
+    label: sec.heading,
+    heading: sec.heading,
+    sectionIndex: idx,
+    budget: sec.words + share,
+    actual: sec.words,
+    text: sec.text,
+  }));
+}
+
+function stripHeadingDecoration(line: string): string {
+  return line.trim().replace(/^#{1,6}\s+/, '').trim().toLowerCase();
+}
+
+/**
+ * Replaces only the specified headed sections inside a deliverable while preserving
+ * all other sections, preamble, dividers, and trailing Caveats verbatim.
+ */
+export function replaceDeliverableSections(
+  fullText: string,
+  replacements: ReadonlyArray<{ heading: string; newText: string }>
+): string {
+  if (replacements.length === 0 || !fullText.trim()) return fullText;
+  const byKey = new Map<string, string>();
+  for (const r of replacements) {
+    const key = stripHeadingDecoration(r.heading);
+    const cleaned = r.newText.trim();
+    if (key && cleaned) byKey.set(key, cleaned);
+  }
+  if (byKey.size === 0) return fullText;
+
+  const lines = fullText.replace(/\r\n/g, '\n').split('\n');
+  const headingStarts: Array<{ lineIdx: number; key: string; isCaveats: boolean }> = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (CAVEATS_HEADING_RE.test(line) || CAVEATS_INLINE_LABEL_RE.test(line)) {
+      headingStarts.push({ lineIdx: i, key: '__caveats__', isCaveats: true });
+    } else if (isSectionHeadingLine(line)) {
+      headingStarts.push({ lineIdx: i, key: stripHeadingDecoration(line), isCaveats: false });
+    }
+  }
+
+  const outLines: string[] = [];
+  let cursor = 0;
+  for (let h = 0; h < headingStarts.length; h += 1) {
+    const entry = headingStarts[h];
+    if (entry.isCaveats) break;
+    const replacement = byKey.get(entry.key);
+    if (!replacement) continue;
+
+    // Emit untouched content prior to this section heading.
+    outLines.push(...lines.slice(cursor, entry.lineIdx));
+
+    // Find end of this section: next heading start (backing up over trailing blanks/dividers).
+    let sectionEnd = h + 1 < headingStarts.length ? headingStarts[h + 1].lineIdx : lines.length;
+    let contentEnd = sectionEnd;
+    while (
+      contentEnd > entry.lineIdx + 1 &&
+      (!lines[contentEnd - 1].trim() || HORIZONTAL_RULE_RE.test(lines[contentEnd - 1]))
+    ) {
+      contentEnd -= 1;
+    }
+
+    // Preserve any existing underline rule immediately below the heading if replacement omitted it.
+    const originalHasRule =
+      entry.lineIdx + 1 < lines.length && HORIZONTAL_RULE_RE.test(lines[entry.lineIdx + 1]);
+    const replacementLines = replacement.split('\n');
+    const replacementStartsWithHeading =
+      replacementLines.length > 0 &&
+      stripHeadingDecoration(replacementLines[0]) === entry.key;
+
+    if (replacementStartsWithHeading) {
+      outLines.push(...replacementLines);
+    } else {
+      outLines.push(lines[entry.lineIdx]);
+      if (originalHasRule) outLines.push(lines[entry.lineIdx + 1]);
+      outLines.push('');
+      outLines.push(...replacementLines);
+    }
+
+    // Re-attach preserved trailing blanks/dividers before the next heading.
+    outLines.push(...lines.slice(contentEnd, sectionEnd));
+    cursor = sectionEnd;
+  }
+
+  outLines.push(...lines.slice(cursor));
+  return outLines.join('\n').trim();
+}
+
 /**
  * Evaluates deliverable BODY word count against the parsed length target.
  */

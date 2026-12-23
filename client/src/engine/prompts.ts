@@ -198,6 +198,34 @@ export const CLAIMS_AUDIT_PROTOCOL = [
   CLAIMS_AUDIT_SCHEMA_HINT,
 ].join('\n');
 
+export const CLAIMS_SOFTENING_SCHEMA_HINT = `{
+  "replacements": [
+    {
+      "quote": "exact verbatim quote copied from the flagged claim list",
+      "replacement": "lightly softened version preserving meaning, tone, and approximate length"
+    }
+  ],
+  "summary": "1 sentence summarizing what was softened"
+}`;
+
+export const CLAIMS_SOFTENING_PROTOCOL = [
+  '# Claims Softening Protocol (Fixed Contract)',
+  'You are making a single light cleanup pass over ONLY the flagged statements listed from a finished deliverable.',
+  'Rules:',
+  '- Return ONLY targeted replacements for the flagged quotes; do NOT rewrite the document or touch unflagged sections.',
+  '- Copy each "quote" EXACTLY as provided in the flagged list.',
+  '- Soften overstated, unverified, or overly precise wording cleanly (e.g. "exact 47% drop" -> "significant drop", "proves" -> "suggests", "widely documented" -> "reported in open discussions").',
+  '- NEVER invent sources, citations, URLs, study names, dates, or new numbers.',
+  '- Keep the original voice and style — avoid repetitive, clunky hedging (do NOT stack "may possibly potentially appear to").',
+  '- Keep each replacement close in length to the original quote.',
+  '- If a flagged quote cannot be softened without inventing facts or removing required meaning, omit it from "replacements".',
+  '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose or markdown code fences.',
+  `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
+  '',
+  'Required JSON Schema:',
+  CLAIMS_SOFTENING_SCHEMA_HINT,
+].join('\n');
+
 export const FOCUSED_PASS_LENS_INSTRUCTIONS: Record<
   import('@/db/types').FocusedPassLens,
   string

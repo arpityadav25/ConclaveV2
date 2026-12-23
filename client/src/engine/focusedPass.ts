@@ -8,7 +8,7 @@ import type {
   RoundProgress,
   RoundRecord,
 } from '@/db/types';
-import { isOpenProposalStatus } from './ledger';
+import { isOpenProposalStatus, isStyleOrFormatPart } from './ledger';
 
 export const MAX_COVERAGE_GATE_PASSES = 2;
 export const MAX_REQUIRED_LENS_ATTEMPTS = MAX_COVERAGE_GATE_PASSES;
@@ -94,6 +94,102 @@ export function isPlaceholderRequirementPart(part: string): boolean {
   return PLACEHOLDER_REQUIREMENT_PARTS.has(normalized);
 }
 
+export interface ListRequirementPartsOptions {
+  /** Collapse near-duplicate / subset requirement parts to the richer phrasing. */
+  deduplicateNearDuplicates?: boolean;
+  /** Exclude pure style/format/tone requirement parts from the list. */
+  excludeStyleOrFormat?: boolean;
+}
+
+export const COVERAGE_REQUIREMENT_PART_OPTIONS: Readonly<ListRequirementPartsOptions> = {
+  deduplicateNearDuplicates: true,
+  excludeStyleOrFormat: true,
+};
+
+const DEDUP_STOPWORDS = new Set([
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'any', 'can', 'had', 'was',
+  'our', 'out', 'has', 'how', 'new', 'now', 'one', 'two', 'use', 'used', 'using', 'via',
+  'per', 'with', 'that', 'this', 'from', 'have', 'they', 'will', 'would', 'there',
+  'their', 'what', 'about', 'which', 'when', 'make', 'like', 'into', 'onto', 'your',
+  'some', 'could', 'them', 'other', 'than', 'then', 'only', 'over', 'also', 'after',
+  'well', 'even', 'such', 'been', 'were', 'being', 'both', 'each', 'more', 'most',
+  'much', 'should', 'shall', 'must', 'may', 'might', 'while', 'within', 'without',
+  'through', 'against', 'between', 'during', 'before', 'under', 'around', 'across',
+  'toward', 'towards', 'based', 'base', 'rely', 'ensure', 'maintain', 'include',
+  'write', 'focus', 'focusing', 'regarding', 'examine', 'throughout',
+  'complete', 'topic', 'explore', 'exploring', 'objectively', 'objective',
+  'clear', 'structured', 'detailed', 'detailing', 'comprehensive', 'overall',
+]);
+
+function stemSimplePluralToken(token: string): string {
+  if (token.length > 4 && token.endsWith('ies')) return `${token.slice(0, -3)}y`;
+  if (
+    token.length > 3 &&
+    token.endsWith('s') &&
+    !token.endsWith('ss') &&
+    !token.endsWith('us') &&
+    !token.endsWith('is')
+  ) {
+    return token.slice(0, -1);
+  }
+  return token;
+}
+
+function tokenizePartForDedup(part: string): Set<string> {
+  const result = new Set<string>();
+  for (const raw of part.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (raw.length < 3 || /^\d+$/.test(raw) || DEDUP_STOPWORDS.has(raw)) continue;
+    const stemmed = stemSimplePluralToken(raw);
+    if (stemmed.length < 3 || DEDUP_STOPWORDS.has(stemmed)) continue;
+    result.add(stemmed);
+  }
+  return result;
+}
+
+function extractPartNumberSignature(part: string): string {
+  const nums = Array.from(part.matchAll(/\d{1,3}(?:,\d{3})+|\d+/g))
+    .map((m) => m[0].replace(/,/g, ''))
+    .sort();
+  return nums.join('|');
+}
+
+function areNearDuplicateParts(
+  tokensA: Set<string>,
+  numsA: string,
+  tokensB: Set<string>,
+  numsB: string
+): boolean {
+  if (numsA !== numsB) return false;
+  const minSize = Math.min(tokensA.size, tokensB.size);
+  if (minSize < 3) return false;
+  let shared = 0;
+  for (const tok of tokensA) {
+    if (tokensB.has(tok)) shared += 1;
+  }
+  const containment = shared / minSize;
+  if (containment === 1) return true;
+  const union = tokensA.size + tokensB.size - shared;
+  const jaccard = union > 0 ? shared / union : 0;
+  return containment >= 0.8 && jaccard >= 0.45;
+}
+
+function deduplicateNearDuplicateParts(parts: string[]): string[] {
+  const kept: Array<{ text: string; tokens: Set<string>; nums: string }> = [];
+  for (const part of parts) {
+    const tokens = tokenizePartForDedup(part);
+    const nums = extractPartNumberSignature(part);
+    const matchIdx = kept.findIndex((entry) =>
+      areNearDuplicateParts(entry.tokens, entry.nums, tokens, nums)
+    );
+    if (matchIdx === -1) {
+      kept.push({ text: part, tokens, nums });
+    } else if (tokens.size > kept[matchIdx].tokens.size || (tokens.size === kept[matchIdx].tokens.size && part.length > kept[matchIdx].text.length)) {
+      kept[matchIdx] = { text: part, tokens, nums };
+    }
+  }
+  return kept.map((entry) => entry.text);
+}
+
 /**
  * Extracts distinct requirement parts (short strings) from approved structured requirements.
  * Uses: project_overview.objective, project_overview.intended_outcome, final_output.deliverable,
@@ -101,7 +197,8 @@ export function isPlaceholderRequirementPart(part: string): boolean {
  * Placeholder entries ("None", "None specified", "N/A", "TBD", etc.) are skipped.
  */
 export function listRequirementParts(
-  requirements: RequirementsContent | Pick<RequirementRecord, 'content'>
+  requirements: RequirementsContent | Pick<RequirementRecord, 'content'>,
+  options?: ListRequirementPartsOptions
 ): string[] {
   const content: RequirementsContent =
     'content' in requirements ? requirements.content : requirements;
@@ -131,12 +228,26 @@ export function listRequirementParts(
   for (const raw of rawParts) {
     const cleaned = raw.trim().replace(/\s+/g, ' ');
     if (!cleaned || isPlaceholderRequirementPart(cleaned)) continue;
+    if (options?.excludeStyleOrFormat && isStyleOrFormatPart(cleaned)) continue;
     const key = normalizeRequirementPart(cleaned);
     if (seen.has(key)) continue;
     seen.add(key);
     distinct.push(cleaned);
   }
+  if (options?.deduplicateNearDuplicates) {
+    return deduplicateNearDuplicateParts(distinct);
+  }
   return distinct;
+}
+
+/**
+ * Extracts requirement parts for the coverage focused pass:
+ * excludes placeholders, pure style/format/tone items, and near-duplicate subsets.
+ */
+export function listCoverageRequirementParts(
+  requirements: RequirementsContent | Pick<RequirementRecord, 'content'>
+): string[] {
+  return listRequirementParts(requirements, COVERAGE_REQUIREMENT_PART_OPTIONS);
 }
 
 export interface NumberedRequirementPartsResult {
@@ -153,9 +264,10 @@ export interface NumberedRequirementPartsResult {
  * "(N more parts not listed)" line.
  */
 export function formatNumberedRequirementParts(
-  requirements: RequirementsContent | Pick<RequirementRecord, 'content'>
+  requirements: RequirementsContent | Pick<RequirementRecord, 'content'>,
+  options?: ListRequirementPartsOptions
 ): NumberedRequirementPartsResult {
-  const allParts = listRequirementParts(requirements);
+  const allParts = listRequirementParts(requirements, options);
   const total = allParts.length;
   const listed = allParts.slice(0, MAX_COVERAGE_LISTED_PARTS);
   const omitted = Math.max(0, total - listed.length);
@@ -177,9 +289,13 @@ export function formatNumberedRequirementParts(
  * Returns the numbered coverage part IDs (R1..Rn, capped at 15) for a requirement set.
  */
 export function getListedCoveragePartIds(
-  requirements: RequirementsContent | Pick<RequirementRecord, 'content'>
+  requirements: RequirementsContent | Pick<RequirementRecord, 'content'>,
+  options?: ListRequirementPartsOptions
 ): string[] {
-  const count = Math.min(listRequirementParts(requirements).length, MAX_COVERAGE_LISTED_PARTS);
+  const count = Math.min(
+    listRequirementParts(requirements, options).length,
+    MAX_COVERAGE_LISTED_PARTS
+  );
   return Array.from({ length: count }, (_v, idx) => `R${idx + 1}`);
 }
 

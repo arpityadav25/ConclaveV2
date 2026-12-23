@@ -8,6 +8,7 @@ import type {
 import type { LedgerOperation } from './ledger';
 import { scanClaimCandidates } from './claimsScan';
 import { computeDiscriminatingTokensByPart, tokenizeContentWords } from './deliverableChecks';
+import { listCoverageRequirementParts } from './focusedPass';
 
 export const FAILOVER_TEST_PRIMARY_ID = 'test-model-primary-quota';
 export const FAILOVER_TEST_FALLBACK1_ID = 'test-model-fallback-1';
@@ -730,42 +731,7 @@ function listRequirementPartsForStandIn(
     | import('@/db/types').RequirementsContent
     | Pick<import('@/db/types').RequirementRecord, 'content'>
 ): string[] {
-  const content = 'content' in requirements ? requirements.content : requirements;
-  const raw: string[] = [];
-  if (content.project_overview?.objective) raw.push(content.project_overview.objective);
-  if (content.project_overview?.intended_outcome) {
-    raw.push(content.project_overview.intended_outcome);
-  }
-  if (content.final_output?.deliverable) raw.push(content.final_output.deliverable);
-  for (const item of content.functional_requirements ?? []) raw.push(item);
-  for (const group of content.non_functional_requirements ?? []) {
-    for (const item of group?.items ?? []) raw.push(item);
-  }
-  for (const item of content.constraints ?? []) raw.push(item);
-  const placeholders = new Set([
-    '',
-    '-',
-    'none',
-    'none specified',
-    'n/a',
-    'na',
-    'tbd',
-    'not specified',
-    'not applicable',
-  ]);
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of raw) {
-    const clean = item.trim().replace(/\s+/g, ' ');
-    if (!clean) continue;
-    const norm = clean.toLowerCase().replace(/[.!;:]+$/g, '').trim();
-    if (placeholders.has(norm)) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-  }
-  return out;
+  return listCoverageRequirementParts(requirements);
 }
 
 /**
@@ -803,6 +769,42 @@ export function generateTestClaimsAuditResponse(input: {
     tokensIn: 140,
     tokensOut: items.length > 0 ? 110 : 40,
     latencyMs: 15,
+  };
+}
+
+/**
+ * Deterministic stand-in for the optional claims-softening revision pass in Test Mode.
+ */
+export function generateTestClaimsSofteningResponse(input: {
+  items: ReadonlyArray<{ quote: string }>;
+}): { rawText: string; tokensIn: number; tokensOut: number; latencyMs: number } {
+  const replacements = input.items.slice(0, 5).map((item) => {
+    const softened = item.quote
+      .replace(/\b(proves|proved|definitely|certainly|guarantees|always|never)\b/gi, (m) => {
+        const lower = m.toLowerCase();
+        if (lower === 'proves' || lower === 'proved') return 'suggests';
+        if (lower === 'guarantees') return 'supports';
+        if (lower === 'always') return 'often';
+        if (lower === 'never') return 'rarely';
+        return 'generally';
+      });
+    const finalText =
+      softened !== item.quote ? softened : `${item.quote.replace(/\.+$/, '')} (approximate).`;
+    return { quote: item.quote, replacement: finalText };
+  });
+
+  return {
+    rawText: JSON.stringify(
+      {
+        replacements,
+        summary: `Test stand-in softened ${replacements.length} flagged statement${replacements.length === 1 ? '' : 's'}.`,
+      },
+      null,
+      2
+    ),
+    tokensIn: 120,
+    tokensOut: replacements.length > 0 ? 90 : 30,
+    latencyMs: 12,
   };
 }
 

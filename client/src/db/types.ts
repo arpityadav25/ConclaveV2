@@ -480,6 +480,7 @@ export interface RoundRecord {
   next_agent_position: number;
   agent_outputs: RoundAgentOutputRecord[];
   cross_review_outputs?: RoundAgentOutputRecord[];
+  cross_review_skipped_reason?: string | null;
   new_objection_severities?: LedgerSeverity[];
   exit_blocked_reason?: string | null;
   coverage_note?: string | null;
@@ -621,6 +622,8 @@ export interface FinalOutputSource {
   sanitized_ids?: Partial<Record<FinalOutputPartKey, string[]>>;
   remaining_ids?: Partial<Record<FinalOutputPartKey, string[]>>;
   token_usage?: Partial<Record<FinalOutputPartKey, PartTokenUsage>>;
+  softened_from_version?: number;
+  softened_claims_count?: number;
 }
 
 export interface PartTokenUsage {

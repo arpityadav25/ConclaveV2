@@ -679,6 +679,13 @@ export function parseAndValidateOrchestratorUpdate(
       const fixClean =
         typeof opObj.fix === 'string' ? sanitizeModelOutput(opObj.fix) : '';
 
+      const provisionalRaw =
+        typeof opObj.provisional_id === 'string' &&
+        opObj.provisional_id.trim() &&
+        opObj.provisional_id.trim() !== 'null'
+          ? opObj.provisional_id.trim().toUpperCase()
+          : null;
+
       operations.push({
         op: 'create',
         type: type as LedgerItemType,
@@ -700,6 +707,7 @@ export function parseAndValidateOrchestratorUpdate(
           opObj.matches.trim() !== 'null'
             ? opObj.matches.trim()
             : null,
+        ...(provisionalRaw ? { provisional_id: provisionalRaw } : {}),
       });
     } else if (opKind === 'update') {
       const id = typeof opObj.id === 'string' ? opObj.id.trim() : '';

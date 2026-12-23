@@ -16,6 +16,7 @@ import type {
   CollabRunRecord,
   CollabTestScenario,
   FinalOutputRecord,
+  FocusedPassLens,
   LedgerItemRecord,
   LedgerItemType,
   MessageRecord,
@@ -53,6 +54,7 @@ import {
   listDiscussionMessages,
   listFinalOutputs,
   listLedgerItems,
+  resolveEffectiveRequiredLenses,
   listModelSwaps,
   listRounds,
   previewNextTurn,
@@ -178,6 +180,8 @@ function CollaborationPageInner({
   const [maxRoundsDraft, setMaxRoundsDraft] = useState(String(defaultPreset.maxRounds));
   const [tokenBudget, setTokenBudget] = useState(defaultPreset.tokenBudget);
   const [tokenBudgetDraft, setTokenBudgetDraft] = useState(String(defaultPreset.tokenBudget));
+  const [claimsLensOverride, setClaimsLensOverride] = useState<boolean | null>(null);
+  const [consistencyLensOverride, setConsistencyLensOverride] = useState<boolean | null>(null);
   const [testScenario, setTestScenario] = useState<CollabTestScenario>('early_exit');
   const [activeTab, setActiveTab] = useState<CollabTab>('discussion');
   const mainTabRefs = useRef<Partial<Record<CollabTab, HTMLButtonElement | null>>>({});
@@ -256,6 +260,10 @@ function CollaborationPageInner({
                 setMaxRoundsDraft(String(limits.maxRounds));
                 setTokenBudget(limits.tokenBudget);
                 setTokenBudgetDraft(String(limits.tokenBudget));
+                if (Array.isArray(st.required_lenses)) {
+                  setClaimsLensOverride(st.required_lenses.includes('claims'));
+                  setConsistencyLensOverride(st.required_lenses.includes('consistency'));
+                }
               }
               hydrateTickerFromRun(projectId, st.ticker_events, {
                 isActive:
@@ -393,6 +401,10 @@ function CollaborationPageInner({
         setMaxRoundsDraft(String(limits.maxRounds));
         setTokenBudget(limits.tokenBudget);
         setTokenBudgetDraft(String(limits.tokenBudget));
+        if (Array.isArray(state.required_lenses)) {
+          setClaimsLensOverride(state.required_lenses.includes('claims'));
+          setConsistencyLensOverride(state.required_lenses.includes('consistency'));
+        }
       }
       if (state.status !== 'running') {
         setPausePending(false);
@@ -418,6 +430,8 @@ function CollaborationPageInner({
     setMessages([]);
     setModelSwaps([]);
     setFinalOutputs([]);
+    setClaimsLensOverride(null);
+    setConsistencyLensOverride(null);
     initialLoadDoneRef.current = false;
 
     void loadFullData().finally(() => {
@@ -482,6 +496,8 @@ function CollaborationPageInner({
     setMaxRoundsDraft(String(preset.maxRounds));
     setTokenBudget(preset.tokenBudget);
     setTokenBudgetDraft(String(preset.tokenBudget));
+    setClaimsLensOverride(null);
+    setConsistencyLensOverride(null);
     void setSavedCollabDepth(nextDepth);
   }
 
@@ -515,6 +531,55 @@ function CollaborationPageInner({
     return clamped;
   }
 
+  function computeSelectedLenses(): {
+    lenses: FocusedPassLens[];
+    autoAdded: FocusedPassLens[];
+  } {
+    const preset = DEPTH_PRESETS[depth];
+    const briefContent = prereq?.approvedReq?.content;
+    const briefText = briefContent
+      ? [
+          briefContent.project_overview?.project_name,
+          briefContent.project_overview?.objective,
+          briefContent.project_overview?.problem,
+          briefContent.project_overview?.intended_outcome,
+          briefContent.final_output?.deliverable,
+          ...(briefContent.functional_requirements ?? []),
+          ...(briefContent.constraints ?? []),
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : '';
+    const auto = resolveEffectiveRequiredLenses({
+      depth,
+      baseLenses: preset.requiredLenses,
+      briefText,
+      autoDetectClaims: true,
+      autoDetectConsistency: false,
+    });
+    const lensSet = new Set<FocusedPassLens>(auto.lenses);
+    const autoAdded = [...auto.autoAdded];
+    if (depth === 'quick') {
+      return { lenses: [], autoAdded: [] };
+    }
+    if (claimsLensOverride === true) {
+      lensSet.add('claims');
+    } else if (claimsLensOverride === false) {
+      lensSet.delete('claims');
+    }
+    if (consistencyLensOverride === true) {
+      lensSet.add('consistency');
+    } else if (consistencyLensOverride === false) {
+      lensSet.delete('consistency');
+    }
+    return {
+      lenses: Array.from(lensSet),
+      autoAdded: autoAdded.filter((l) =>
+        l === 'claims' ? claimsLensOverride === null : consistencyLensOverride === null
+      ),
+    };
+  }
+
   async function handleStart(discardExisting = false) {
     if (startingOrResuming) return;
     const effectiveMaxRounds = commitMaxRoundsDraft();
@@ -524,11 +589,13 @@ function CollaborationPageInner({
     setStartingOrResuming(true);
     try {
       await setSavedCollabDepth(depth);
+      const selectedLenses = computeSelectedLenses();
       await startCollaborationRun(projectId, {
         depth,
         minRounds: effectiveMinRounds,
         maxRounds: effectiveMaxRounds,
         tokenBudget: effectiveTokenBudget,
+        requiredLenses: selectedLenses.lenses,
         testScenario,
         discardExisting,
       });
@@ -1453,6 +1520,52 @@ function CollaborationPageInner({
                 className="glass-input w-28 rounded-xl px-2.5 py-2 text-sm tabular-nums disabled:opacity-50"
               />
             </label>
+
+            {depth !== 'quick' && (() => {
+              const effectiveLenses = computeSelectedLenses();
+              const claimsChecked = effectiveLenses.lenses.includes('claims');
+              const consistencyChecked = effectiveLenses.lenses.includes('consistency');
+              const claimsAutoAdded = effectiveLenses.autoAdded.includes('claims');
+              const lensDisabled = isRunning || isPaused || heldInOtherTab;
+              return (
+                <div className="flex flex-col gap-1">
+                  <span className="ui-text-secondary text-xs font-medium">Extra checks</span>
+                  <div className="flex items-center gap-3 py-2">
+                    <label
+                      className="ui-text-secondary inline-flex items-center gap-1.5 text-xs"
+                      title="Run a focused claims & sources pass before final drafting"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={claimsChecked}
+                        disabled={lensDisabled}
+                        onChange={(e) => setClaimsLensOverride(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-[color:var(--border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
+                      />
+                      <span>Claims</span>
+                    </label>
+                    <label
+                      className="ui-text-secondary inline-flex items-center gap-1.5 text-xs"
+                      title="Run a focused consistency check across accepted items and requirements"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={consistencyChecked}
+                        disabled={lensDisabled}
+                        onChange={(e) => setConsistencyLensOverride(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-[color:var(--border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
+                      />
+                      <span>Consistency</span>
+                    </label>
+                  </div>
+                  {claimsAutoAdded && (
+                    <span className="ui-text-muted text-[11px]">
+                      Claims auto-enabled for research brief
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
 
             {collabTestMode && (
               <>

@@ -52,6 +52,7 @@ import {
   retryMissingFinalOutputParts,
   runClaimsAudit,
   saveFinalOutputPartEdit,
+  softenFlaggedClaims,
   summarizeRequirementTrace,
 } from '@/engine';
 import { estimateTokens } from '@/orchestrator/context';
@@ -159,6 +160,7 @@ export function FinalOutputTab({
   const [regenPart, setRegenPart] = useState<FinalOutputPartKey | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [auditRunning, setAuditRunning] = useState(false);
+  const [softeningRunning, setSofteningRunning] = useState(false);
   const [auditOpen, setAuditOpen] = useState(true);
   const [pendingNav, setPendingNav] = useState<
     | { kind: 'version'; id: string }
@@ -350,6 +352,34 @@ export function FinalOutputTab({
       });
     } finally {
       setAuditRunning(false);
+      setLiveStatus('');
+    }
+  }
+
+  async function handleSoftenClaims() {
+    if (!currentRecord || softeningRunning || auditRunning || generating) return;
+    if (!currentRecord.claims_audit || currentRecord.claims_audit.items.length === 0) return;
+    const fromVersion = currentRecord.version;
+    setSofteningRunning(true);
+    setFeedback(null);
+    setLiveStatus('Softening flagged claims...');
+    try {
+      const result = await softenFlaggedClaims(projectId, currentRecord.id, {
+        onStatus: (msg) => setLiveStatus(msg),
+      });
+      await onRefresh();
+      setSelectedId(result.record.id);
+      setFeedback({
+        tone: 'ok',
+        text: `Created v${result.record.version} with ${result.appliedCount} softened statement${result.appliedCount === 1 ? '' : 's'}. v${fromVersion} kept unchanged.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not soften flagged claims.',
+      });
+    } finally {
+      setSofteningRunning(false);
       setLiveStatus('');
     }
   }
@@ -1381,11 +1411,23 @@ export function FinalOutputTab({
                         </button>
                       </>
                     )}
+                    {currentRecord.status === 'complete' && audit && audit.items.length > 0 && (
+                      <LoadingButton
+                        type="button"
+                        loading={softeningRunning}
+                        disabled={!canRunAudit || softeningRunning || auditRunning}
+                        onClick={() => void handleSoftenClaims()}
+                        className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        Soften flagged claims
+                      </LoadingButton>
+                    )}
                     {currentRecord.status === 'complete' && (
                       <LoadingButton
                         type="button"
                         loading={auditRunning}
-                        disabled={!canRunAudit}
+                        disabled={!canRunAudit || softeningRunning}
                         onClick={() => void handleRunClaimsAudit()}
                         className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
                       >

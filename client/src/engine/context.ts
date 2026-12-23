@@ -13,10 +13,15 @@ import { estimateTokens } from '@/orchestrator/context';
 import { formatRequirementsForContext } from '@/orchestrator/requirementsLogic';
 import type { ProviderMessage } from '@/providers/types';
 import { formatHandoffNotice } from './failover';
-import { formatNumberedRequirementParts } from './focusedPass';
 import {
+  COVERAGE_REQUIREMENT_PART_OPTIONS,
+  formatNumberedRequirementParts,
+} from './focusedPass';
+import {
+  assignRoundProvisionalIds,
   computeProposalDuplicateMetrics,
   formatLedgerForContext,
+  formatRoundProvisionalIdsText,
   isEscalatedActiveItem,
   isOpenProposalStatus,
 } from './ledger';
@@ -495,6 +500,15 @@ export function buildAgentTurnContext(
     sections.push(reqBlock, ledgerBlock, summaryBlock);
     if (isCrossReview) {
       sections.push(currentOutputsBlock);
+      const provisionalItems = assignRoundProvisionalIds(input.currentRoundOutputs);
+      if (provisionalItems.length > 0) {
+        sections.push(
+          wrapUntrustedData(
+            '4b. Provisional IDs for New Items This Round',
+            formatRoundProvisionalIdsText(provisionalItems, 'cross_review')
+          )
+        );
+      }
     } else {
       const prevLabel = handoff
         ? "4. Other Agents' Previous Round Structured Outputs"
@@ -867,6 +881,15 @@ export function buildOrchestratorUpdateContext(
       wrapUntrustedData('Previous Rolling Summary', summaryText),
       outputsBlock
     );
+    const provisionalItems = assignRoundProvisionalIds(input.round.agent_outputs);
+    if (provisionalItems.length > 0) {
+      sections.push(
+        wrapUntrustedData(
+          'Provisional IDs for Phase 1 Items This Round',
+          formatRoundProvisionalIdsText(provisionalItems, 'orchestrator')
+        )
+      );
+    }
 
     return sections.join('\n\n');
   };
@@ -1215,7 +1238,10 @@ export function buildFocusedPassContext(
   const numberedPartsBlock =
     input.lens === 'coverage'
       ? (() => {
-          const numbered = formatNumberedRequirementParts(input.approvedReq.content);
+          const numbered = formatNumberedRequirementParts(
+            input.approvedReq.content,
+            COVERAGE_REQUIREMENT_PART_OPTIONS
+          );
           return wrapUntrustedData(
             '1b. Numbered Requirement Parts (check every listed ID in coverage_check)',
             numbered.text || 'No structured requirement parts listed.'

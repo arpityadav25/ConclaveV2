@@ -236,3 +236,83 @@ export function totalRunTokens(
   if (!runState) return 0;
   return (runState.tokens_in ?? 0) + (runState.tokens_out ?? 0) + (runState.tokens_thinking ?? 0);
 }
+
+const FACTUAL_RESEARCH_CUE_PATTERNS: readonly RegExp[] = [
+  /\b(?:research|fact[- ]?check|evidence|citation(?:s)?|cite|open[- ]source|primary\s+source(?:s)?|public\s+domain|unclassified)\b/i,
+  /\b(?:statistic(?:s|al)?|percentage(?:s)?|dataset(?:s)?|survey(?:s)?|study|studies|empirical|peer[- ]reviewed|benchmark(?:s)?)\b/i,
+  /\b(?:history|historical|geopolit\w*|military|defense|defence|naval|tactic(?:s)?|treaty|treaties|policy|regulation(?:s)?)\b/i,
+  /\b(?:market\s+(?:size|share|data|analysis)|revenue|forecast(?:s)?|economic|financial\s+data|industry\s+report)\b/i,
+  /\b(?:documentary|explainer|report|briefing|white\s*paper|literature\s+review|journalistic|non[- ]?fiction)\b/i,
+];
+
+const CONSISTENCY_CUE_PATTERNS: readonly RegExp[] = [
+  /\b(?:consistent|consistency|contradict\w*|reconcil\w*|align\s+with|must\s+match|cross[- ]reference)\b/i,
+  /\b(?:budget|timeline|deadline|milestone(?:s)?|target\s+length|word\s+count|\d[\d,]*\s*(?:words?|minutes?|hours?|days?|weeks?|months?|%|usd|\$|eur))\b/i,
+];
+
+/**
+ * Returns true when a brief or requirements summary looks factual/research-heavy
+ * (at least 2 distinct factual/research cue groups matched), making the `claims`
+ * focused pass lens worth enabling before final drafting.
+ */
+export function isFactualOrResearchBrief(text: string | null | undefined): boolean {
+  const clean = (text ?? '').trim();
+  if (!clean) return false;
+  let hits = 0;
+  for (const re of FACTUAL_RESEARCH_CUE_PATTERNS) {
+    if (re.test(clean)) hits += 1;
+    if (hits >= 2) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when a brief contains multiple consistency cues (numeric targets,
+ * budgets, timelines, or explicit alignment requirements).
+ */
+export function hasConsistencyRiskBrief(text: string | null | undefined): boolean {
+  const clean = (text ?? '').trim();
+  if (!clean) return false;
+  let hits = 0;
+  for (const re of CONSISTENCY_CUE_PATTERNS) {
+    if (re.test(clean)) hits += 1;
+    if (hits >= 2) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves effective required focused-pass lenses, optionally appending `claims`
+ * (for factual/research briefs) and `consistency` (for briefs with numeric/alignment cues).
+ * Never adds lenses in Quick depth or when `explicitOverride` is true.
+ */
+export function resolveEffectiveRequiredLenses(input: {
+  depth: CollabDepth;
+  baseLenses: readonly FocusedPassLens[];
+  briefText?: string | null;
+  explicitOverride?: boolean;
+  autoDetectClaims?: boolean;
+  autoDetectConsistency?: boolean;
+}): { lenses: FocusedPassLens[]; autoAdded: FocusedPassLens[] } {
+  const uniqueBase = Array.from(new Set(input.baseLenses));
+  if (input.depth === 'quick' || input.explicitOverride) {
+    return { lenses: uniqueBase, autoAdded: [] };
+  }
+  const next = [...uniqueBase];
+  const autoAdded: FocusedPassLens[] = [];
+  const shouldDetectClaims = input.autoDetectClaims !== false;
+  if (shouldDetectClaims && !next.includes('claims') && isFactualOrResearchBrief(input.briefText)) {
+    next.push('claims');
+    autoAdded.push('claims');
+  }
+  const shouldDetectConsistency = Boolean(input.autoDetectConsistency);
+  if (
+    shouldDetectConsistency &&
+    !next.includes('consistency') &&
+    hasConsistencyRiskBrief(input.briefText)
+  ) {
+    next.push('consistency');
+    autoAdded.push('consistency');
+  }
+  return { lenses: next, autoAdded };
+}

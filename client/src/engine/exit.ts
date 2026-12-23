@@ -1,9 +1,16 @@
-import type { LedgerItemRecord, RoundRecord, RunEndReason } from '@/db/types';
+import type {
+  LedgerItemRecord,
+  RoundAgentOutputRecord,
+  RoundRecord,
+  RunEndReason,
+} from '@/db/types';
 import { MIN_ROUNDS_HARD_LIMIT } from './depth';
 import {
   getOpenAuthorObjectionIdsForRound,
   getRaisesByAgent,
+  isAuthorOfItem,
   isEscalatedActiveItem,
+  isExplicitWithdrawalNote,
   isObjectionOpenAtEndOfRound,
   isOpenProposalStatus,
 } from './ledger';
@@ -179,19 +186,21 @@ export function evaluateExit(
 
   const currentRound = rounds.find((r) => r.number === roundNumber);
   if (currentRound) {
-    // For a focused pass round (which has no cross_review_outputs of its own),
+    // For a focused pass round (or a low-change normal round whose cross-review was skipped),
     // evaluate sign-off against the latest completed normal round with cross-review outputs.
-    const crossOutputs =
-      currentRound.kind === 'focused' && (currentRound.cross_review_outputs?.length ?? 0) === 0
-        ? [...rounds]
-            .filter(
-              (r) =>
-                r.number < roundNumber &&
-                r.kind !== 'focused' &&
-                (r.cross_review_outputs?.length ?? 0) > 0
-            )
-            .sort((a, b) => b.number - a.number)[0]?.cross_review_outputs ?? []
-        : currentRound.cross_review_outputs ?? [];
+    const canReusePriorSignOff =
+      (currentRound.kind === 'focused' || Boolean(currentRound.cross_review_skipped_reason)) &&
+      (currentRound.cross_review_outputs?.length ?? 0) === 0;
+    const crossOutputs = canReusePriorSignOff
+      ? [...rounds]
+          .filter(
+            (r) =>
+              r.number < roundNumber &&
+              r.kind !== 'focused' &&
+              (r.cross_review_outputs?.length ?? 0) > 0
+          )
+          .sort((a, b) => b.number - a.number)[0]?.cross_review_outputs ?? []
+      : currentRound.cross_review_outputs ?? [];
     const currentRoundHasInvalidTurns = currentRound.agent_outputs.some(
       (t) => t.status === 'invalid'
     );
@@ -339,3 +348,102 @@ export function evaluateExit(
     explanation: `Continuing to round ${roundNumber + 1} of ${maxRounds}.`,
   };
 }
+
+export interface LowChangeCrossReviewDecision {
+  skip: boolean;
+  reason: string | null;
+}
+
+/**
+ * Decides whether Phase 2 cross-review can safely be skipped for a low-change or
+ * housekeeping normal round (round >= 2, live runs only).
+ * Skips only when:
+ * - all Phase 1 turns are valid (>= 2 turns) and raised zero new objections/proposals;
+ * - the latest prior normal round with cross-review had no 'object' sign-off verdicts; and
+ * - either zero open objections/non-approval proposals remain in the ledger, OR every
+ *   remaining open item has a Phase 1 withdrawal/resolution from its own author.
+ */
+export function shouldSkipCrossReviewForLowChangeRound(input: {
+  roundNumber: number;
+  testMode: boolean;
+  phase1Outputs: readonly RoundAgentOutputRecord[];
+  ledger: readonly LedgerItemRecord[];
+  priorRounds: readonly RoundRecord[];
+}): LowChangeCrossReviewDecision {
+  if (input.testMode || input.roundNumber < 2) {
+    return { skip: false, reason: null };
+  }
+  if (input.phase1Outputs.length < 2) {
+    return { skip: false, reason: null };
+  }
+  for (const turn of input.phase1Outputs) {
+    if (turn.status !== 'valid' || !turn.output) {
+      return { skip: false, reason: null };
+    }
+    if (turn.output.objections.length > 0 || turn.output.proposals.length > 0) {
+      return { skip: false, reason: null };
+    }
+  }
+
+  // Require a clean prior normal-round cross-review (no active 'object' verdict).
+  const prevCrossRound = [...input.priorRounds]
+    .filter(
+      (r) =>
+        r.number < input.roundNumber &&
+        r.kind !== 'focused' &&
+        (r.cross_review_outputs?.length ?? 0) > 0
+    )
+    .sort((a, b) => b.number - a.number)[0];
+  if (!prevCrossRound) {
+    return { skip: false, reason: null };
+  }
+  const prevCrossOutputs = prevCrossRound.cross_review_outputs ?? [];
+  const hasInvalidPriorCrossTurn = prevCrossOutputs.some((t) => t.status === 'invalid');
+  const hasMissingPriorSignOff = prevCrossOutputs.some(
+    (t) => t.status === 'valid' && !t.output?.sign_off
+  );
+  const hasPriorSignOffObjection = prevCrossOutputs.some(
+    (t) => t.status === 'valid' && t.output?.sign_off?.verdict === 'object'
+  );
+  if (hasInvalidPriorCrossTurn || hasMissingPriorSignOff || hasPriorSignOffObjection) {
+    return { skip: false, reason: null };
+  }
+
+  const openItems = input.ledger.filter((item) => {
+    if (isEscalatedActiveItem(item)) return false;
+    if (item.type === 'objection') return item.status === 'open';
+    if (item.type === 'proposal') {
+      return isOpenProposalStatus(item.status) && !item.requires_user_approval;
+    }
+    return false;
+  });
+
+  if (openItems.length === 0) {
+    return {
+      skip: true,
+      reason: 'no new objections or proposals and no open items remaining',
+    };
+  }
+
+  const allWithdrawnOrResolvedByAuthor = openItems.every((item) =>
+    input.phase1Outputs.some((turn) => {
+      if (turn.status !== 'valid' || !turn.output) return false;
+      if (!isAuthorOfItem(item, turn.agent_id, undefined, turn.agent_name)) return false;
+      return turn.output.position_changes.some((pc) => {
+        if (pc.ref?.trim() !== item.id) return false;
+        if (pc.change === 'withdrawn') return true;
+        return isExplicitWithdrawalNote(pc.note);
+      });
+    })
+  );
+
+  if (allWithdrawnOrResolvedByAuthor) {
+    return {
+      skip: true,
+      reason: 'housekeeping round: no new objections or proposals, all open items withdrawn by author',
+    };
+  }
+
+  return { skip: false, reason: null };
+}
+

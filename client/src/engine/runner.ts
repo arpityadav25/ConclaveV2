@@ -65,10 +65,15 @@ import {
   isCollabDepth,
   isCrossReviewEnabled,
   isStallRulingEnabled,
+  resolveEffectiveRequiredLenses,
   totalRunTokens,
 } from './depth';
 export { ENGINE_RULES_VERSION, getEngineRulesVersion };
-import { evaluateExit, type EvaluateExitOptions } from './exit';
+import {
+  evaluateExit,
+  shouldSkipCrossReviewForLowChangeRound,
+  type EvaluateExitOptions,
+} from './exit';
 import {
   appendSummaryCorrection,
   applyLedgerOperations,
@@ -93,6 +98,7 @@ import {
   formatWaivedLensExitSentence,
   getLastFocusedRound,
   getLensCheckFailedWarning,
+  COVERAGE_REQUIREMENT_PART_OPTIONS,
   getListedCoveragePartIds,
   getNextFocusedPassLens,
   getNextUnsatisfiedRequiredLens,
@@ -103,7 +109,7 @@ import {
   isFocusedPassLens,
   isLensGateExhausted,
   isValidLensPassRound,
-  listRequirementParts,
+  listCoverageRequirementParts,
   selectFocusedPassAgents,
 } from './focusedPass';
 import {
@@ -1627,6 +1633,7 @@ export async function startCollaborationRun(
     minRoundsMode?: MinRoundsMode;
     coverageGateEnabled?: boolean;
     requiredLenses?: FocusedPassLens[];
+    autoDetectLenses?: boolean;
     testScenario?: CollabTestScenario;
     discardExisting?: boolean;
   },
@@ -1700,6 +1707,27 @@ export async function startCollaborationRun(
         coverageGateEnabled: options.coverageGateEnabled,
         requiredLenses: options.requiredLenses,
       });
+      const briefText = [
+        prereq.approvedReq.content.project_overview?.project_name,
+        prereq.approvedReq.content.project_overview?.objective,
+        prereq.approvedReq.content.project_overview?.problem,
+        prereq.approvedReq.content.project_overview?.intended_outcome,
+        prereq.approvedReq.content.final_output?.deliverable,
+        ...(prereq.approvedReq.content.functional_requirements ?? []),
+        ...(prereq.approvedReq.content.constraints ?? []),
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const resolvedLenses = options.autoDetectLenses
+        ? resolveEffectiveRequiredLenses({
+            depth: limits.depth,
+            baseLenses: limits.requiredLenses,
+            briefText,
+            explicitOverride: Array.isArray(options.requiredLenses),
+            autoDetectClaims: true,
+            autoDetectConsistency: limits.depth === 'deep',
+          })
+        : { lenses: limits.requiredLenses, autoAdded: [] as FocusedPassLens[] };
       const clampedMax = limits.maxRounds;
       pauseRequests.delete(projectId);
       stopRequests.delete(projectId);
@@ -1735,7 +1763,7 @@ export async function startCollaborationRun(
         focused_passes_enabled: limits.focusedPassesEnabled,
         min_rounds_mode: limits.minRoundsMode,
         coverage_gate_enabled: limits.coverageGateEnabled,
-        required_lenses: limits.requiredLenses,
+        required_lenses: resolvedLenses.lenses,
         token_budget: limits.tokenBudget,
         token_budget_warned: false,
         current_round: 0, // Set only when a round is actually created (L-03)
@@ -1753,8 +1781,12 @@ export async function startCollaborationRun(
       const depthLabel = DEPTH_PRESETS[limits.depth].label;
       const budgetNote =
         limits.tokenBudget > 0 ? `, token cap ${limits.tokenBudget.toLocaleString()}` : '';
+      const lensNote =
+        resolvedLenses.lenses.length > 0
+          ? `, lenses: ${resolvedLenses.lenses.join(', ')}${resolvedLenses.autoAdded.length > 0 ? ` (auto-added: ${resolvedLenses.autoAdded.join(', ')})` : ''}`
+          : '';
       const kickoffLines = [
-        `Collaboration run started (${depthLabel}: min ${limits.minRounds}, max ${clampedMax} rounds${budgetNote})${testMode ? ` · Developer Test Mode: ${initialState.test_scenario}` : ''}.`,
+        `Collaboration run started (${depthLabel}: min ${limits.minRounds}, max ${clampedMax} rounds${budgetNote}${lensNote})${testMode ? ` · Developer Test Mode: ${initialState.test_scenario}` : ''}.`,
         `Approved Requirements: v${prereq.approvedReq.version} — ${prereq.approvedReq.content.project_overview.project_name}`,
         `Active agents (fixed order): ${prereq.readyAgents.map((a) => `${a.position}. ${a.name}`).join(', ')}.`,
         ...(prereq.skippedAgents.length > 0
@@ -3016,11 +3048,39 @@ async function executeCollaborationLoopInner(
 
         // All turns in this phase saved — advance round step only if still running
         const validNormalCount = round!.agent_outputs.filter((o) => o.status === 'valid').length;
+        const canCheckLowChangeSkip =
+          !isCrossReview &&
+          isCrossReviewEnabled(state.depth) &&
+          validNormalCount >= 2 &&
+          !state.test_mode &&
+          round!.number >= 2;
+        const lowChangeSkip = canCheckLowChangeSkip
+          ? shouldSkipCrossReviewForLowChangeRound({
+              roundNumber: round!.number,
+              testMode: Boolean(state.test_mode),
+              phase1Outputs: round!.agent_outputs,
+              ledger: await listLedgerItems(projectId),
+              priorRounds: allRounds.filter((r) => r.number < round!.number),
+            })
+          : { skip: false, reason: null };
         const shouldEnterCrossReview =
-          !isCrossReview && isCrossReviewEnabled(state.depth) && validNormalCount >= 2;
+          !isCrossReview &&
+          isCrossReviewEnabled(state.depth) &&
+          validNormalCount >= 2 &&
+          !lowChangeSkip.skip;
         const nextStep: RoundRecord['step'] = shouldEnterCrossReview
           ? 'cross_review'
           : 'orchestrator_update';
+
+        if (lowChangeSkip.skip) {
+          appendTickerEvent(
+            projectId,
+            `Round ${round!.number}: skipped cross-review (${lowChangeSkip.reason ?? 'low-change round'})`,
+            'done',
+            { key: `cross-skip-r${round!.number}` }
+          );
+          state = withPersistedTicker(state);
+        }
 
         let stepDiscarded: CollabRunRecord | null = null;
         await db.transaction('rw', [db.rounds, db.settings], async () => {
@@ -3035,6 +3095,9 @@ async function executeCollaborationLoopInner(
             step: nextStep,
             ...(shouldEnterCrossReview
               ? { cross_review_outputs: round!.cross_review_outputs ?? [] }
+              : {}),
+            ...(lowChangeSkip.skip && lowChangeSkip.reason
+              ? { cross_review_skipped_reason: lowChangeSkip.reason }
               : {}),
           };
           await db.rounds.put(round);
@@ -3335,7 +3398,7 @@ async function executeCollaborationLoopInner(
           }
 
           const coverageRequirementParts =
-            lens === 'coverage' ? listRequirementParts(approvedReq.content) : undefined;
+            lens === 'coverage' ? listCoverageRequirementParts(approvedReq.content) : undefined;
           const coverageValidLedgerIds =
             lens === 'coverage' ? getValidCoverageLedgerIds(ledger) : undefined;
           const coverageLedgerTextById =
@@ -3684,7 +3747,7 @@ async function executeCollaborationLoopInner(
           const coverageLine = getRoundCoverageCheckLine(
             completedRound,
             completedRound.lens === 'coverage'
-              ? getListedCoveragePartIds(approvedReq.content).length
+              ? getListedCoveragePartIds(approvedReq.content, COVERAGE_REQUIREMENT_PART_OPTIONS).length
               : undefined
           );
           const emptySummaryContent = coverageLine
@@ -4391,7 +4454,7 @@ async function executeCollaborationLoopInner(
                 proposalCoverage.nextLedger,
                 agentsById,
                 combinedRoundOutputs,
-                listRequirementParts(approvedReq.content)
+                listCoverageRequirementParts(approvedReq.content)
               )
             : { nextLedger: proposalCoverage.nextLedger, addedIds: [] as string[], note: null };
 
@@ -4401,11 +4464,45 @@ async function executeCollaborationLoopInner(
           combinedRoundOutputs
         );
 
+        const resolvedRoundOutputsForAutoAccept =
+          applied.provisionalIdMap && Object.keys(applied.provisionalIdMap).length > 0
+            ? combinedRoundOutputs.map((turn) => {
+                if (turn.status !== 'valid' || !turn.output) return turn;
+                const mapRef = (raw: string | null | undefined): string => {
+                  if (!raw) return raw ?? '';
+                  const trimmed = raw.trim();
+                  return applied.provisionalIdMap?.[trimmed.toUpperCase()] ?? trimmed;
+                };
+                return {
+                  ...turn,
+                  output: {
+                    ...turn.output,
+                    agreements: turn.output.agreements.map((a) => ({
+                      ...a,
+                      ref: mapRef(a.ref),
+                    })),
+                    position_changes: turn.output.position_changes.map((pc) => ({
+                      ...pc,
+                      ref: mapRef(pc.ref),
+                    })),
+                    objections: turn.output.objections.map((o) => ({
+                      ...o,
+                      target: o.target ? mapRef(o.target) : o.target,
+                    })),
+                    proposals: turn.output.proposals.map((p) => ({
+                      ...p,
+                      revises: p.revises ? mapRef(p.revises) : p.revises,
+                    })),
+                  },
+                };
+              })
+            : combinedRoundOutputs;
+
         const autoAccepted = autoAcceptAgreedProposals(
           approvalFlagged.nextLedger,
           round.number,
           allRounds,
-          combinedRoundOutputs
+          resolvedRoundOutputsForAutoAccept
         );
 
         const finalLedger = autoAccepted.nextLedger;
@@ -4706,7 +4803,7 @@ async function executeCollaborationLoopInner(
         const coverageCheckSummaryLine = getRoundCoverageCheckLine(
           updatedRound,
           updatedRound.lens === 'coverage'
-            ? getListedCoveragePartIds(approvedReq.content).length
+            ? getListedCoveragePartIds(approvedReq.content, COVERAGE_REQUIREMENT_PART_OPTIONS).length
             : undefined
         );
         const summaryHeading =

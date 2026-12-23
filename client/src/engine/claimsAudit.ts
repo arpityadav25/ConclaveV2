@@ -27,7 +27,7 @@ import { computeFinalOutputAutoChecks, formatAutoChecksLines } from './deliverab
 import { formatHandoffNotice, type RunFailedModelEntry } from './failover';
 import { getFinalOutputMode } from './finalOutputLogic';
 import { withProjectOperationLock } from './locks';
-import { AGENT_SOURCE_POLICY, CLAIMS_AUDIT_PROTOCOL } from './prompts';
+import { AGENT_SOURCE_POLICY, CLAIMS_AUDIT_PROTOCOL, CLAIMS_SOFTENING_PROTOCOL } from './prompts';
 import {
   getCollabTestMode,
   getRunRequiredLenses,
@@ -36,7 +36,10 @@ import {
   listRounds,
 } from './runner';
 import { appendTickerEvent, notifyProjectStoresChanged } from './runStore';
-import { generateTestClaimsAuditResponse } from './testStandIn';
+import {
+  generateTestClaimsAuditResponse,
+  generateTestClaimsSofteningResponse,
+} from './testStandIn';
 import { executeWithTruncationRetries } from './truncation';
 import { sanitizeModelOutput, wrapUntrustedData } from './untrusted';
 
@@ -904,6 +907,679 @@ export async function runClaimsAudit(
   return withProjectOperationLock(
     `final-output:${projectId}`,
     'Claims audit',
+    execute
+  );
+}
+
+export interface ClaimSofteningReplacement {
+  quote: string;
+  replacement: string;
+}
+
+export interface BuildClaimsSofteningContextInput {
+  deliverableText: string;
+  flaggedItems: readonly ClaimAuditItem[];
+  contextWindow: number;
+  repairErrors?: string[];
+  handoff?: { previousModelName?: string | null } | null;
+}
+
+export type BuildClaimsSofteningContextResult =
+  | { ok: true; messages: ProviderMessage[]; estimatedTokens: number }
+  | { ok: false; error: string };
+
+/**
+ * Pure context builder for the optional claims-softening revision pass.
+ * Sends only the flagged claims and the deliverable excerpt so unflagged sections stay untouched.
+ */
+export function buildClaimsSofteningContext(
+  input: BuildClaimsSofteningContextInput
+): BuildClaimsSofteningContextResult {
+  const usableItems = input.flaggedItems
+    .filter((item) => item.quote.trim().length > 0)
+    .slice(0, CLAIMS_AUDIT_MAX_ITEMS);
+  if (usableItems.length === 0) {
+    return { ok: false, error: 'No flagged claims available to soften.' };
+  }
+  const cleanDeliverable = input.deliverableText.trim();
+  if (!cleanDeliverable) {
+    return { ok: false, error: 'Deliverable text is empty; nothing to soften.' };
+  }
+
+  const flaggedLines = usableItems.map(
+    (item) =>
+      `- ${item.id} [${formatClaimAuditIssueLabel(item.issue)}]: "${item.quote}"\n  Why: ${item.explanation}\n  Suggested direction: ${item.suggested_fix}`
+  );
+  const { auditedText, truncatedNote } = truncateDeliverableForAudit(cleanDeliverable);
+  const systemPrompt = `${CLAIMS_SOFTENING_PROTOCOL}\n\n${AGENT_SOURCE_POLICY}`;
+
+  const sections: string[] = [];
+  if (input.handoff) {
+    sections.push(
+      formatHandoffNotice({
+        agentName: 'Orchestrator',
+        primaryTagName: 'Claims Softening',
+        roundNumber: null,
+        step: 'orchestrator_update',
+        previousModelName: input.handoff.previousModelName ?? null,
+      })
+    );
+  }
+  if (input.repairErrors && input.repairErrors.length > 0) {
+    sections.push(
+      wrapUntrustedData(
+        'JSON Validation Errors From Previous Attempt',
+        `- ${input.repairErrors.join('\n- ')}\n\nFix these errors and return ONLY valid JSON matching the Claims Softening schema.`
+      )
+    );
+  }
+  sections.push(
+    wrapUntrustedData('1. Flagged Claims to Soften', flaggedLines.join('\n')),
+    wrapUntrustedData(
+      truncatedNote
+        ? `2. Deliverable Context (${truncatedNote})`
+        : '2. Deliverable Context',
+      auditedText
+    ),
+    'Remember: never invent sources, URLs, or new numbers, and avoid heavy hedging. Return JSON only: { "replacements": [...], "summary": "..." }.'
+  );
+
+  const userContent = sections.join('\n\n');
+  const estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  const safeWindow =
+    Number.isFinite(input.contextWindow) && input.contextWindow > 0
+      ? input.contextWindow
+      : 16_000;
+  const budgetTokens = Math.floor(safeWindow * 0.85);
+  if (estimated > budgetTokens) {
+    return {
+      ok: false,
+      error: `Context window too small for claims softening (estimated ${estimated.toLocaleString()} tokens exceeds budget of ${budgetTokens.toLocaleString()} tokens).`,
+    };
+  }
+
+  return {
+    ok: true,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    estimatedTokens: estimated,
+  };
+}
+
+export type ParseClaimsSofteningResult =
+  | {
+      ok: true;
+      replacements: ClaimSofteningReplacement[];
+      summary: string;
+      droppedCount: number;
+    }
+  | { ok: false; errors: string[] };
+
+const URL_TOKEN_RE = /https?:\/\/[^\s)>"']+/gi;
+
+function extractUrlsLower(text: string): Set<string> {
+  const urls = new Set<string>();
+  for (const m of text.matchAll(URL_TOKEN_RE)) {
+    urls.add(m[0].toLowerCase());
+  }
+  return urls;
+}
+
+/**
+ * Validates targeted quote-softening replacements against the flagged list and deliverable.
+ * Rejects invented URLs, empty/unchanged edits, and quotes not present in the flagged items.
+ */
+export function parseAndValidateClaimsSoftening(
+  rawText: string,
+  deliverableText: string,
+  flaggedItems: readonly ClaimAuditItem[]
+): ParseClaimsSofteningResult {
+  const jsonBlock = extractJsonBlock(rawText);
+  if (!jsonBlock) {
+    return { ok: false, errors: ['Response did not contain a valid JSON object.'] };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonBlock);
+  } catch (err) {
+    return {
+      ok: false,
+      errors: [`Invalid JSON: ${err instanceof Error ? err.message : 'parse error'}.`],
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      errors: ['Root JSON value must be an object with "replacements" and "summary".'],
+    };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const errors: string[] = [];
+  if (!Array.isArray(obj.replacements)) {
+    errors.push('"replacements" must be an array.');
+  }
+  if (typeof obj.summary !== 'string' || !sanitizeModelOutput(obj.summary).trim()) {
+    errors.push('"summary" must be a non-empty string.');
+  }
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  const allowedQuotesNorm = new Set(
+    flaggedItems.map((i) => normalizeForQuoteMatch(i.quote)).filter(Boolean)
+  );
+  const normDeliverable = normalizeForQuoteMatch(deliverableText);
+  const kept: ClaimSofteningReplacement[] = [];
+  const seenQuotes = new Set<string>();
+  let droppedCount = 0;
+
+  for (const raw of obj.replacements as unknown[]) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      droppedCount += 1;
+      continue;
+    }
+    const e = raw as Record<string, unknown>;
+    const quote = typeof e.quote === 'string' ? sanitizeModelOutput(e.quote).trim() : '';
+    const replacement =
+      typeof e.replacement === 'string' ? sanitizeModelOutput(e.replacement).trim() : '';
+    const normQuote = normalizeForQuoteMatch(quote);
+    const normRep = normalizeForQuoteMatch(replacement);
+    if (!quote || !replacement || !normQuote || !normRep || normQuote === normRep) {
+      droppedCount += 1;
+      continue;
+    }
+    if (seenQuotes.has(normQuote)) {
+      continue;
+    }
+    if (!allowedQuotesNorm.has(normQuote) || !normDeliverable.includes(normQuote)) {
+      droppedCount += 1;
+      continue;
+    }
+    // Reject any newly invented URLs not present in the original quote.
+    const origUrls = extractUrlsLower(quote);
+    const repUrls = extractUrlsLower(replacement);
+    let inventedUrl = false;
+    for (const url of repUrls) {
+      if (!origUrls.has(url)) {
+        inventedUrl = true;
+        break;
+      }
+    }
+    if (inventedUrl) {
+      droppedCount += 1;
+      continue;
+    }
+    // Guard against runaway expansion replacing a short quote with paragraphs.
+    const maxLen = Math.max(quote.length * 3, quote.length + 140);
+    if (replacement.length > maxLen) {
+      droppedCount += 1;
+      continue;
+    }
+    seenQuotes.add(normQuote);
+    kept.push({ quote, replacement });
+  }
+
+  return {
+    ok: true,
+    replacements: kept,
+    summary: truncateChars(sanitizeModelOutput(obj.summary as string).trim(), 280),
+    droppedCount,
+  };
+}
+
+/**
+ * Builds a regex matching a quote even when the deliverable wraps words in inline
+ * markdown (`**`, `*`, `_`, `` ` ``) or uses curly quotes / en- / em-dashes.
+ */
+function buildFlexibleQuoteRegex(quote: string): RegExp | null {
+  const tokens = quote
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return null;
+  const mdWrap = '[*_`~]*';
+  const escapeToken = (tok: string) =>
+    tok
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/["“”]/g, '["“”]')
+      .replace(/['‘’]/g, "['‘’]")
+      .replace(/[-–—]/g, '[-–—]');
+  const pattern = tokens.map((t) => `${mdWrap}${escapeToken(t)}${mdWrap}`).join('\\s+');
+  try {
+    return new RegExp(pattern, 'i');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Applies targeted replacements verbatim (or via whitespace/markdown-flexible regex fallback)
+ * without altering any unflagged portions of the deliverable.
+ */
+export function applyClaimSofteningReplacements(
+  deliverableText: string,
+  replacements: readonly ClaimSofteningReplacement[]
+): { text: string; appliedCount: number; skippedQuotes: string[] } {
+  let nextText = deliverableText;
+  let appliedCount = 0;
+  const skippedQuotes: string[] = [];
+
+  for (const rep of replacements) {
+    const quote = rep.quote.trim();
+    const replacement = rep.replacement.trim();
+    if (!quote || !replacement || quote === replacement) {
+      if (quote) skippedQuotes.push(quote);
+      continue;
+    }
+    const exactIdx = nextText.indexOf(quote);
+    if (exactIdx !== -1) {
+      nextText =
+        nextText.slice(0, exactIdx) +
+        replacement +
+        nextText.slice(exactIdx + quote.length);
+      appliedCount += 1;
+      continue;
+    }
+    // Fallback 1: match the same tokens across flexible whitespace/newlines.
+    const tokens = quote.split(/\s+/).filter(Boolean);
+    if (tokens.length > 0) {
+      const escaped = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+      const re = new RegExp(escaped);
+      if (re.test(nextText)) {
+        nextText = nextText.replace(re, () => replacement);
+        appliedCount += 1;
+        continue;
+      }
+    }
+    // Fallback 2: tolerate inline markdown markers, smart quotes, and dashes.
+    const flexRe = buildFlexibleQuoteRegex(quote);
+    if (flexRe && flexRe.test(nextText)) {
+      nextText = nextText.replace(flexRe, () => replacement);
+      appliedCount += 1;
+      continue;
+    }
+    skippedQuotes.push(quote);
+  }
+
+  return { text: nextText, appliedCount, skippedQuotes };
+}
+
+export interface SoftenFlaggedClaimsResult {
+  record: FinalOutputRecord;
+  appliedCount: number;
+  skippedCount: number;
+  summary: string;
+  tokensIn: number;
+  tokensOut: number;
+  tokensThinking: number;
+}
+
+/**
+ * Optional single-pass revision creating a NEW FinalOutputRecord version with
+ * flagged claims lightly softened. Never overwrites the original version and
+ * never invents sources.
+ */
+export async function softenFlaggedClaims(
+  projectId: string,
+  finalOutputId: string,
+  callbacks: RunClaimsAuditCallbacks = {},
+  deps: RunClaimsAuditDeps = {},
+  options: RunClaimsAuditOptions = {}
+): Promise<SoftenFlaggedClaimsResult> {
+  const execute = async (): Promise<SoftenFlaggedClaimsResult> => {
+    const nowFn = deps.now ?? (() => Date.now());
+    const [project, runState, record, approvedReq, agents, testMode, ledger, rounds] =
+      await Promise.all([
+        db.projects.get(projectId),
+        getRunState(projectId),
+        db.final_outputs.get(finalOutputId),
+        getLatestApprovedRequirements(projectId),
+        listProjectAgents(projectId),
+        getCollabTestMode(),
+        listLedgerItems(projectId),
+        listRounds(projectId),
+      ]);
+
+    if (!project || !record || record.project_id !== projectId) {
+      throw new Error('Final output version not found.');
+    }
+    if (record.status !== 'complete') {
+      throw new Error('Only completed final output versions can be softened.');
+    }
+    const flaggedItems = record.claims_audit?.items ?? [];
+    if (flaggedItems.length === 0) {
+      throw new Error('No flagged claims to soften on this version.');
+    }
+
+    const mode = getFinalOutputMode(record);
+    const partKey = getDeliverablePartKey(mode);
+    const originalDeliverable = record[partKey] ?? '';
+    if (!originalDeliverable.trim()) {
+      throw new Error('Deliverable text is empty; nothing to soften.');
+    }
+
+    const testModel: ModelRecord = {
+      id: 'test-standin-orchestrator',
+      display_name: 'Test stand-in',
+      provider_type: 'openai_compatible',
+      base_url: 'https://test-standin.local',
+      model_id: 'standin-v1',
+      key_last4: '',
+      has_key: false,
+      context_window: 32_000,
+      status: 'active',
+      cooldown_until: null,
+      last_error: null,
+      total_tokens_in: 0,
+      total_tokens_out: 0,
+      created_at: 0,
+      updated_at: 0,
+    };
+
+    const orchestrator = agents.find((a) => a.kind === 'orchestrator');
+    if (!orchestrator && !deps.callAgentModelDeps?.invokeModel && !testMode) {
+      throw new Error('Orchestrator slot not found.');
+    }
+
+    const allModels = await db.models.toArray();
+    let activeAgent: AgentRecord =
+      orchestrator ?? {
+        id: 'orch-fallback',
+        project_id: projectId,
+        kind: 'orchestrator',
+        name: 'Orchestrator',
+        primary_tag: null,
+        secondary_tags: [],
+        model_id: testModel.id,
+        position: 0,
+        created_at: 0,
+        updated_at: 0,
+      };
+    let activeModel: ModelRecord | null =
+      testMode && !deps.callAgentModelDeps?.invokeModel
+        ? testModel
+        : (activeAgent.model_id
+            ? allModels.find((m) => m.id === activeAgent.model_id)
+            : null) ?? null;
+
+    const effectiveDeps: CallAgentModelDeps =
+      testMode && !deps.callAgentModelDeps?.invokeModel
+        ? {
+            loadModels: async () => [testModel],
+            invokeModel: async () => {
+              const standIn = generateTestClaimsSofteningResponse({ items: flaggedItems });
+              return {
+                text: standIn.rawText,
+                usage: {
+                  inputTokens: standIn.tokensIn,
+                  outputTokens: standIn.tokensOut,
+                  totalTokens: standIn.tokensIn + standIn.tokensOut,
+                },
+                modelId: testModel.id,
+                modelDisplayName: testModel.display_name,
+                latencyMs: standIn.latencyMs,
+                error: null,
+              };
+            },
+            ...(deps.callAgentModelDeps ?? {}),
+          }
+        : {
+            hasModelKey: defaultHasModelKey,
+            commitSwap:
+              deps.callAgentModelDeps?.commitSwap ??
+              ((agentId, newModelId, reason, details) =>
+                changeAgentModel(agentId, newModelId, reason, {
+                  ...details,
+                  allowedRunStatuses: ['ended'],
+                  incrementRunSwapCount: true,
+                  canCommit: () => !callbacks.signal?.aborted,
+                })),
+            ...(deps.callAgentModelDeps ?? {}),
+          };
+
+    const canSwapGuard = async () => !callbacks.signal?.aborted;
+    const getRunFailedModels = async () => {
+      const fresh = await getRunState(projectId);
+      return fresh.tried_failed_models ?? {};
+    };
+    const onModelFailedInRun = async (modelId: string, entry: RunFailedModelEntry) => {
+      const fresh = await getRunState(projectId);
+      if (fresh.status !== 'ended') return;
+      const next: CollabRunRecord = {
+        ...fresh,
+        tried_failed_models: {
+          ...(fresh.tried_failed_models ?? {}),
+          [modelId]: { ...entry, at: nowFn() },
+        },
+        updated_at: nowFn(),
+      };
+      await db.settings.put({
+        key: collabRunSettingKey(projectId),
+        value: JSON.stringify(next),
+        updated_at: next.updated_at,
+      });
+    };
+
+    const tickerKey = `claims-soften-${finalOutputId}`;
+    appendTickerEvent(projectId, 'Softening flagged claims', 'in_progress', {
+      key: tickerKey,
+      setLiveStatus: false,
+    });
+    callbacks.onStatus?.('Softening flagged claims...');
+
+    let repairErrors: string[] | undefined;
+    let totalTokensIn = 0;
+    let totalTokensOut = 0;
+    let totalTokensThinking = 0;
+    let parsedReplacements: ClaimSofteningReplacement[] = [];
+    let summary = '';
+    let lastError = 'Could not generate claim-softening replacements.';
+
+    try {
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        if (callbacks.signal?.aborted) {
+          throw new Error('Claims softening was cancelled.');
+        }
+        const retryOutcome = await executeWithTruncationRetries({
+          stepKind: 'final_output',
+          stepLabel: 'Claims softening',
+          agent: activeAgent,
+          initialModel: activeModel,
+          allowRetries: !testMode,
+          isAborted: () => Boolean(callbacks.signal?.aborted),
+          onStatus: callbacks.onStatus,
+          onTicker: callbacks.onTicker,
+          tickerKey: `trunc-soften-${finalOutputId}-${attempt}`,
+          invokeAttempt: async ({
+            maxTokens,
+            thinkingEffort,
+            disableFailover,
+            agent: attemptAgent,
+            model: attemptModel,
+          }) =>
+            callAgentModel({
+              agent: attemptAgent,
+              initialModel: attemptModel,
+              round: runState.current_round || null,
+              step: 'final_output',
+              temperature: CLAIMS_AUDIT_TEMPERATURE,
+              maxTokens,
+              thinkingEffort,
+              disableFailover,
+              signal: callbacks.signal,
+              onStatus: callbacks.onStatus,
+              onTicker: callbacks.onTicker,
+              canSwapGuard: disableFailover ? undefined : canSwapGuard,
+              getRunFailedModels: disableFailover ? undefined : getRunFailedModels,
+              onModelFailedInRun: disableFailover ? undefined : onModelFailedInRun,
+              onSwap: async (event) => {
+                activeAgent =
+                  event.swap.agent_id === activeAgent.id
+                    ? { ...activeAgent, model_id: event.toModel.id }
+                    : activeAgent;
+                activeModel = event.toModel;
+                await callbacks.onSwap?.(event);
+              },
+              deps: effectiveDeps,
+              getMinimumContextTokens: () => {
+                const probe = buildClaimsSofteningContext({
+                  deliverableText: originalDeliverable,
+                  flaggedItems,
+                  contextWindow: Number.MAX_SAFE_INTEGER,
+                  repairErrors,
+                });
+                return probe.ok ? probe.estimatedTokens : 1024;
+              },
+              buildRequest: (model, handoff) => {
+                const ctx = buildClaimsSofteningContext({
+                  deliverableText: originalDeliverable,
+                  flaggedItems,
+                  contextWindow: resolveContextWindow(model, testMode),
+                  repairErrors,
+                  handoff: handoff ? { previousModelName: handoff.fromModelName } : null,
+                });
+                if (!ctx.ok) return { ok: false, error: ctx.error };
+                return {
+                  ok: true,
+                  messages: ctx.messages,
+                  temperature: CLAIMS_AUDIT_TEMPERATURE,
+                };
+              },
+            }),
+        });
+
+        totalTokensIn += retryOutcome.tokensIn;
+        totalTokensOut += retryOutcome.tokensOut;
+        totalTokensThinking += retryOutcome.tokensThinking;
+
+      if (retryOutcome.kind !== 'ok') {
+        lastError =
+          retryOutcome.kind === 'aborted'
+            ? 'Claims softening was cancelled.'
+            : retryOutcome.failure.error.message;
+        break;
+      }
+
+      activeAgent = retryOutcome.agent;
+      activeModel = retryOutcome.model;
+
+      const parsed = parseAndValidateClaimsSoftening(
+        retryOutcome.rawText,
+        originalDeliverable,
+        flaggedItems
+      );
+      if (parsed.ok) {
+        parsedReplacements = parsed.replacements;
+        summary = parsed.summary;
+        break;
+      }
+
+      lastError = parsed.errors.join(' ');
+      if (attempt < 2 && !retryOutcome.wasTruncated) {
+        repairErrors = parsed.errors;
+        continue;
+      }
+      break;
+      }
+    } catch (err) {
+      appendTickerEvent(projectId, 'Claims softening failed', 'problem', {
+        key: tickerKey,
+        setLiveStatus: false,
+      });
+      throw err;
+    }
+
+    if (parsedReplacements.length === 0) {
+      appendTickerEvent(projectId, 'No claim edits applied', 'done', {
+        key: tickerKey,
+        setLiveStatus: false,
+      });
+      throw new Error(
+        summary || lastError || 'No safe softening edits matched the flagged statements.'
+      );
+    }
+
+    const applied = applyClaimSofteningReplacements(originalDeliverable, parsedReplacements);
+    if (applied.appliedCount === 0) {
+      appendTickerEvent(projectId, 'No claim edits applied', 'done', {
+        key: tickerKey,
+        setLiveStatus: false,
+      });
+      throw new Error('Suggested softening edits could not be matched verbatim in the deliverable.');
+    }
+
+    const now = nowFn();
+    let created!: FinalOutputRecord;
+    await db.transaction('rw', [db.final_outputs], async () => {
+      const existing = await db.final_outputs.where('project_id').equals(projectId).toArray();
+      const version = existing.reduce((max, r) => Math.max(max, r.version), 0) + 1;
+      // Record ONLY this softening pass's token usage using PartTokenUsage keys
+      // (zeroed untouched copied parts avoid double-counting v1 usage in projectTokens).
+      const tokenUsage: FinalOutputRecord['source']['token_usage'] = {
+        architecture: { tokens_in: 0, tokens_out: 0 },
+        unresolved_tradeoffs: { tokens_in: 0, tokens_out: 0 },
+        development_prompt: { tokens_in: 0, tokens_out: 0 },
+        [partKey]: {
+          tokens_in: totalTokensIn,
+          tokens_out: totalTokensOut,
+          ...(totalTokensThinking > 0 ? { tokens_thinking: totalTokensThinking } : {}),
+        },
+      };
+      const draft: FinalOutputRecord = {
+        ...record,
+        id: `fo-${projectId}-v${version}-${now}`,
+        version,
+        [partKey]: applied.text,
+        created_at: now,
+        edited_at: null,
+        status: 'complete',
+        claims_audit: undefined,
+        source: {
+          ...record.source,
+          softened_from_version: record.version,
+          softened_claims_count: applied.appliedCount,
+          token_usage: tokenUsage,
+        },
+      };
+      draft.auto_checks = computeFinalOutputAutoChecks(draft, approvedReq, now, {
+        ledger,
+        rounds,
+        requiredLenses: runState ? getRunRequiredLenses(runState) : [],
+      });
+      created = draft;
+      await db.final_outputs.put(created);
+    });
+
+    appendTickerEvent(
+      projectId,
+      `Created v${created.version} (${applied.appliedCount} claim${applied.appliedCount === 1 ? '' : 's'} softened)`,
+      'done',
+      { key: tickerKey, setLiveStatus: false }
+    );
+    notifyProjectStoresChanged(projectId, ['final_outputs']);
+
+    return {
+      record: created,
+      appliedCount: applied.appliedCount,
+      skippedCount: applied.skippedQuotes.length,
+      summary,
+      tokensIn: totalTokensIn,
+      tokensOut: totalTokensOut,
+      tokensThinking: totalTokensThinking,
+    };
+  };
+
+  if (options.skipLock) {
+    return execute();
+  }
+  return withProjectOperationLock(
+    `final-output:${projectId}`,
+    'Claims softening',
     execute
   );
 }
