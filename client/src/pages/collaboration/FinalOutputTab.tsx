@@ -33,8 +33,11 @@ import {
   formatClaimAuditIssueLabel,
   formatClaimsAuditText,
   formatConsolidatedPromptMarkdown,
+  formatFocusedPassLensLabel,
   formatFullResultMarkdown,
+  formatHedgingCheckLine,
   formatLengthCheckLine,
+  formatSpokenLengthLine,
   generateFinalOutput,
   getFinalOutputFailureSummary,
   getFinalOutputMode,
@@ -1411,6 +1414,19 @@ export function FinalOutputTab({
                             <span className="ui-text-muted text-[11px]">{AUTO_CHECKS_NOTE}</span>
                           </div>
                           <ul className="space-y-1.5">
+                            {autoChecks.waived_lenses &&
+                              autoChecks.waived_lenses.length > 0 &&
+                              autoChecks.waived_lenses.map((lens) => (
+                                <li key={lens} className="flex flex-wrap items-center gap-2">
+                                  <span className="ui-text-secondary font-medium">
+                                    {formatFocusedPassLensLabel(lens)} check:
+                                  </span>
+                                  <span className="ui-text-primary">not completed</span>
+                                  <span className="notice-warn rounded-md px-1.5 py-0.5 text-[11px] font-medium">
+                                    waived
+                                  </span>
+                                </li>
+                              ))}
                             <li className="flex flex-wrap items-center gap-2">
                               <span className="ui-text-secondary font-medium">Length:</span>
                               <span className="ui-text-primary">
@@ -1424,6 +1440,54 @@ export function FinalOutputTab({
                                 </span>
                               )}
                             </li>
+                            {autoChecks.spoken && (
+                              <li className="flex flex-wrap items-center gap-2">
+                                <span className="ui-text-secondary font-medium">
+                                  Estimated spoken length:
+                                </span>
+                                <span className="ui-text-primary">
+                                  {formatSpokenLengthLine(autoChecks.spoken)}
+                                </span>
+                              </li>
+                            )}
+                            {autoChecks.sections && autoChecks.sections.length > 0 && (
+                              <li className="space-y-1">
+                                <span className="ui-text-secondary font-medium">Sections:</span>
+                                <ul className="space-y-0.5 pl-4 text-[11px]">
+                                  {autoChecks.sections.map((section) => (
+                                    <li
+                                      key={section.label}
+                                      className="flex flex-wrap items-center gap-2"
+                                    >
+                                      <span className="ui-text-primary">
+                                        {section.label}: {section.actual.toLocaleString('en-US')} vs ~
+                                        {section.budget.toLocaleString('en-US')} words
+                                      </span>
+                                      <span
+                                        className={`${section.status === 'ok' ? 'notice-ok' : 'notice-warn'} rounded-md px-1.5 py-0.5 text-[11px] font-medium`}
+                                      >
+                                        {section.status}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </li>
+                            )}
+                            {autoChecks.hedging && (
+                              <li className="flex flex-wrap items-center gap-2">
+                                <span className="ui-text-secondary font-medium">
+                                  Hedging phrases:
+                                </span>
+                                <span className="ui-text-primary">
+                                  {formatHedgingCheckLine(autoChecks.hedging)}
+                                </span>
+                                {autoChecks.hedging.status === 'high' && (
+                                  <span className="notice-warn rounded-md px-1.5 py-0.5 text-[11px] font-medium">
+                                    high
+                                  </span>
+                                )}
+                              </li>
+                            )}
                             <li className="flex flex-wrap items-center gap-2">
                               <span className="ui-text-secondary font-medium">Ledger ids:</span>
                               <span className="ui-text-primary">
@@ -1449,6 +1513,16 @@ export function FinalOutputTab({
                                   {trace.notFound.map((part) => (
                                     <li key={part.part_id} className="break-words">
                                       <span className="font-mono">{part.part_id}:</span> {part.label}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                              {trace.styleItems.length > 0 && (
+                                <ul className="ui-text-muted list-disc space-y-0.5 pl-5 text-[11px]">
+                                  {trace.styleItems.map((part) => (
+                                    <li key={part.part_id} className="break-words">
+                                      <span className="font-mono">{part.part_id}:</span> {part.label}{' '}
+                                      — not word-checked (style or format)
                                     </li>
                                   ))}
                                 </ul>

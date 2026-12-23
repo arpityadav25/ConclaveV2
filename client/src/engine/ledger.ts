@@ -437,16 +437,36 @@ export function applyLedgerOperations(
   const countedRaisesThisRound = new Set<string>();
 
   // Track each agent's most recent explicit stance on any ledger ID across
-  // previousRounds plus current round (initial outputs followed by cross-review).
+  // previousRounds plus current round (initial outputs followed by cross-review),
+  // including the round number where that stance was recorded.
   const latestStanceByAgentAndRef = new Map<
     string,
-    'maintained' | 'revised' | 'withdrawn' | 'agree'
+    { stance: 'maintained' | 'revised' | 'withdrawn' | 'agree'; round: number }
   >();
-  const recordStanceTurn = (turn: RoundAgentOutputRecord) => {
+  const isAuthorOfItem = (
+    item: LedgerItemRecord | null | undefined,
+    agentId: string
+  ): boolean => {
+    if (!item) return false;
+    return resolveAuthorAgent(item.author_agent, agentsById).authorAgent === agentId;
+  };
+  const isExplicitWithdrawalNote = (note: string | undefined): boolean => {
+    if (!note) return false;
+    return (
+      /\bwithdraw(?:n|ing|s)?\b|\bretract(?:ed|ing|s)?\b/i.test(note) &&
+      !/\b(not|n't|never)\b.{0,20}\b(withdraw|retract)/i.test(note)
+    );
+  };
+  const recordStanceTurn = (turn: RoundAgentOutputRecord, turnRound: number) => {
     if (turn.status !== 'valid' || !turn.output) return;
     for (const a of turn.output.agreements) {
       const ref = a.ref?.trim();
-      if (ref) latestStanceByAgentAndRef.set(`${turn.agent_id}::${ref}`, 'agree');
+      if (ref) {
+        latestStanceByAgentAndRef.set(`${turn.agent_id}::${ref}`, {
+          stance: 'agree',
+          round: turnRound,
+        });
+      }
     }
     for (const pc of turn.output.position_changes) {
       const ref = pc.ref?.trim();
@@ -456,7 +476,22 @@ export function applyLedgerOperations(
         pc.change === 'revised' ||
         pc.change === 'withdrawn'
       ) {
-        latestStanceByAgentAndRef.set(`${turn.agent_id}::${ref}`, pc.change);
+        let effectiveStance: 'maintained' | 'revised' | 'withdrawn' = pc.change;
+        if (pc.change === 'maintained' || pc.change === 'revised') {
+          const targetItem = working.find((i) => i.id === ref);
+          if (
+            targetItem &&
+            (targetItem.type === 'objection' || targetItem.type === 'proposal') &&
+            isAuthorOfItem(targetItem, turn.agent_id) &&
+            isExplicitWithdrawalNote(pc.note)
+          ) {
+            effectiveStance = 'withdrawn';
+          }
+        }
+        latestStanceByAgentAndRef.set(`${turn.agent_id}::${ref}`, {
+          stance: effectiveStance,
+          round: turnRound,
+        });
       }
     }
   };
@@ -466,15 +501,15 @@ export function applyLedgerOperations(
       .sort((a, b) => a.number - b.number);
     for (const prev of orderedPrev) {
       for (const turn of prev.agent_outputs) {
-        recordStanceTurn(turn);
+        recordStanceTurn(turn, prev.number);
       }
       for (const turn of prev.cross_review_outputs ?? []) {
-        recordStanceTurn(turn);
+        recordStanceTurn(turn, prev.number);
       }
     }
   }
   for (const turn of roundAgentOutputs) {
-    recordStanceTurn(turn);
+    recordStanceTurn(turn, roundNumber);
   }
 
   // Build quick lookup of position_changes reported by agents this round.
@@ -482,33 +517,52 @@ export function applyLedgerOperations(
   // when sent by that objection's author. A non-author's claim is ignored for
   // status/position-change tracking and logged as a history note (while keeping
   // the turn valid so it still counts as a response for deadlock/awaiting logic).
+  // Also normalize explicit withdrawal wording in author 'maintained'/'revised'
+  // notes on objections or proposals.
   const positionChangedRefs = new Set<string>();
   const positionChangedByAgent = new Set<string>();
   const authorWithdrawalRefs = new Set<string>();
   const authorResolvedRefs = new Set<string>();
   const nonAuthorWithdrawalRefs = new Set<string>();
   const ignoredClaimNotesSeen = new Set<string>();
+  const interpretedWithdrawNotesSeen = new Set<string>();
   for (const turn of roundAgentOutputs) {
     if (turn.status !== 'valid' || !turn.output) continue;
     const agentName =
       agentsById.get(turn.agent_id)?.name ?? turn.agent_name ?? turn.agent_id;
     for (const pc of turn.output.position_changes) {
-      if (pc.change !== 'revised' && pc.change !== 'withdrawn') continue;
       const refId = pc.ref?.trim();
       if (!refId) continue;
       const targetIdx = working.findIndex((i) => i.id === refId);
       const targetItem = targetIdx !== -1 ? working[targetIdx] : null;
-      const targetAuthorAgent = targetItem
-        ? resolveAuthorAgent(targetItem.author_agent, agentsById).authorAgent
-        : null;
-      if (targetItem && targetItem.type === 'objection' && targetAuthorAgent !== turn.agent_id) {
-        if (pc.change === 'withdrawn') {
+      const isAuthor = isAuthorOfItem(targetItem, turn.agent_id);
+
+      let effectiveChange = pc.change;
+      let interpretedFromNote = false;
+      if (
+        (pc.change === 'maintained' || pc.change === 'revised') &&
+        targetItem &&
+        (targetItem.type === 'objection' || targetItem.type === 'proposal') &&
+        isExplicitWithdrawalNote(pc.note)
+      ) {
+        if (isAuthor) {
+          effectiveChange = 'withdrawn';
+          interpretedFromNote = true;
+        } else if (targetItem.type === 'objection') {
+          effectiveChange = 'withdrawn';
+        }
+      }
+
+      if (effectiveChange !== 'revised' && effectiveChange !== 'withdrawn') continue;
+
+      if (targetItem && targetItem.type === 'objection' && !isAuthor) {
+        if (effectiveChange === 'withdrawn') {
           nonAuthorWithdrawalRefs.add(refId);
         }
-        const noteKey = `${refId}::${turn.agent_id}::${pc.change}`;
+        const noteKey = `${refId}::${turn.agent_id}::${effectiveChange}`;
         if (!ignoredClaimNotesSeen.has(noteKey)) {
           ignoredClaimNotesSeen.add(noteKey);
-          const actionWord = pc.change === 'revised' ? 'revision' : 'withdrawal';
+          const actionWord = effectiveChange === 'revised' ? 'revision' : 'withdrawal';
           working[targetIdx] = {
             ...targetItem,
             history: [
@@ -525,11 +579,30 @@ export function applyLedgerOperations(
         }
         continue;
       }
+      if (interpretedFromNote && targetItem && targetIdx !== -1) {
+        const interpKey = `${refId}::${turn.agent_id}`;
+        if (!interpretedWithdrawNotesSeen.has(interpKey)) {
+          interpretedWithdrawNotesSeen.add(interpKey);
+          working[targetIdx] = {
+            ...working[targetIdx],
+            history: [
+              ...(working[targetIdx].history ?? []),
+              {
+                round: roundNumber,
+                action: 'updated',
+                status: working[targetIdx].status,
+                note: 'Interpreted as withdrawn from the note',
+                at: now,
+              },
+            ],
+          };
+        }
+      }
       positionChangedRefs.add(refId);
       positionChangedByAgent.add(`${turn.agent_id}:${refId}`);
       if (targetItem && targetItem.type === 'objection') {
         authorResolvedRefs.add(refId);
-        if (pc.change === 'withdrawn') {
+        if (effectiveChange === 'withdrawn') {
           authorWithdrawalRefs.add(refId);
         }
       }
@@ -596,27 +669,44 @@ export function applyLedgerOperations(
         );
         continue;
       }
+      let staleMaintainedReason: string | null = null;
       if (item.type === 'objection' && item.status === 'open' && nextStatus === 'resolved') {
         const objAuthorId = resolveAuthorAgent(item.author_agent, agentsById).authorAgent;
         const latestAuthorStance = latestStanceByAgentAndRef.get(`${objAuthorId}::${item.id}`);
-        if (!isStallRuling && latestAuthorStance === 'maintained') {
-          rejectedOps.push(
-            `Update rejected for "${op.id}": cannot mark resolved while author's latest explicit stance is "maintained".`
+        if (!isStallRuling && latestAuthorStance?.stance === 'maintained') {
+          const stanceRound = latestAuthorStance.round;
+          const targetItem = item.target_id
+            ? working.find((i) => i.id === item.target_id)
+            : undefined;
+          const targetUpdatedAfterStance = Boolean(
+            targetItem &&
+              ((targetItem.updated_round ?? 0) > stanceRound ||
+                (roundNumber > stanceRound && batchResolvedProposalIds.has(targetItem.id)))
           );
-          working[idx] = {
-            ...item,
-            history: [
-              ...(item.history ?? []),
-              {
-                round: roundNumber,
-                action: 'updated',
-                status: item.status,
-                note: `Resolution rejected: author's latest stance is "maintained" (round ${roundNumber})`,
-                at: now,
-              },
-            ],
-          };
-          continue;
+          const silentRounds = roundNumber - stanceRound;
+          if (targetUpdatedAfterStance && targetItem) {
+            staleMaintainedReason = `target ${targetItem.id} updated in round ${Math.max(targetItem.updated_round ?? 0, roundNumber > stanceRound && batchResolvedProposalIds.has(targetItem.id) ? roundNumber : 0)}`;
+          } else if (silentRounds >= 2) {
+            staleMaintainedReason = `author silent for ${silentRounds} rounds since round ${stanceRound}`;
+          } else {
+            rejectedOps.push(
+              `Update rejected for "${op.id}": cannot mark resolved while author's latest explicit stance is "maintained".`
+            );
+            working[idx] = {
+              ...item,
+              history: [
+                ...(item.history ?? []),
+                {
+                  round: roundNumber,
+                  action: 'updated',
+                  status: item.status,
+                  note: `Resolution rejected: author's latest stance is "maintained" (round ${roundNumber})`,
+                  at: now,
+                },
+              ],
+            };
+            continue;
+          }
         }
         if (
           !isStallRuling &&
@@ -703,6 +793,17 @@ export function applyLedgerOperations(
 
       const nextHistory: LedgerHistoryEntry[] = [
         ...(item.history ?? []),
+        ...(staleMaintainedReason
+          ? [
+              {
+                round: roundNumber,
+                action: 'updated' as const,
+                status: nextStatus,
+                note: `Stale maintained stance ignored (${staleMaintainedReason})`,
+                at: now,
+              },
+            ]
+          : []),
         {
           round: roundNumber,
           action: 'updated',
@@ -1595,6 +1696,129 @@ export function ensureProposalCoverage(
   };
 }
 
+/**
+ * Deterministically creates one open gap proposal for every `partial` or `not_covered`
+ * entry in a valid coverage focused-pass turn (subject to existing proposal duplicate
+ * suppression). Uses the coverage agent as author.
+ */
+export function ensureCoverageGapProposals(
+  projectId: string,
+  roundNumber: number,
+  ledger: LedgerItemRecord[],
+  agentsById: Map<string, AgentRecord>,
+  roundAgentOutputs: RoundAgentOutputRecord[],
+  requirementParts: readonly string[],
+  now = Date.now()
+): EnsureProposalCoverageResult {
+  const working: LedgerItemRecord[] = ledger.map((item) => ({
+    ...item,
+    history: item.history ? [...item.history] : [],
+    ...(item.implicit_agreed_by ? { implicit_agreed_by: [...item.implicit_agreed_by] } : {}),
+  }));
+
+  const addedIds: string[] = [];
+  let suppressed = 0;
+
+  for (const turn of roundAgentOutputs) {
+    if (turn.status !== 'valid' || !turn.output?.coverage_check) continue;
+    const gapEntries = turn.output.coverage_check.filter(
+      (e) => e.status === 'partial' || e.status === 'not_covered'
+    );
+    if (gapEntries.length === 0) continue;
+    const agentProposalCount = Array.isArray(turn.output.proposals)
+      ? turn.output.proposals.length
+      : 0;
+    if (agentProposalCount >= gapEntries.length) continue;
+
+    const agentId = turn.agent_id;
+    const agentName = agentsById.get(agentId)?.name ?? turn.agent_name ?? agentId;
+
+    for (const entry of gapEntries) {
+      const match = /^R(\d+)$/i.exec(entry.part_id.trim());
+      if (!match) continue;
+      const idx = Number.parseInt(match[1], 10) - 1;
+      if (idx < 0 || idx >= requirementParts.length) continue;
+
+      const partId = `R${idx + 1}`;
+      const partText = requirementParts[idx].trim().replace(/\s+/g, ' ').slice(0, 120);
+      const entryNote = typeof entry.note === 'string' && entry.note.trim()
+        ? entry.note.trim().slice(0, 200)
+        : 'not yet covered by accepted items';
+      const proposalText = `Address requirement ${partId} (${partText}): ${entryNote}`;
+
+      const dup = findBestMatchingProposal(working, proposalText);
+      if (dup) {
+        suppressed += 1;
+        const dupItem = working[dup.index];
+        const dupNote = `Coverage gap for ${partId} noted by ${agentName} in round ${roundNumber} (duplicate suppressed) [jaccard ${dup.jaccard.toFixed(2)}, overlap ${dup.overlap.toFixed(2)}]`;
+        const alreadyLogged = (dupItem.history ?? []).some(
+          (h) => h.round === roundNumber && h.action === 'merged_raise' && h.note === dupNote
+        );
+        if (!alreadyLogged) {
+          working[dup.index] = {
+            ...dupItem,
+            history: [
+              ...(dupItem.history ?? []),
+              {
+                round: roundNumber,
+                action: 'merged_raise',
+                status: dupItem.status,
+                note: dupNote,
+                at: now,
+              },
+            ],
+          };
+        }
+        continue;
+      }
+
+      const newId = nextLedgerId(working, 'proposal');
+      const record: LedgerItemRecord = {
+        id: newId,
+        project_id: projectId,
+        type: 'proposal',
+        text: proposalText,
+        author_agent: agentId,
+        author_name: agentName,
+        round: roundNumber,
+        severity: null,
+        status: 'open',
+        created_at: now,
+        updated_round: roundNumber,
+        target_id: null,
+        history: [
+          {
+            round: roundNumber,
+            action: 'created',
+            status: 'open',
+            note: `Added automatically from coverage check ${partId} (${entry.status}) in round ${roundNumber}`,
+            at: now,
+          },
+        ],
+      };
+
+      working.push(record);
+      addedIds.push(newId);
+    }
+  }
+
+  const noteParts: string[] = [];
+  if (addedIds.length > 0) {
+    noteParts.push(
+      `Coverage check added ${addedIds.length} gap proposal(s): ${addedIds.join(', ')}.`
+    );
+  }
+  if (suppressed > 0) {
+    noteParts.push(`Suppressed ${suppressed} duplicate coverage gap proposal(s).`);
+  }
+
+  return {
+    nextLedger: working,
+    addedIds,
+    note: noteParts.length > 0 ? noteParts.join(' ') : null,
+  };
+}
+
 export interface EnforceRequirementChangeFlagsResult {
   nextLedger: LedgerItemRecord[];
   flaggedIds: string[];
@@ -2030,6 +2254,22 @@ export function checkSummaryCountConsistency(
   }
 
   return entries.length > 0 ? entries.join(' ') : null;
+}
+
+/**
+ * Appends an authoritative ledger correction line to the round's rolling summary
+ * whenever a ledger-id or count consistency note is produced.
+ */
+export function appendSummaryCorrection(
+  rollingSummary: string,
+  consistencyNote: string | null | undefined
+): string {
+  const trimmedSummary = rollingSummary.trim();
+  const trimmedNote = consistencyNote?.trim() ?? '';
+  if (!trimmedNote) return trimmedSummary;
+  const line = `Correction (the ledger is authoritative): ${trimmedNote}`;
+  if (trimmedSummary.includes(line)) return trimmedSummary;
+  return trimmedSummary ? `${trimmedSummary}\n${line}` : line;
 }
 
 export function isObjectionOpenAtEndOfRound(

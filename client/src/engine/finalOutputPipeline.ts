@@ -11,7 +11,13 @@ import type {
 } from '@/db/types';
 import { callAgentModel, type CallAgentModelDeps, type CallAgentModelInput } from './callAgentModel';
 import { resolveContextWindow } from './context';
-import { checkLength, formatLengthRetryInstruction } from './deliverableChecks';
+import {
+  checkLength,
+  checkSectionBudgets,
+  extractDeliverableBody,
+  formatLengthRetryInstruction,
+  parseSectionBudgets,
+} from './deliverableChecks';
 import type { RunFailedModelEntry } from './failover';
 import {
   buildFinalOutputPartContext,
@@ -431,13 +437,20 @@ export async function generateSingleFinalOutputPart(
         `Contains internal ledger id(s) in deliverable prose (${idSanitize.remainingIds.join(', ')}). Remove all ledger ids (D-###, P-###, O-###, I-###) and describe decisions in plain words instead.`
       );
     }
-    const lengthCheck = isDeliverablePart ? checkLength(input.approvedReq, finalPartText) : null;
+    const lengthCheck = isDeliverablePart
+      ? checkLength(input.approvedReq, finalPartText, input.ledger)
+      : null;
     if (
       lengthCheck &&
       !isTruncated &&
       (lengthCheck.status === 'short' || lengthCheck.status === 'long')
     ) {
-      foundQualityIssues.push(formatLengthRetryInstruction(lengthCheck));
+      const sectionBudgets = parseSectionBudgets(input.ledger);
+      const sectionResults =
+        sectionBudgets.length > 0
+          ? checkSectionBudgets(sectionBudgets, extractDeliverableBody(finalPartText))
+          : undefined;
+      foundQualityIssues.push(formatLengthRetryInstruction(lengthCheck, sectionResults));
     }
 
     const checksUnresolvedIds =

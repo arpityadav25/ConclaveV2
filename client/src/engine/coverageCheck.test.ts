@@ -321,8 +321,8 @@ test('2. coverage_check covered entry requires existing non-withdrawn/non-reject
   }
 });
 
-// 3. partial entry without proposal is invalid; with proposal is valid
-test('3. partial or not_covered entry requires a proposal in the same turn', () => {
+// 3. partial entry without proposal is valid in v13 (engine creates gap proposal); with proposal is valid
+test('3. partial or not_covered entry is valid without an agent proposal (no_findings still invalid)', () => {
   const parts = listRequirementParts(SIX_PART_REQ).slice(0, 3);
   const entries = [
     { part_id: 'R1', part: parts[0], status: 'covered', ledger_ids: ['P-001'], evidence: EVIDENCE_BY_PART_INDEX[0] },
@@ -347,10 +347,7 @@ test('3. partial or not_covered entry requires a proposal in the same turn', () 
       ledgerTextById: { 'P-001': P001_TEXT },
     }
   );
-  assert.equal(withoutProp.ok, false);
-  if (!withoutProp.ok) {
-    assert.ok(withoutProp.errors.some((e) => /proposal/i.test(e)));
-  }
+  assert.equal(withoutProp.ok, true);
 
   const withProp = parseAndValidateAgentTurn(
     JSON.stringify({
@@ -794,7 +791,7 @@ test('8. Replay harness runs gap coverage pass -> normal round -> clean coverage
   assert.equal(res.rounds[3].lens, 'premises');
 });
 
-// 9. ENGINE_RULES_VERSION is 10
-test('9. ENGINE_RULES_VERSION is 10', () => {
-  assert.equal(ENGINE_RULES_VERSION, 10);
+// 9. ENGINE_RULES_VERSION is 13
+test('9. ENGINE_RULES_VERSION is 13', () => {
+  assert.equal(ENGINE_RULES_VERSION, 13);
 });

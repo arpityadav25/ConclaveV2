@@ -1,13 +1,30 @@
 import type {
   FinalOutputAutoChecks,
   FinalOutputRecord,
+  FocusedPassLens,
+  HedgingCheckResult,
+  HedgingCheckStatus,
+  LedgerItemRecord,
   LengthCheckResult,
   LengthTarget,
   RequirementRecord,
   RequirementTraceItem,
   RequirementsContent,
+  RoundRecord,
+  SectionBudget,
+  SectionLengthResult,
+  SpokenLengthEstimate,
 } from '@/db/types';
-import { listRequirementParts } from './focusedPass';
+import {
+  formatFocusedPassLensLabel,
+  getWaivedRequiredLenses,
+  listRequirementParts,
+} from './focusedPass';
+
+export type LedgerSourceItem = Pick<
+  LedgerItemRecord,
+  'id' | 'type' | 'status' | 'text' | 'round' | 'created_at' | 'updated_round'
+>;
 
 const NUMBER_TOKEN = '(\\d{1,3}(?:,\\d{3})+|\\d+)';
 
@@ -284,35 +301,274 @@ function parseLengthFromText(rawText: string): { target: LengthTarget; matchText
   return null;
 }
 
-/**
- * Parses a word-count target from approved requirements.
- * Search order: final_output.structure, then constraints[], then project_overview.intended_outcome.
- * First match wins. Returns null when no recognized pattern is found.
- */
-export function parseLengthTarget(
-  requirements: RequirementsContent | Pick<RequirementRecord, 'content'> | null | undefined
-): LengthTarget | null {
-  const content = getContent(requirements);
-  if (!content) return null;
+const SPOKEN_DELIVERABLE_RE =
+  /\b(?:script|voiceover|voice-over|narration|video|podcast|speech|talk)\b/i;
+const DURATION_MINUTES_RE = /\b(\d+(?:\.\d+)?)\s*(?:-|\s)?(?:minutes?|mins?\.?)\b/i;
+const WPM_RE = /\b(\d{2,3})\s*(?:words?\s+per\s+minute|wpm)\b/i;
+const PLAIN_WORDS_RE = new RegExp(`\\b${NUMBER_TOKEN}\\s+words?(?!\\s+per\\s+minute)\\b`, 'i');
+const PLUS_MINUS_RE = /(?:±|\+\/-)\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\s*words?)?/i;
+const SECTION_BUDGET_RE =
+  /([^,;:.()\n]+?)\s*(?::\s*|\(\s*)~?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*words?\s*\)?/gi;
 
-  const candidates: string[] = [];
-  if (typeof content.final_output?.structure === 'string') {
-    candidates.push(content.final_output.structure);
-  }
-  for (const constraint of content.constraints ?? []) {
-    if (typeof constraint === 'string') {
-      candidates.push(constraint);
+export function getEligibleLengthLedgerItems(
+  ledger: readonly LedgerSourceItem[] | null | undefined
+): LedgerSourceItem[] {
+  if (!ledger || ledger.length === 0) return [];
+  return ledger
+    .filter(
+      (item) =>
+        (item.type === 'decision' && item.status === 'active') ||
+        (item.type === 'proposal' && item.status === 'accepted')
+    )
+    .slice()
+    .sort((a, b) => {
+      const ur = (b.updated_round ?? b.round ?? 0) - (a.updated_round ?? a.round ?? 0);
+      if (ur !== 0) return ur;
+      const r = (b.round ?? 0) - (a.round ?? 0);
+      if (r !== 0) return r;
+      const td = (b.type === 'decision' ? 1 : 0) - (a.type === 'decision' ? 1 : 0);
+      if (td !== 0) return td;
+      const ca = (b.created_at ?? 0) - (a.created_at ?? 0);
+      if (ca !== 0) return ca;
+      return b.id.localeCompare(a.id);
+    });
+}
+
+function parseWpmFromLedger(eligible: readonly LedgerSourceItem[]): number {
+  for (const item of eligible) {
+    const m = WPM_RE.exec(item.text);
+    if (m) {
+      const val = Number.parseInt(m[1], 10);
+      if (Number.isFinite(val) && val >= 60 && val <= 300) return val;
     }
   }
-  if (typeof content.project_overview?.intended_outcome === 'string') {
-    candidates.push(content.project_overview.intended_outcome);
+  return 140;
+}
+
+export function isSpokenDeliverable(
+  requirements: RequirementsContent | Pick<RequirementRecord, 'content'> | null | undefined,
+  ledger: readonly LedgerSourceItem[] | null | undefined
+): boolean {
+  const content = getContent(requirements);
+  const texts: string[] = [];
+  if (content) {
+    if (content.final_output?.deliverable) texts.push(content.final_output.deliverable);
+    if (content.final_output?.structure) texts.push(content.final_output.structure);
+    if (content.final_output?.format) texts.push(content.final_output.format);
+    if (content.project_overview?.objective) texts.push(content.project_overview.objective);
+    if (content.project_overview?.intended_outcome) texts.push(content.project_overview.intended_outcome);
+    for (const c of content.constraints ?? []) {
+      if (typeof c === 'string') texts.push(c);
+    }
+    for (const r of content.functional_requirements ?? []) {
+      if (typeof r === 'string') texts.push(r);
+    }
+  }
+  for (const item of getEligibleLengthLedgerItems(ledger)) {
+    texts.push(item.text);
+  }
+  return texts.some((t) => SPOKEN_DELIVERABLE_RE.test(t));
+}
+
+function parseSectionBudgetsFromText(rawText: string): SectionBudget[] {
+  const text = rawText.trim().replace(/\s+/g, ' ');
+  if (!text) return [];
+  const results: SectionBudget[] = [];
+  const seen = new Set<string>();
+  SECTION_BUDGET_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SECTION_BUDGET_RE.exec(text)) !== null) {
+    let label = match[1].trim();
+    const colonIdx = label.lastIndexOf(':');
+    if (colonIdx >= 0) {
+      label = label.slice(colonIdx + 1).trim();
+    }
+    label = label.replace(/^(?:and|or)\s+/i, '').replace(/[\s\-–—]+$/, '').trim();
+    const words = parsePositiveInt(match[2]);
+    if (!label || label.length < 2 || !/[a-zA-Z]/.test(label)) continue;
+    if (words === null || words < 20 || words > 50_000) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    results.push({ label, words });
+  }
+  return results;
+}
+
+/**
+ * Extracts section word budgets (e.g. "Introduction & Hook (~200 words)") from active
+ * decisions and accepted proposals (latest first).
+ */
+export function parseSectionBudgets(
+  ledger: readonly LedgerSourceItem[] | null | undefined
+): SectionBudget[] {
+  const eligible = getEligibleLengthLedgerItems(ledger);
+  for (const item of eligible) {
+    const parsed = parseSectionBudgetsFromText(item.text);
+    if (parsed.length > 0) return parsed;
+  }
+  return [];
+}
+
+function parseLengthFromLedgerItem(item: LedgerSourceItem): LengthTarget | null {
+  const source = item.text.trim().replace(/\s+/g, ' ');
+  if (!source) return null;
+  // Skip items that are purely multi-section budget distributions.
+  if (parseSectionBudgetsFromText(source).length >= 2) return null;
+
+  const pmMatch = PLUS_MINUS_RE.exec(source);
+  const plainMatch = PLAIN_WORDS_RE.exec(source);
+  if (plainMatch && pmMatch) {
+    const target = parsePositiveInt(plainMatch[1]);
+    const margin = parsePositiveInt(pmMatch[1]);
+    if (target !== null && margin !== null && margin < target) {
+      return {
+        kind: 'approx',
+        target,
+        min: Math.max(1, target - margin),
+        max: target + margin,
+        source,
+        source_label: `ledger ${item.id}`,
+      };
+    }
   }
 
-  for (const text of candidates) {
-    const parsed = parseLengthFromText(text);
-    if (parsed) return parsed.target;
+  const structured = parseLengthFromText(source);
+  if (structured) {
+    if (pmMatch && structured.target.target !== undefined) {
+      const margin = parsePositiveInt(pmMatch[1]);
+      if (margin !== null && margin < structured.target.target) {
+        return {
+          ...structured.target,
+          min: Math.max(1, structured.target.target - margin),
+          max: structured.target.target + margin,
+          source_label: `ledger ${item.id}`,
+        };
+      }
+    }
+    return {
+      ...structured.target,
+      source_label: `ledger ${item.id}`,
+    };
+  }
+
+  if (plainMatch) {
+    const n = parsePositiveInt(plainMatch[1]);
+    if (n !== null && n >= 50) {
+      return {
+        kind: 'approx',
+        target: n,
+        min: Math.round(n * 0.8),
+        max: Math.round(n * 1.2),
+        source,
+        source_label: `ledger ${item.id}`,
+      };
+    }
   }
   return null;
+}
+
+/**
+ * Parses a word-count target in priority order (first match wins):
+ * a) requirements fields (final_output.structure, constraints[], project_overview.intended_outcome)
+ * b) active decisions & accepted proposals in ledger (latest first)
+ * c) spoken deliverable duration ("N-minute" * wpm, default 140)
+ */
+export function parseLengthTarget(
+  requirements: RequirementsContent | Pick<RequirementRecord, 'content'> | null | undefined,
+  ledger?: readonly LedgerSourceItem[] | null
+): LengthTarget | null {
+  const content = getContent(requirements);
+
+  // (a) Requirements fields
+  if (content) {
+    const candidates: string[] = [];
+    if (typeof content.final_output?.structure === 'string') {
+      candidates.push(content.final_output.structure);
+    }
+    for (const constraint of content.constraints ?? []) {
+      if (typeof constraint === 'string') {
+        candidates.push(constraint);
+      }
+    }
+    if (typeof content.project_overview?.intended_outcome === 'string') {
+      candidates.push(content.project_overview.intended_outcome);
+    }
+    for (const text of candidates) {
+      const parsed = parseLengthFromText(text);
+      if (parsed) return parsed.target;
+    }
+  }
+
+  // (b) Accepted proposals and active decisions, latest first
+  const eligible = getEligibleLengthLedgerItems(ledger);
+  for (const item of eligible) {
+    const parsed = parseLengthFromLedgerItem(item);
+    if (parsed) return parsed;
+  }
+
+  // (c) Spoken deliverable duration fallback
+  if (isSpokenDeliverable(requirements, ledger)) {
+    const durationCandidates: string[] = [];
+    if (content) {
+      if (typeof content.project_overview?.objective === 'string') {
+        durationCandidates.push(content.project_overview.objective);
+      }
+      if (typeof content.project_overview?.intended_outcome === 'string') {
+        durationCandidates.push(content.project_overview.intended_outcome);
+      }
+      if (typeof content.final_output?.deliverable === 'string') {
+        durationCandidates.push(content.final_output.deliverable);
+      }
+      if (typeof content.final_output?.structure === 'string') {
+        durationCandidates.push(content.final_output.structure);
+      }
+      for (const constraint of content.constraints ?? []) {
+        if (typeof constraint === 'string') durationCandidates.push(constraint);
+      }
+    }
+    for (const item of eligible) {
+      durationCandidates.push(item.text);
+    }
+    for (const text of durationCandidates) {
+      const dm = DURATION_MINUTES_RE.exec(text);
+      if (dm) {
+        const minutes = Number.parseFloat(dm[1]);
+        if (Number.isFinite(minutes) && minutes > 0 && minutes <= 240) {
+          const wpm = parseWpmFromLedger(eligible);
+          const target = Math.round(minutes * wpm);
+          const minLabel = Number.isInteger(minutes) ? String(minutes) : String(minutes);
+          return {
+            kind: 'approx',
+            target,
+            min: Math.round(target * 0.8),
+            max: Math.round(target * 1.2),
+            source: text.trim().replace(/\s+/g, ' '),
+            source_label: `${minLabel} minutes at ${wpm} wpm`,
+            wpm,
+            minutes,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Estimates spoken duration for spoken deliverables (script, voiceover, narration, video,
+ * podcast, speech, talk) using ledger WPM if specified, else 140 wpm.
+ */
+export function estimateSpokenLength(
+  bodyWords: number,
+  requirements: RequirementsContent | Pick<RequirementRecord, 'content'> | null | undefined,
+  ledger?: readonly LedgerSourceItem[] | null
+): SpokenLengthEstimate | null {
+  if (bodyWords <= 0 || !isSpokenDeliverable(requirements, ledger)) return null;
+  const wpm = parseWpmFromLedger(getEligibleLengthLedgerItems(ledger));
+  const minutes = Math.round((bodyWords / wpm) * 10) / 10;
+  return { words: bodyWords, wpm, minutes };
 }
 
 function getStatedRangeBounds(source: string | undefined): [number, number] | null {
@@ -393,9 +649,21 @@ export function formatLengthTargetPromptLine(target: LengthTarget): string {
 }
 
 /**
+ * Formats the single writer-prompt instruction line for section word budgets.
+ */
+export function formatSectionBudgetsPromptLine(budgets: readonly SectionBudget[]): string {
+  if (budgets.length === 0) return '';
+  const list = budgets.map((b) => `${b.label} ~${formatInt(b.words)} words`).join('; ');
+  return `Write each section at about these lengths: ${list}.`;
+}
+
+/**
  * Formats the retry instruction line when a draft falls outside the accepted length range.
  */
-export function formatLengthRetryInstruction(check: LengthCheckResult): string {
+export function formatLengthRetryInstruction(
+  check: LengthCheckResult,
+  sections?: readonly SectionLengthResult[]
+): string {
   const targetDesc = describeTargetPhrase({
     kind: inferKindFromCheck(check),
     target: check.target,
@@ -403,7 +671,12 @@ export function formatLengthRetryInstruction(check: LengthCheckResult): string {
     max: check.max,
     source: check.source,
   });
-  return `The previous draft was ${formatInt(check.actual)} words; the target is ${targetDesc}. Rewrite to fit, keeping all required sections.`;
+  const shortSections = (sections ?? []).filter((s) => s.status === 'short');
+  const sectionSuffix =
+    shortSections.length > 0
+      ? ` Short sections: ${shortSections.map((s) => `${s.label} (${formatInt(s.actual)} of ~${formatInt(s.budget)} words)`).join('; ')}.`
+      : '';
+  return `The previous draft was ${formatInt(check.actual)} words; the target is ${targetDesc}. Rewrite to fit, keeping all required sections.${sectionSuffix}`;
 }
 
 function inferKindFromCheck(check: LengthCheckResult): LengthTarget['kind'] | undefined {
@@ -506,15 +779,108 @@ export function countDeliverableWords(text: string): number {
   return count;
 }
 
+const SECTION_HEADING_NUMBERED_RE = /^SECTION\s+\d+\s*:/i;
+const SECTION_HEADING_MD_RE = /^#{1,6}\s+\S/;
+
+function isAllCapsHeadingLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (trimmed.length < 4 || HORIZONTAL_RULE_RE.test(trimmed)) return false;
+  const letters = trimmed.match(/[A-Za-z]/g) ?? [];
+  if (letters.length < 4) return false;
+  if (/[a-z]/.test(trimmed)) return false;
+  return /^[A-Z0-9][A-Z0-9\s&'’".,:;!?/()—–-]+$/.test(trimmed);
+}
+
+function isSectionHeadingLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || HORIZONTAL_RULE_RE.test(trimmed)) return false;
+  return (
+    SECTION_HEADING_NUMBERED_RE.test(trimmed) ||
+    SECTION_HEADING_MD_RE.test(trimmed) ||
+    isAllCapsHeadingLine(trimmed)
+  );
+}
+
+/**
+ * Splits deliverable BODY text into sections on "SECTION n:", markdown headings, or all-caps title lines.
+ */
+export function splitDeliverableSections(
+  bodyText: string
+): Array<{ heading: string; text: string; words: number }> {
+  if (!bodyText.trim()) return [];
+  const lines = bodyText.replace(/\r\n/g, '\n').split('\n');
+  const sections: Array<{ heading: string; lines: string[] }> = [];
+  let current: { heading: string; lines: string[] } | null = null;
+
+  for (const line of lines) {
+    if (isSectionHeadingLine(line)) {
+      if (current) sections.push(current);
+      current = { heading: line.trim().replace(/^#{1,6}\s+/, ''), lines: [line] };
+    } else if (current) {
+      current.lines.push(line);
+    } else if (line.trim() && !HORIZONTAL_RULE_RE.test(line)) {
+      current = { heading: '', lines: [line] };
+    }
+  }
+  if (current) sections.push(current);
+
+  return sections.map((sec) => {
+    const cleaned = sec.lines.filter((l) => !HORIZONTAL_RULE_RE.test(l)).join(' ');
+    return {
+      heading: sec.heading,
+      text: sec.lines.join('\n').trim(),
+      words: countPlainWords(cleaned),
+    };
+  });
+}
+
+/**
+ * Matches section word budgets to parsed deliverable sections using >= 0.5 content-word
+ * overlap with each section heading. Marks a section 'short' when under 70% of budget.
+ */
+export function checkSectionBudgets(
+  budgets: readonly SectionBudget[],
+  bodyText: string
+): SectionLengthResult[] {
+  if (budgets.length === 0) return [];
+  const sections = splitDeliverableSections(bodyText);
+  return budgets.map((b) => {
+    const labelTokens = Array.from(tokenizeContentWords(b.label));
+    let bestWords = 0;
+    let bestScore = 0;
+    for (const sec of sections) {
+      if (!sec.heading || labelTokens.length === 0) continue;
+      const headingTokens = tokenizeContentWords(sec.heading);
+      let hits = 0;
+      for (const tok of labelTokens) {
+        if (headingTokens.has(tok)) hits += 1;
+      }
+      const overlap = hits / labelTokens.length;
+      if (overlap >= 0.5 && overlap > bestScore) {
+        bestScore = overlap;
+        bestWords = sec.words;
+      }
+    }
+    const status: SectionLengthResult['status'] = bestWords < b.words * 0.7 ? 'short' : 'ok';
+    return {
+      label: b.label,
+      budget: b.words,
+      actual: bestWords,
+      status,
+    };
+  });
+}
+
 /**
  * Evaluates deliverable BODY word count against the parsed length target.
  */
 export function checkLength(
   requirements: RequirementsContent | Pick<RequirementRecord, 'content'> | null | undefined,
-  text: string
+  text: string,
+  ledger?: readonly LedgerSourceItem[] | null
 ): LengthCheckResult {
   const actual = countDeliverableWords(text);
-  const target = parseLengthTarget(requirements);
+  const target = parseLengthTarget(requirements, ledger);
   if (!target) {
     return { status: 'unparsed', actual };
   }
@@ -533,6 +899,9 @@ export function checkLength(
     ...(target.min !== undefined ? { min: target.min } : {}),
     ...(target.max !== undefined ? { max: target.max } : {}),
     source: target.source,
+    ...(target.source_label ? { source_label: target.source_label } : {}),
+    ...(target.wpm !== undefined ? { wpm: target.wpm } : {}),
+    ...(target.minutes !== undefined ? { minutes: target.minutes } : {}),
   };
 }
 
@@ -623,11 +992,19 @@ function isPureLengthPart(
   return remainingTokens.length === 0;
 }
 
+const STYLE_PART_RE =
+  /\b(?:tone|style|format|voice|voiceover|voice-over|narration|neutral|objective)\b/i;
+
+function isStyleOrFormatPart(part: string): boolean {
+  return countPlainWords(part) <= 12 && STYLE_PART_RE.test(part);
+}
+
 /**
  * Deterministic, word-level requirement traceability check against deliverable BODY text.
  * Uses listRequirementParts(), strips stopwords and simple plurals, ignores tokens
  * appearing in >= 50% of requirement parts, and marks parts as:
  * - 'length' when carrying the length target (reported by checkLength instead)
+ * - 'style' when <= 12 words describing tone, style, format, voice, narration, neutral or objective
  * - 'trivial' when no discriminating tokens remain
  * - 'found' when >= 40% (min 1) of discriminating tokens occur in the body
  * - 'not_found' otherwise
@@ -659,6 +1036,15 @@ export function traceRequirementParts(
       };
     }
 
+    if (isStyleOrFormatPart(part)) {
+      return {
+        part_id: partId,
+        label,
+        status: 'style' as const,
+        matched_tokens: [],
+      };
+    }
+
     const discriminating = Array.from(discriminatingByPart[idx]);
 
     if (discriminating.length === 0) {
@@ -681,25 +1067,85 @@ export function traceRequirementParts(
   });
 }
 
+const HEDGING_PHRASE_RE =
+  /\b(?:uncertainty\s+margins?|open-source|public\s+domain|approximately|approximate|inherent|unverified|estimates|think-tank\s+speculation)\b/gi;
+
+function countPlainWords(text: string): number {
+  const cleaned = text.trim();
+  if (!cleaned) return 0;
+  let count = 0;
+  for (const token of cleaned.split(/\s+/)) {
+    if (/[a-zA-Z0-9]/.test(token)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Counts hedging phrases per 1,000 words in the deliverable body (deterministic, informational).
+ * Status is 'ok' under 10 per 1,000 words, 'high' at 10 or more.
+ */
+export function checkHedging(bodyText: string): HedgingCheckResult {
+  const text = bodyText ?? '';
+  const wordCount = countPlainWords(text);
+  let count = 0;
+  for (const _match of text.matchAll(HEDGING_PHRASE_RE)) {
+    count += 1;
+  }
+  const rawPer1000 = wordCount > 0 ? (count / wordCount) * 1000 : 0;
+  const per_1000_words = Math.round(rawPer1000);
+  const status: HedgingCheckStatus = rawPer1000 >= 10 ? 'high' : 'ok';
+  return { count, per_1000_words, status };
+}
+
+/**
+ * Formats the hedging check line shown in the UI and plain-text claims audit export.
+ */
+export function formatHedgingCheckLine(hedging: HedgingCheckResult): string {
+  return `${formatInt(hedging.per_1000_words)} per 1,000 words: ${hedging.status}`;
+}
+
+export interface ComputeAutoChecksOptions {
+  ledger?: readonly LedgerSourceItem[] | null;
+  rounds?: RoundRecord[] | null;
+  requiredLenses?: readonly FocusedPassLens[] | null;
+}
+
 /**
  * Computes deterministic automatic checks for a FinalOutputRecord without any model call.
  */
 export function computeFinalOutputAutoChecks(
   record: Pick<FinalOutputRecord, 'architecture' | 'source'>,
   approvedReq: RequirementsContent | Pick<RequirementRecord, 'content'> | null | undefined,
-  now: number = Date.now()
+  now: number = Date.now(),
+  options: ComputeAutoChecksOptions = {}
 ): FinalOutputAutoChecks {
   const deliverableText = record.architecture ?? '';
-  const length = checkLength(approvedReq, deliverableText);
+  const bodyText = extractDeliverableBody(deliverableText);
+  const length = checkLength(approvedReq, deliverableText, options.ledger);
   const removed = record.source.sanitized_ids?.architecture?.length ?? 0;
   const remaining = record.source.remaining_ids?.architecture?.length ?? 0;
   const parts = traceRequirementParts(approvedReq, deliverableText);
+  const hedging = checkHedging(bodyText);
+  const sectionBudgets = parseSectionBudgets(options.ledger);
+  const sections =
+    sectionBudgets.length > 0 ? checkSectionBudgets(sectionBudgets, bodyText) : undefined;
+  const spoken = estimateSpokenLength(length.actual, approvedReq, options.ledger) ?? undefined;
+  const waived_lenses =
+    options.rounds && options.requiredLenses && options.requiredLenses.length > 0
+      ? getWaivedRequiredLenses(options.rounds, options.requiredLenses)
+      : undefined;
 
   return {
     generated_at: now,
     length,
     ids: { removed, remaining },
     parts,
+    hedging,
+    ...(waived_lenses && waived_lenses.length > 0 ? { waived_lenses } : {}),
+    ...(sections && sections.length > 0 ? { sections } : {}),
+    ...(spoken ? { spoken } : {}),
   };
 }
 
@@ -717,21 +1163,29 @@ export function formatLengthCheckLine(length: LengthCheckResult): string {
     max: length.max,
     source: length.source,
   });
-  return `${formatInt(length.actual)} words vs target ${targetDesc}: ${length.status}`;
+  const compactTarget = targetDesc.replace(/^about\s+/, '');
+  const sourceSuffix = length.source_label ? ` from ${length.source_label}` : '';
+  return `${formatInt(length.actual)} words vs target ${compactTarget}${sourceSuffix}: ${length.status}`;
+}
+
+export function formatSpokenLengthLine(spoken: SpokenLengthEstimate): string {
+  return `${spoken.minutes.toFixed(1)} minutes at ${formatInt(spoken.wpm)} wpm`;
 }
 
 /**
- * Summarizes requirement part traceability counts and missing labels.
+ * Summarizes requirement part traceability counts, missing labels, and style/format items.
  */
 export function summarizeRequirementTrace(parts: RequirementTraceItem[]): {
   found: number;
   checked: number;
   notFound: RequirementTraceItem[];
+  styleItems: RequirementTraceItem[];
 } {
   const checkedItems = parts.filter((p) => p.status === 'found' || p.status === 'not_found');
   const found = checkedItems.filter((p) => p.status === 'found').length;
   const notFound = checkedItems.filter((p) => p.status === 'not_found');
-  return { found, checked: checkedItems.length, notFound };
+  const styleItems = parts.filter((p) => p.status === 'style');
+  return { found, checked: checkedItems.length, notFound, styleItems };
 }
 
 export const AUTO_CHECKS_NOTE = 'Automatic word-level checks, no model involved.';
@@ -746,13 +1200,35 @@ export function formatAutoChecksLines(autoChecks: FinalOutputAutoChecks): string
   const lines: string[] = [
     'Automatic checks',
     AUTO_CHECKS_NOTE,
+    ...(autoChecks.waived_lenses ?? []).map(
+      (lens) => `${formatFocusedPassLensLabel(lens)} check: not completed`
+    ),
     `Length: ${formatLengthCheckLine(autoChecks.length)}`,
+    ...(autoChecks.spoken
+      ? [`Estimated spoken length: ${formatSpokenLengthLine(autoChecks.spoken)}`]
+      : []),
+    ...(autoChecks.sections && autoChecks.sections.length > 0
+      ? [
+          'Sections:',
+          ...autoChecks.sections.map(
+            (s) => `  - ${s.label}: ${formatInt(s.actual)} vs ~${formatInt(s.budget)} words: ${s.status}`
+          ),
+        ]
+      : []),
+    ...(autoChecks.hedging
+      ? [`Hedging phrases: ${formatHedgingCheckLine(autoChecks.hedging)}`]
+      : []),
     `Ledger ids: ${autoChecks.ids.removed} removed, ${autoChecks.ids.remaining} remaining in text`,
     `Requirement parts: ${trace.found} of ${trace.checked} parts found in the text`,
   ];
   if (trace.notFound.length > 0) {
     for (const item of trace.notFound) {
       lines.push(`  - Not found (${item.part_id}): ${item.label}`);
+    }
+  }
+  if (trace.styleItems.length > 0) {
+    for (const item of trace.styleItems) {
+      lines.push(`  - ${item.part_id}: ${item.label} — not word-checked (style or format)`);
     }
   }
   lines.push(AUTO_CHECKS_PARAPHRASE_NOTE);

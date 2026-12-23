@@ -528,6 +528,6 @@ test('13. Plain sentence yields none; cap of 40, deduplication, and formatter tr
   assert.ok(firstLine.length < 260);
 });
 
-test('14. ENGINE_RULES_VERSION is 10', () => {
-  assert.equal(ENGINE_RULES_VERSION, 10);
+test('14. ENGINE_RULES_VERSION is 13', () => {
+  assert.equal(ENGINE_RULES_VERSION, 13);
 });

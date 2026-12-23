@@ -184,6 +184,7 @@ test('depth presets and clamping helpers match spec', () => {
     focusedPassesEnabled: false,
     minRoundsMode: 'soft',
     coverageGateEnabled: false,
+    requiredLenses: [],
     claimsAuditEnabled: false,
   });
   assert.deepEqual(DEPTH_PRESETS.standard, {
@@ -197,6 +198,7 @@ test('depth presets and clamping helpers match spec', () => {
     focusedPassesEnabled: true,
     minRoundsMode: 'soft',
     coverageGateEnabled: true,
+    requiredLenses: ['coverage'],
     claimsAuditEnabled: true,
   });
   assert.deepEqual(DEPTH_PRESETS.deep, {
@@ -210,6 +212,7 @@ test('depth presets and clamping helpers match spec', () => {
     focusedPassesEnabled: true,
     minRoundsMode: 'strict',
     coverageGateEnabled: true,
+    requiredLenses: ['coverage', 'premises'],
     claimsAuditEnabled: true,
   });
 

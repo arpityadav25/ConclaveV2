@@ -432,6 +432,7 @@ export interface CoverageCheckEntry {
   status: CoverageCheckStatus;
   ledger_ids: string[];
   evidence?: string;
+  note?: string;
 }
 
 export interface AgentStructuredOutput {
@@ -561,6 +562,7 @@ export interface CollabRunRecord {
   focused_passes_enabled?: boolean;
   min_rounds_mode?: MinRoundsMode;
   coverage_gate_enabled?: boolean;
+  required_lenses?: FocusedPassLens[];
   test_mode: boolean;
   test_scenario: CollabTestScenario | null;
   approved_requirements_id: string | null;
@@ -681,6 +683,9 @@ export interface LengthTarget {
   min?: number;
   max?: number;
   source: string;
+  source_label?: string;
+  wpm?: number;
+  minutes?: number;
 }
 
 export interface LengthCheckResult {
@@ -690,15 +695,44 @@ export interface LengthCheckResult {
   min?: number;
   max?: number;
   source?: string;
+  source_label?: string;
+  wpm?: number;
+  minutes?: number;
 }
 
-export type RequirementTraceStatus = 'found' | 'not_found' | 'length' | 'trivial';
+export interface SectionBudget {
+  label: string;
+  words: number;
+}
+
+export interface SectionLengthResult {
+  label: string;
+  budget: number;
+  actual: number;
+  status: 'ok' | 'short';
+}
+
+export interface SpokenLengthEstimate {
+  words: number;
+  wpm: number;
+  minutes: number;
+}
+
+export type RequirementTraceStatus = 'found' | 'not_found' | 'length' | 'trivial' | 'style';
 
 export interface RequirementTraceItem {
   part_id: string;
   label: string;
   status: RequirementTraceStatus;
   matched_tokens: string[];
+}
+
+export type HedgingCheckStatus = 'ok' | 'high';
+
+export interface HedgingCheckResult {
+  count: number;
+  per_1000_words: number;
+  status: HedgingCheckStatus;
 }
 
 export interface FinalOutputAutoChecks {
@@ -709,6 +743,10 @@ export interface FinalOutputAutoChecks {
     remaining: number;
   };
   parts: RequirementTraceItem[];
+  hedging?: HedgingCheckResult;
+  waived_lenses?: FocusedPassLens[];
+  sections?: SectionLengthResult[];
+  spoken?: SpokenLengthEstimate;
 }
 
 export interface FinalOutputRecord {

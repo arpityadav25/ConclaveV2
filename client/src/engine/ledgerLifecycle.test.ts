@@ -466,14 +466,15 @@ test('9. maintained objection blocks Orchestrator resolved (same-round cross-rev
   assert.ok(blockedSame.rejectedOps.some((r) => r.includes('maintained')));
   assert.match(blockedSame.nextLedger.find((i) => i.id === 'O-001')?.history?.at(-1)?.note ?? '', /maintained/);
 
-  // Cross-round case: author maintained in R1 and is silent in R2
+  // Cross-round case: author maintained in R1 and is silent in R2 while target P-001 is unchanged
+  const propUnchanged = makeProposal({ id: 'P-001', status: 'revised', updated_round: 1 });
   const r1 = makeRound({
     number: 1,
     agent_outputs: [
       makeTurn('a2', 'Fact-checker', { position_changes: [{ ref: 'O-001', change: 'maintained', note: 'Still open' }] }),
     ],
   });
-  const blockedCross = applyLedgerOperations('proj-lc', 2, [prop, obj], resolveOp, agentsMap, [], 2000, [r1]);
+  const blockedCross = applyLedgerOperations('proj-lc', 2, [propUnchanged, obj], resolveOp, agentsMap, [], 2000, [r1]);
   assert.equal(blockedCross.nextLedger.find((i) => i.id === 'O-001')?.status, 'open');
   assert.ok(blockedCross.rejectedOps.some((r) => r.includes('maintained')));
 

@@ -11,8 +11,17 @@ import type {
 import { isOpenProposalStatus } from './ledger';
 
 export const MAX_COVERAGE_GATE_PASSES = 2;
+export const MAX_REQUIRED_LENS_ATTEMPTS = MAX_COVERAGE_GATE_PASSES;
 export const MAX_COVERAGE_LISTED_PARTS = 15;
 export const COVERAGE_CHECK_FAILED_WARNING = 'Coverage check could not be completed';
+
+export function getLensCheckFailedWarning(lens: FocusedPassLens): string {
+  return `${formatFocusedPassLensLabel(lens)} check could not be completed`;
+}
+
+export function formatWaivedLensExitSentence(lens: FocusedPassLens): string {
+  return `${formatFocusedPassLensLabel(lens)} was not checked (the pass could not be completed).`;
+}
 
 export const FOCUSED_PASS_LENS_ORDER: readonly FocusedPassLens[] = [
   'coverage',
@@ -60,10 +69,36 @@ export function normalizeRequirementPart(part: string): string {
   return part.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+const PLACEHOLDER_REQUIREMENT_PARTS = new Set([
+  '',
+  '-',
+  'none',
+  'none specified',
+  'n/a',
+  'na',
+  'tbd',
+  'not specified',
+  'not applicable',
+]);
+
+/**
+ * True when a requirement part is empty or a placeholder such as "None specified." or "N/A".
+ */
+export function isPlaceholderRequirementPart(part: string): boolean {
+  const normalized = part
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[.!;:]+$/g, '')
+    .trim();
+  return PLACEHOLDER_REQUIREMENT_PARTS.has(normalized);
+}
+
 /**
  * Extracts distinct requirement parts (short strings) from approved structured requirements.
  * Uses: project_overview.objective, project_overview.intended_outcome, final_output.deliverable,
  * functional_requirements[], non_functional_requirements[].items[], and constraints[].
+ * Placeholder entries ("None", "None specified", "N/A", "TBD", etc.) are skipped.
  */
 export function listRequirementParts(
   requirements: RequirementsContent | Pick<RequirementRecord, 'content'>
@@ -95,7 +130,7 @@ export function listRequirementParts(
   const distinct: string[] = [];
   for (const raw of rawParts) {
     const cleaned = raw.trim().replace(/\s+/g, ' ');
-    if (!cleaned) continue;
+    if (!cleaned || isPlaceholderRequirementPart(cleaned)) continue;
     const key = normalizeRequirementPart(cleaned);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -174,19 +209,74 @@ export function isValidCoveragePassRound(round: RoundRecord): boolean {
 }
 
 export function countCompletedCoveragePassRounds(rounds: RoundRecord[]): number {
+  return countCompletedLensPassRounds(rounds, 'coverage');
+}
+
+export function isValidLensPassRound(round: RoundRecord, lens: FocusedPassLens): boolean {
+  if (lens === 'coverage') {
+    return isValidCoveragePassRound(round);
+  }
+  if (round.status !== 'complete' || round.kind !== 'focused' || round.lens !== lens) {
+    return false;
+  }
+  const outputs = round.agent_outputs ?? [];
+  if (outputs.length === 0) return false;
+  return outputs.every((o) => o.status === 'valid' && Boolean(o.output));
+}
+
+export function countCompletedLensPassRounds(
+  rounds: RoundRecord[],
+  lens: FocusedPassLens
+): number {
   return rounds.filter(
-    (r) => r.status === 'complete' && r.kind === 'focused' && r.lens === 'coverage'
+    (r) => r.status === 'complete' && r.kind === 'focused' && r.lens === lens
   ).length;
+}
+
+export function isLensGateExhausted(rounds: RoundRecord[], lens: FocusedPassLens): boolean {
+  return (
+    !rounds.some((r) => isValidLensPassRound(r, lens)) &&
+    countCompletedLensPassRounds(rounds, lens) >= MAX_REQUIRED_LENS_ATTEMPTS
+  );
+}
+
+export function hasSatisfiedLensGate(rounds: RoundRecord[], lens: FocusedPassLens): boolean {
+  return (
+    rounds.some((r) => isValidLensPassRound(r, lens)) ||
+    countCompletedLensPassRounds(rounds, lens) >= MAX_REQUIRED_LENS_ATTEMPTS
+  );
+}
+
+export function getWaivedRequiredLenses(
+  rounds: RoundRecord[],
+  requiredLenses: readonly FocusedPassLens[]
+): FocusedPassLens[] {
+  const waived: FocusedPassLens[] = [];
+  for (const lens of requiredLenses) {
+    if (isLensGateExhausted(rounds, lens)) {
+      waived.push(lens);
+    }
+  }
+  return waived;
+}
+
+export function getNextUnsatisfiedRequiredLens(
+  rounds: RoundRecord[],
+  requiredLenses: readonly FocusedPassLens[]
+): FocusedPassLens | null {
+  for (const lens of requiredLenses) {
+    if (!hasSatisfiedLensGate(rounds, lens)) {
+      return lens;
+    }
+  }
+  return null;
 }
 
 /**
  * True when the coverage gate failed MAX_COVERAGE_GATE_PASSES times without a valid coverage_check.
  */
 export function isCoverageGateExhaustedWithoutValidCheck(rounds: RoundRecord[]): boolean {
-  return (
-    !rounds.some(isValidCoveragePassRound) &&
-    countCompletedCoveragePassRounds(rounds) >= MAX_COVERAGE_GATE_PASSES
-  );
+  return isLensGateExhausted(rounds, 'coverage');
 }
 
 /**
@@ -264,8 +354,9 @@ export function getLastFocusedRound(rounds: RoundRecord[]): RoundRecord | null {
  */
 export function getNextFocusedPassLens(
   rounds: RoundRecord[],
-  options: { forceCoverage?: boolean } = {}
+  options: { forceCoverage?: boolean; forceLens?: FocusedPassLens } = {}
 ): FocusedPassLens {
+  if (options.forceLens) return options.forceLens;
   if (options.forceCoverage) return 'coverage';
   const last = getLastFocusedRound(rounds);
   if (!last || !last.lens) return 'coverage';

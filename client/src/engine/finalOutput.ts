@@ -44,7 +44,13 @@ import {
   type GeneratePartPipelineResult,
 } from './finalOutputPipeline';
 import { isProjectOperationLocked, withProjectOperationLock } from './locks';
-import { getCollabTestMode, getRunState, listLedgerItems, listRounds } from './runner';
+import {
+  getCollabTestMode,
+  getRunRequiredLenses,
+  getRunState,
+  listLedgerItems,
+  listRounds,
+} from './runner';
 import {
   appendTickerEvent,
   closeOpenTickerItems,
@@ -753,7 +759,11 @@ export async function generateFinalOutput(
             ? deriveStoppedStatus(record)
             : deriveOverallStatus(record.part_status, { finished: !res.ok || isLastPart });
           if (record.status === 'complete') {
-            record.auto_checks = computeFinalOutputAutoChecks(record, ctx.approvedReq, nowFn());
+            record.auto_checks = computeFinalOutputAutoChecks(record, ctx.approvedReq, nowFn(), {
+              ledger: ctx.ledger,
+              rounds: ctx.rounds,
+              requiredLenses: getRunRequiredLenses(ctx.runState),
+            });
           }
 
           await saveRecord({ ...record, part_status: { ...record.part_status } });
@@ -1096,7 +1106,16 @@ export async function regenerateFinalOutputPart(
           ? deriveStoppedStatus(nextRecord)
           : deriveOverallStatus(nextPartStatus, { finished: true });
         if (nextRecord.status === 'complete') {
-          nextRecord.auto_checks = computeFinalOutputAutoChecks(nextRecord, ctx.approvedReq, nowFn());
+          nextRecord.auto_checks = computeFinalOutputAutoChecks(
+            nextRecord,
+            ctx.approvedReq,
+            nowFn(),
+            {
+              ledger: ctx.ledger,
+              rounds: ctx.rounds,
+              requiredLenses: getRunRequiredLenses(ctx.runState),
+            }
+          );
         }
 
         await saveRecord(nextRecord);
@@ -1425,7 +1444,11 @@ export async function retryMissingFinalOutputParts(
             ? deriveStoppedStatus(record)
             : deriveOverallStatus(record.part_status, { finished: !res.ok || isLastPart });
           if (record.status === 'complete') {
-            record.auto_checks = computeFinalOutputAutoChecks(record, ctx.approvedReq, nowFn());
+            record.auto_checks = computeFinalOutputAutoChecks(record, ctx.approvedReq, nowFn(), {
+              ledger: ctx.ledger,
+              rounds: ctx.rounds,
+              requiredLenses: getRunRequiredLenses(ctx.runState),
+            });
           }
 
           await saveRecord({ ...record, part_status: { ...record.part_status } });

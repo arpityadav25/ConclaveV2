@@ -70,12 +70,14 @@ import {
 export { ENGINE_RULES_VERSION, getEngineRulesVersion };
 import { evaluateExit, type EvaluateExitOptions } from './exit';
 import {
+  appendSummaryCorrection,
   applyLedgerOperations,
   applyStallRulings,
   autoAcceptAgreedProposals,
   checkSummaryCountConsistency,
   checkSummaryLedgerConsistency,
   enforceRequirementChangeApprovalFlags,
+  ensureCoverageGapProposals,
   ensureObjectionCoverage,
   ensureProposalCoverage,
   markUnresolvedItemsOnRunEnd,
@@ -83,21 +85,24 @@ import {
 import { computeRoundProgress, detectStall } from './progress';
 import {
   COVERAGE_CHECK_FAILED_WARNING,
-  MAX_COVERAGE_GATE_PASSES,
+  MAX_REQUIRED_LENS_ATTEMPTS,
   buildEmptyFocusedProgress,
   buildEmptyFocusedSummary,
-  countCompletedCoveragePassRounds,
+  countCompletedLensPassRounds,
   formatFocusedPassLensLabel,
+  formatWaivedLensExitSentence,
   getLastFocusedRound,
+  getLensCheckFailedWarning,
   getListedCoveragePartIds,
   getNextFocusedPassLens,
+  getNextUnsatisfiedRequiredLens,
   getRoundCoverageCheckLine,
   getValidCoverageLedgerIds,
-  hasCompletedCoveragePass,
-  isCoverageGateExhaustedWithoutValidCheck,
+  getWaivedRequiredLenses,
   isFocusedPassAllNoFindings,
   isFocusedPassLens,
-  isValidCoveragePassRound,
+  isLensGateExhausted,
+  isValidLensPassRound,
   listRequirementParts,
   selectFocusedPassAgents,
 } from './focusedPass';
@@ -172,8 +177,11 @@ function isRunFocusedPassesEnabled(state: CollabRunRecord): boolean {
   return state.focused_passes_enabled === true;
 }
 
-function isRunCoverageGateEnabled(state: CollabRunRecord): boolean {
-  return state.coverage_gate_enabled === true;
+export function getRunRequiredLenses(state: CollabRunRecord): FocusedPassLens[] {
+  if (Array.isArray(state.required_lenses)) {
+    return state.required_lenses;
+  }
+  return state.coverage_gate_enabled === true ? ['coverage'] : [];
 }
 
 function getRunMinRoundsMode(state: CollabRunRecord): MinRoundsMode {
@@ -185,10 +193,15 @@ function buildNextFocusedRoundRecord(
   state: CollabRunRecord,
   roundsForExit: RoundRecord[],
   readyAgents: AgentRecord[],
-  forceCoverage: boolean
+  forceLensOrCoverage: boolean | FocusedPassLens
 ): RoundRecord {
   const nextNum = roundsForExit.reduce((max, r) => Math.max(max, r.number), 0) + 1;
-  const lens = getNextFocusedPassLens(roundsForExit, { forceCoverage });
+  const lens = getNextFocusedPassLens(
+    roundsForExit,
+    typeof forceLensOrCoverage === 'string'
+      ? { forceLens: forceLensOrCoverage }
+      : { forceCoverage: forceLensOrCoverage }
+  );
   const prevFocused = getLastFocusedRound(roundsForExit);
   const focusAgents = selectFocusedPassAgents(
     readyAgents,
@@ -1613,6 +1626,7 @@ export async function startCollaborationRun(
     focusedPassesEnabled?: boolean;
     minRoundsMode?: MinRoundsMode;
     coverageGateEnabled?: boolean;
+    requiredLenses?: FocusedPassLens[];
     testScenario?: CollabTestScenario;
     discardExisting?: boolean;
   },
@@ -1684,6 +1698,7 @@ export async function startCollaborationRun(
         focusedPassesEnabled: options.focusedPassesEnabled,
         minRoundsMode: options.minRoundsMode,
         coverageGateEnabled: options.coverageGateEnabled,
+        requiredLenses: options.requiredLenses,
       });
       const clampedMax = limits.maxRounds;
       pauseRequests.delete(projectId);
@@ -1720,6 +1735,7 @@ export async function startCollaborationRun(
         focused_passes_enabled: limits.focusedPassesEnabled,
         min_rounds_mode: limits.minRoundsMode,
         coverage_gate_enabled: limits.coverageGateEnabled,
+        required_lenses: limits.requiredLenses,
         token_budget: limits.tokenBudget,
         token_budget_warned: false,
         current_round: 0, // Set only when a round is actually created (L-03)
@@ -3349,7 +3365,7 @@ async function executeCollaborationLoopInner(
             const originalModelLabel = modelUsedLabel;
             const repairSchemaNote =
               lens === 'coverage'
-                ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs AND include a verbatim "evidence" quote (max 20 words) from one cited item sharing a key word with the requirement part; every "partial"/"not_covered" entry requires at least one gap proposal in "proposals"; "no_findings": true is allowed ONLY when every entry is "covered" with valid IDs and valid evidence (no "sign_off", no prose, no markdown fences).'
+                ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string, "note"?: string }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs AND include a verbatim "evidence" quote (max 20 words) from one cited item sharing a key word with the requirement part; "partial"/"not_covered" entries may omit proposals (the engine creates gap proposals automatically) and do not include objections; "no_findings": true is allowed ONLY when every entry is "covered" with valid IDs and valid evidence (no "sign_off", no prose, no markdown fences).'
                 : 'Return ONLY corrected valid JSON matching the Focused Pass Protocol schema: either at least one objection or proposal, OR `"no_findings": true` (no `"sign_off"`, no prose, no markdown fences).';
             const repairHeader = [
               wrapUntrustedData('JSON Schema Validation Errors', `- ${validation.errors.join('\n- ')}`),
@@ -3592,7 +3608,11 @@ async function executeCollaborationLoopInner(
           const runExitOptions = resolveRunExitOptions(state);
           const effectiveMinRounds = runExitOptions.minRounds ?? 1;
           const focusedPassesEnabled = isRunFocusedPassesEnabled(state);
-          const coverageGateEnabled = isRunCoverageGateEnabled(state);
+          const requiredLenses = getRunRequiredLenses(state);
+          const nextRequiredLensEmpty = getNextUnsatisfiedRequiredLens(
+            roundsForExit,
+            requiredLenses
+          );
           const minRoundsMode = getRunMinRoundsMode(state);
           const tokenBudget =
             typeof state.token_budget === 'number' && state.token_budget > 0
@@ -3626,8 +3646,7 @@ async function executeCollaborationLoopInner(
               false
             );
           } else if (
-            coverageGateEnabled &&
-            !hasCompletedCoveragePass(roundsForExit) &&
+            nextRequiredLensEmpty !== null &&
             completedRound.number < state.max_rounds
           ) {
             nextFocusedRound = buildNextFocusedRoundRecord(
@@ -3635,7 +3654,7 @@ async function executeCollaborationLoopInner(
               state,
               roundsForExit,
               readyAgents,
-              true
+              nextRequiredLensEmpty
             );
           } else if (
             focusedPassesEnabled &&
@@ -3717,10 +3736,18 @@ async function executeCollaborationLoopInner(
           if (nextRoundDiscarded) return nextRoundDiscarded;
 
           if (endDecision?.end && endDecision.reason) {
+            const waivedAtEmptyExit =
+              endDecision.reason === 'early_exit'
+                ? getWaivedRequiredLenses(roundsForExit, requiredLenses)
+                : [];
+            const emptyExitExplanation =
+              waivedAtEmptyExit.length > 0
+                ? `${endDecision.explanation} ${waivedAtEmptyExit.map(formatWaivedLensExitSentence).join(' ')}`
+                : endDecision.explanation;
             const ended = await finalizeRun(
               state,
               endDecision.reason,
-              endDecision.explanation,
+              emptyExitExplanation,
               endDecision.deadlockedObjectionIds,
               completedRound.number,
               { requireRunning: true }
@@ -4356,9 +4383,21 @@ async function executeCollaborationLoopInner(
           combinedRoundOutputs
         );
 
+        const coverageGaps =
+          round.kind === 'focused' && round.lens === 'coverage'
+            ? ensureCoverageGapProposals(
+                projectId,
+                round.number,
+                proposalCoverage.nextLedger,
+                agentsById,
+                combinedRoundOutputs,
+                listRequirementParts(approvedReq.content)
+              )
+            : { nextLedger: proposalCoverage.nextLedger, addedIds: [] as string[], note: null };
+
         const approvalFlagged = enforceRequirementChangeApprovalFlags(
           round.number,
-          proposalCoverage.nextLedger,
+          coverageGaps.nextLedger,
           combinedRoundOutputs
         );
 
@@ -4374,12 +4413,13 @@ async function executeCollaborationLoopInner(
           ...applied.appliedCreates,
           ...coverage.addedIds,
           ...proposalCoverage.addedIds,
+          ...coverageGaps.addedIds,
         ];
         const allNewObjections = [
           ...applied.newObjections,
           ...coverage.addedObjections,
         ];
-        const combinedCoverageNote = [coverage.note, proposalCoverage.note]
+        const combinedCoverageNote = [coverage.note, proposalCoverage.note, coverageGaps.note]
           .filter((n): n is string => Boolean(n))
           .join(' ');
         const roundHistoryEntries = finalLedger.flatMap((item) =>
@@ -4397,10 +4437,14 @@ async function executeCollaborationLoopInner(
         ]
           .filter((n): n is string => Boolean(n))
           .join('; ');
+        const correctedRollingSummary = appendSummaryCorrection(
+          validation.rollingSummary,
+          consistencyNote
+        );
 
         const updatedRound: RoundRecord = {
           ...round,
-          summary: validation.rollingSummary,
+          summary: correctedRollingSummary,
           status: ENGINE_ROUND_STATUS.COMPLETE,
           step: 'complete',
           new_objection_severities: allNewObjections.map((o) => o.severity),
@@ -4416,10 +4460,13 @@ async function executeCollaborationLoopInner(
           updatedRound,
         ].sort((a, b) => a.number - b.number);
 
-        const coverageGateExhausted =
+        const requiredLensesForEval = getRunRequiredLenses(state);
+        const requiredLensGateExhausted = Boolean(
           updatedRound.kind === 'focused' &&
-          updatedRound.lens === 'coverage' &&
-          isCoverageGateExhaustedWithoutValidCheck(roundsForExit);
+            updatedRound.lens &&
+            requiredLensesForEval.includes(updatedRound.lens) &&
+            isLensGateExhausted(roundsForExit, updatedRound.lens)
+        );
         const runExitOptions = resolveRunExitOptions(state);
         const exitEval = evaluateExit(
           finalLedger,
@@ -4428,7 +4475,7 @@ async function executeCollaborationLoopInner(
           state.max_rounds,
           {
             ...runExitOptions,
-            ...(coverageGateExhausted ? { allowExhaustedCoverageGateInvalid: true } : {}),
+            ...(requiredLensGateExhausted ? { allowExhaustedCoverageGateInvalid: true } : {}),
           }
         );
 
@@ -4545,42 +4592,52 @@ async function executeCollaborationLoopInner(
         }
 
         let nextFocusedRound: RoundRecord | null = null;
-        let emitCoverageFailedWarning = false;
+        let failedLensWarning: string | null = null;
         const effectiveMinRounds = runExitOptions.minRounds ?? 1;
         const focusedPassesEnabled = isRunFocusedPassesEnabled(state);
-        const coverageGateEnabled = isRunCoverageGateEnabled(state);
-        const invalidCoveragePassAttempt =
+        const requiredLenses = getRunRequiredLenses(state);
+        const activeRequiredLens =
           updatedRound.kind === 'focused' &&
-          updatedRound.lens === 'coverage' &&
-          !isValidCoveragePassRound(updatedRound);
-        if (invalidCoveragePassAttempt && coverageGateExhausted) {
-          emitCoverageFailedWarning = true;
-          appendTickerEvent(projectId, COVERAGE_CHECK_FAILED_WARNING, 'problem', {
-            key: 'coverage-check-failed',
+          updatedRound.lens &&
+          requiredLenses.includes(updatedRound.lens)
+            ? updatedRound.lens
+            : null;
+        const invalidRequiredLensAttempt = Boolean(
+          activeRequiredLens && !isValidLensPassRound(updatedRound, activeRequiredLens)
+        );
+        if (invalidRequiredLensAttempt && activeRequiredLens && requiredLensGateExhausted) {
+          failedLensWarning =
+            activeRequiredLens === 'coverage'
+              ? COVERAGE_CHECK_FAILED_WARNING
+              : getLensCheckFailedWarning(activeRequiredLens);
+          appendTickerEvent(projectId, failedLensWarning, 'problem', {
+            key: `${activeRequiredLens}-check-failed`,
             setLiveStatus: false,
           });
         }
         if (!enterStallRuling && !budgetExhausted) {
           if (
-            coverageGateEnabled &&
-            invalidCoveragePassAttempt &&
-            countCompletedCoveragePassRounds(roundsForExit) < MAX_COVERAGE_GATE_PASSES &&
+            invalidRequiredLensAttempt &&
+            activeRequiredLens &&
+            countCompletedLensPassRounds(roundsForExit, activeRequiredLens) <
+              MAX_REQUIRED_LENS_ATTEMPTS &&
             updatedRound.number < state.max_rounds
           ) {
-            // Invalid coverage pass does not satisfy the gate; retry once (max 2 coverage passes).
+            // Invalid required lens pass does not satisfy the gate; retry once (max 2 attempts per lens).
             nextFocusedRound = buildNextFocusedRoundRecord(
               projectId,
               state,
               roundsForExit,
               readyAgents,
-              true
+              activeRequiredLens
             );
+            const lensLabel = formatFocusedPassLensLabel(activeRequiredLens);
             effectiveEnd = {
               end: false,
               reason: null,
               converged: exitEval.converged,
               deadlockedObjectionIds: [],
-              explanation: `Coverage pass did not produce a valid coverage_check; scheduling retry coverage pass (round ${nextFocusedRound.number}).`,
+              explanation: `${lensLabel} pass did not produce a valid result; scheduling retry ${activeRequiredLens} pass (round ${nextFocusedRound.number}).`,
             };
           } else if (
             !effectiveEnd.end &&
@@ -4600,25 +4657,28 @@ async function executeCollaborationLoopInner(
           } else if (
             effectiveEnd.end &&
             effectiveEnd.reason === 'early_exit' &&
-            coverageGateEnabled &&
-            !hasCompletedCoveragePass(roundsForExit) &&
+            requiredLenses.length > 0 &&
             updatedRound.number < state.max_rounds
           ) {
-            // Rule 2b: coverage gate -> require a completed coverage pass before early_exit
-            nextFocusedRound = buildNextFocusedRoundRecord(
-              projectId,
-              state,
-              roundsForExit,
-              readyAgents,
-              true
-            );
-            effectiveEnd = {
-              end: false,
-              reason: null,
-              converged: true,
-              deadlockedObjectionIds: [],
-              explanation: `Coverage gate: running a focused coverage pass (round ${nextFocusedRound.number}) before early exit.`,
-            };
+            // Rule 2b: required lens gates -> run each missing required lens in order before early_exit
+            const nextRequiredLens = getNextUnsatisfiedRequiredLens(roundsForExit, requiredLenses);
+            if (nextRequiredLens !== null) {
+              nextFocusedRound = buildNextFocusedRoundRecord(
+                projectId,
+                state,
+                roundsForExit,
+                readyAgents,
+                nextRequiredLens
+              );
+              const lensLabel = formatFocusedPassLensLabel(nextRequiredLens);
+              effectiveEnd = {
+                end: false,
+                reason: null,
+                converged: true,
+                deadlockedObjectionIds: [],
+                explanation: `${lensLabel} gate: running a focused ${nextRequiredLens} pass (round ${nextFocusedRound.number}) before early exit.`,
+              };
+            }
           }
         }
 
@@ -4648,9 +4708,9 @@ async function executeCollaborationLoopInner(
             : `Round ${updatedRound.number} Summary`;
         const summaryLines = [
           summaryHeading,
-          validation.rollingSummary,
+          correctedRollingSummary,
           ...(coverageCheckSummaryLine ? [coverageCheckSummaryLine] : []),
-          ...(emitCoverageFailedWarning ? [`Warning: ${COVERAGE_CHECK_FAILED_WARNING}.`] : []),
+          ...(failedLensWarning ? [`Warning: ${failedLensWarning}.`] : []),
           '',
           `Ledger changes: ${allAppliedCreates.length} created${allAppliedCreates.length > 0 ? ` (${allAppliedCreates.join(', ')})` : ''} · ${applied.appliedUpdates.length + autoAccepted.acceptedProposalIds.length} updated · ${applied.mergedObjections.length} repeated objection(s) merged.`,
           ...(autoAccepted.acceptedProposalIds.length > 0
@@ -4726,10 +4786,18 @@ async function executeCollaborationLoopInner(
         }
 
         if (effectiveEnd.end && effectiveEnd.reason) {
+          const waivedAtExit =
+            effectiveEnd.reason === 'early_exit'
+              ? getWaivedRequiredLenses(roundsForExit, requiredLenses)
+              : [];
+          const exitExplanation =
+            waivedAtExit.length > 0
+              ? `${effectiveEnd.explanation} ${waivedAtExit.map(formatWaivedLensExitSentence).join(' ')}`
+              : effectiveEnd.explanation;
           const ended = await finalizeRun(
             state,
             effectiveEnd.reason,
-            effectiveEnd.explanation,
+            exitExplanation,
             effectiveEnd.deadlockedObjectionIds,
             updatedRound.number,
             { requireRunning: true }

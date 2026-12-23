@@ -22,7 +22,12 @@ import {
   isFinalOutputConfirmed,
 } from '@/orchestrator/requirementsLogic';
 import type { ProviderMessage } from '@/providers/types';
-import { formatLengthTargetPromptLine, parseLengthTarget } from './deliverableChecks';
+import {
+  formatLengthTargetPromptLine,
+  formatSectionBudgetsPromptLine,
+  parseLengthTarget,
+  parseSectionBudgets,
+} from './deliverableChecks';
 import { formatHandoffNotice } from './failover';
 import { isEscalatedActiveItem } from './ledger';
 import { FINAL_OUTPUT_SOURCE_POLICY } from './prompts';
@@ -661,6 +666,7 @@ function buildPartInstructions(
   options: {
     mode?: FinalOutputMode;
     approvedReq?: RequirementRecord | null;
+    ledger?: LedgerItemRecord[];
     missingIdsRetry?: string[];
     qualityRetryReasons?: string[];
     acceptedProposalIds?: string[];
@@ -698,8 +704,11 @@ function buildPartInstructions(
     ? `Keep all approved requirements unchanged — do NOT apply any requirement-change proposal (${reqChangeIds.join(', ')}) because only the project owner can approve requirement changes.`
     : '';
 
-  const parsedLengthTarget = part === 'architecture' ? parseLengthTarget(options.approvedReq) : null;
+  const parsedLengthTarget =
+    part === 'architecture' ? parseLengthTarget(options.approvedReq, options.ledger) : null;
   const lengthTargetLine = parsedLengthTarget ? formatLengthTargetPromptLine(parsedLengthTarget) : '';
+  const sectionBudgetsLine =
+    part === 'architecture' ? formatSectionBudgetsPromptLine(parseSectionBudgets(options.ledger)) : '';
 
   const qualityRetryNote =
     qualityRetryReasons && qualityRetryReasons.length > 0
@@ -746,6 +755,7 @@ function buildPartInstructions(
         ...outputSpecLines,
         'Follow the requested sections, length, tone, and style cues (such as B-roll notes, stage directions, or executive callouts) from the requirements and active decisions.',
         lengthTargetLine,
+        sectionBudgetsLine,
         noLedgerIdsRule,
         acceptedRule,
         keepApprovedReqRule,
@@ -826,6 +836,7 @@ function buildPartInstructions(
       `Collaboration run end reason: ${endReason ?? 'ended'}.`,
       'Produce a clear, cohesive final plan covering: executive summary, goals & constraints, agreed design/architecture decisions, module/component boundaries, data model concepts in prose or tables, key workflows, risks/mitigations, and implementation phases.',
       lengthTargetLine,
+      sectionBudgetsLine,
       noLedgerIdsRule,
       acceptedRule,
       keepApprovedReqRule,
@@ -948,6 +959,7 @@ export function buildFinalOutputPartContext(
   const partInstructions = buildPartInstructions(input.part, input.runState.end_reason, {
     mode,
     approvedReq: input.approvedReq,
+    ledger: input.ledger,
     missingIdsRetry: input.missingIdsRetry,
     qualityRetryReasons: input.qualityRetryReasons,
     acceptedProposalIds: acceptedProposals.map((p) => p.id),

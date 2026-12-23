@@ -742,11 +742,24 @@ function listRequirementPartsForStandIn(
     for (const item of group?.items ?? []) raw.push(item);
   }
   for (const item of content.constraints ?? []) raw.push(item);
+  const placeholders = new Set([
+    '',
+    '-',
+    'none',
+    'none specified',
+    'n/a',
+    'na',
+    'tbd',
+    'not specified',
+    'not applicable',
+  ]);
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of raw) {
     const clean = item.trim().replace(/\s+/g, ' ');
     if (!clean) continue;
+    const norm = clean.toLowerCase().replace(/[.!;:]+$/g, '').trim();
+    if (placeholders.has(norm)) continue;
     const key = clean.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);

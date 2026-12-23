@@ -1,9 +1,9 @@
-import type { CollabDepth, CollabRunRecord, MinRoundsMode } from '@/db/types';
+import type { CollabDepth, CollabRunRecord, FocusedPassLens, MinRoundsMode } from '@/db/types';
 
 export const COLLAB_DEPTH_SETTING_KEY = 'collab_depth';
 export const MAX_ROUNDS_HARD_LIMIT = 10;
 export const MIN_ROUNDS_HARD_LIMIT = 2;
-export const ENGINE_RULES_VERSION = 10;
+export const ENGINE_RULES_VERSION = 13;
 
 export function getEngineRulesVersion(
   state: Pick<CollabRunRecord, 'engine_rules_version'> | null | undefined
@@ -25,6 +25,7 @@ export interface DepthPreset {
   focusedPassesEnabled: boolean;
   minRoundsMode: MinRoundsMode;
   coverageGateEnabled: boolean;
+  requiredLenses: FocusedPassLens[];
   claimsAuditEnabled: boolean;
 }
 
@@ -40,6 +41,7 @@ export const DEPTH_PRESETS: Record<CollabDepth, DepthPreset> = {
     focusedPassesEnabled: false,
     minRoundsMode: 'soft',
     coverageGateEnabled: false,
+    requiredLenses: [],
     claimsAuditEnabled: false,
   },
   standard: {
@@ -53,6 +55,7 @@ export const DEPTH_PRESETS: Record<CollabDepth, DepthPreset> = {
     focusedPassesEnabled: true,
     minRoundsMode: 'soft',
     coverageGateEnabled: true,
+    requiredLenses: ['coverage'],
     claimsAuditEnabled: true,
   },
   deep: {
@@ -66,6 +69,7 @@ export const DEPTH_PRESETS: Record<CollabDepth, DepthPreset> = {
     focusedPassesEnabled: true,
     minRoundsMode: 'strict',
     coverageGateEnabled: true,
+    requiredLenses: ['coverage', 'premises'],
     claimsAuditEnabled: true,
   },
 };
@@ -89,6 +93,7 @@ export interface ResolvedDepthLimits {
   focusedPassesEnabled: boolean;
   minRoundsMode: MinRoundsMode;
   coverageGateEnabled: boolean;
+  requiredLenses: FocusedPassLens[];
   claimsAuditEnabled: boolean;
 }
 
@@ -106,6 +111,7 @@ export function clampDepthLimits(input: {
   focusedPassesEnabled?: boolean;
   minRoundsMode?: MinRoundsMode;
   coverageGateEnabled?: boolean;
+  requiredLenses?: FocusedPassLens[];
   claimsAuditEnabled?: boolean;
 }): ResolvedDepthLimits {
   const depth: CollabDepth = isCollabDepth(input.depth) ? input.depth : DEFAULT_DEPTH;
@@ -129,6 +135,19 @@ export function clampDepthLimits(input: {
       : preset.tokenBudget;
   const tokenBudget = Math.max(0, rawBudget);
 
+  const requiredLenses: FocusedPassLens[] = Array.isArray(input.requiredLenses)
+    ? Array.from(new Set(input.requiredLenses))
+    : typeof input.coverageGateEnabled === 'boolean'
+      ? input.coverageGateEnabled
+        ? ['coverage']
+        : []
+      : [...preset.requiredLenses];
+
+  const coverageGateEnabled =
+    typeof input.coverageGateEnabled === 'boolean'
+      ? input.coverageGateEnabled
+      : requiredLenses.includes('coverage');
+
   return {
     depth,
     minRounds,
@@ -141,10 +160,8 @@ export function clampDepthLimits(input: {
         ? input.focusedPassesEnabled
         : preset.focusedPassesEnabled,
     minRoundsMode: input.minRoundsMode ?? preset.minRoundsMode,
-    coverageGateEnabled:
-      typeof input.coverageGateEnabled === 'boolean'
-        ? input.coverageGateEnabled
-        : preset.coverageGateEnabled,
+    coverageGateEnabled,
+    requiredLenses,
     claimsAuditEnabled:
       typeof input.claimsAuditEnabled === 'boolean'
         ? input.claimsAuditEnabled

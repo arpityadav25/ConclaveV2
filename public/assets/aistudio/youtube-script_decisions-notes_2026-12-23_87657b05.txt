@@ -1,0 +1,80 @@
+YOUTUBE SCRIPT - DECISIONS & NOTES
+==================================
+
+Exported: 2026-12-23
+Items: 10
+Engine rules: v10
+
+DECISIONS (3)
+-------------
+
+D-001 | active | R2 | by Orchestrator
+Adopt a script length of 1,400 words (±100 words) assuming a narration speed of 140 words per minute.
+  History:
+  - R2 created (active): Created by Orchestrator in round 2
+
+D-002 | active | R2 | by Orchestrator
+Structure the 10-minute script into four thematic sections using approximate word-count proportions rather than rigid runtime timestamps.
+  History:
+  - R2 created (active): Created by Orchestrator in round 2
+
+D-003 | active | R3 | by Orchestrator
+Adopt a four-part thematic word-count distribution: Introduction & Hook (~200 words), Historical & Cultural Roots (~400 words), Societal Pressures & Employment (~400 words), and Modern Shifts & Counter-Movements (~400 words).
+  History:
+  - R3 created (active): Created by Orchestrator in round 3
+
+CONCERNS (3)
+------------
+
+O-001 | withdrawn | priority: medium | R1->R2 | by Fact-checker
+The word-count estimate relies on unverified narration speeds and lacks a formal assumption base.
+  Why: Assuming 130-150 words per minute for a documentary script is an unverified heuristic that can vary based on pauses, dramatic effect, and musical interludes, leading to inaccurate timing.
+  Suggested fix: Adopt a concrete estimate of 1,400 words (±100 words) assuming a standard documentary narration speed of 140 words per minute, with the explicit caveat that pauses for archival footage or dramatic effect will require adjustment during recording.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R2 updated (open): withdrawal ignored: not raised by Editor
+  - R2 updated (withdrawn): Withdrawn by Fact-checker as P-002 establishes the quantitative baseline.
+
+O-002 | withdrawn | priority: medium | R1->R2 | by Skeptic
+Rigid timestamp allocations in a voiceover-only script introduce a failure mode where pacing feels unnatural or forced.
+  Target: P-001
+  Why: A voiceover without visual synchronization cues requires variable pacing for historical context versus modern social commentary, making strict minute-by-minute blocks (e.g., exactly 1:30 to 4:30) fragile during recording.
+  Suggested fix: Revise P-001 to use thematic sections with approximate word-count proportions rather than rigid runtime timestamps.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 updated (withdrawn): Withdrawn by Skeptic as P-003 and revised P-001 resolve rigid timestamp concerns.
+
+O-003 | withdrawn | priority: medium | R1->R2 | by Writer
+Rigid timestamps in a voiceover script can cause awkward pacing if narration density varies.
+  Why: Strict minute-by-minute allocations fail to account for dramatic pauses, musical transitions, and varying information density across different historical and modern sections.
+  Suggested fix: Revise the structural proposal to use approximate word-count ranges per section rather than strict timestamps.
+  History:
+  - R1 created (open): Added automatically from Writer's output (missed by round 1 ledger update).
+  - R2 updated (withdrawn): Withdrawn by Writer as covered by P-003 and consensus.
+
+SUGGESTIONS (4)
+---------------
+
+P-001 | rejected | R1->R2 | by Writer
+Structure the 10-minute script into four thematic sections (Introduction & Hook, Historical & Cultural Roots, Societal Pressures & Employment, and Modern Shifts & Counter-Movements) with approximate word-count proportions rather than rigid runtime timestamps.
+  History:
+  - R1 created (open): Created by Writer in round 1
+  - R2 updated (rejected): Superseded by Writer's revised structural proposal.
+
+P-002 | accepted | R1->R2 | by Fact-checker
+Establish a concrete script length estimate of 1,400 words total (based on an average documentary narration rate of 140 words per minute, uncertainty ±100 words), ensuring alignment with the mandated 10-minute runtime.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R2 updated (accepted): Accepted by unanimous agent consensus, establishing a 1,400-word baseline at 140 WPM.
+
+P-003 | accepted | R1->R2 | by Skeptic
+Resolves O-002: Revise P-001 to use thematic sections with approximate word-count proportions rather than rigid runtime timestamps.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 updated (accepted): Accepted by unanimous agent consensus, resolving rigid timestamp issues.
+
+P-004 | accepted | R2->R3 | by Writer
+Revise P-001 to structure the 10-minute script into four thematic sections defined by approximate word-count ranges (Introduction & Hook: ~200 words; Historical & Cultural Roots: ~400 words; Societal Pressures & Employment: ~400 words; Modern Shifts & Counter-Movements: ~400 words) instead of rigid timestamps.
+  History:
+  - R2 created (open): Created by Writer in round 2
+  - R3 updated (accepted): All agents have reviewed and approved the structural word-count breakdown, operationalizing D-002.

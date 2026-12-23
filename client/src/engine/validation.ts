@@ -136,15 +136,32 @@ export function parseAndValidateAgentTurn(
     });
   }
 
+  const warnings: string[] = [];
+  let droppedEmptyObjections = 0;
+  let droppedCoverageObjections = 0;
   const objections: AgentObjectionOutput[] = [];
   for (let i = 0; i < (obj.objections as unknown[]).length; i += 1) {
     const raw = (obj.objections as unknown[])[i];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      if (options.isFocusedPass && options.focusedLens === 'coverage') {
+        droppedCoverageObjections += 1;
+        continue;
+      }
       errors.push(`objections[${i}] must be an object.`);
       continue;
     }
     const o = raw as Record<string, unknown>;
     const text = typeof o.text === 'string' ? sanitizeModelOutput(o.text) : '';
+    if (options.isFocusedPass) {
+      if (!text) {
+        droppedEmptyObjections += 1;
+        continue;
+      }
+      if (options.focusedLens === 'coverage') {
+        droppedCoverageObjections += 1;
+        continue;
+      }
+    }
     const evidence = typeof o.evidence === 'string' ? sanitizeModelOutput(o.evidence) : '';
     const fix = typeof o.fix === 'string' ? sanitizeModelOutput(o.fix) : '';
     const severity = typeof o.severity === 'string' ? o.severity.trim().toLowerCase() : '';
@@ -174,7 +191,14 @@ export function parseAndValidateAgentTurn(
       });
     }
   }
+  if (droppedEmptyObjections > 0) {
+    warnings.push(`Dropped ${droppedEmptyObjections} empty objection(s)`);
+  }
+  if (droppedCoverageObjections > 0) {
+    warnings.push(`Dropped ${droppedCoverageObjections} objection(s) on coverage turn`);
+  }
 
+  let droppedEmptyProposals = 0;
   const proposals: AgentProposalOutput[] = [];
   for (let i = 0; i < (obj.proposals as unknown[]).length; i += 1) {
     const raw = (obj.proposals as unknown[])[i];
@@ -185,6 +209,10 @@ export function parseAndValidateAgentTurn(
     const p = raw as Record<string, unknown>;
     const text = typeof p.text === 'string' ? sanitizeModelOutput(p.text) : '';
     if (!text) {
+      if (options.isFocusedPass) {
+        droppedEmptyProposals += 1;
+        continue;
+      }
       errors.push(`proposals[${i}].text must be a non-empty string.`);
       continue;
     }
@@ -198,9 +226,11 @@ export function parseAndValidateAgentTurn(
       revises,
     });
   }
+  if (droppedEmptyProposals > 0) {
+    warnings.push(`Dropped ${droppedEmptyProposals} empty proposal(s)`);
+  }
 
   const position_changes: AgentPositionChangeOutput[] = [];
-  const warnings: string[] = [];
   for (let i = 0; i < (obj.position_changes as unknown[]).length; i += 1) {
     const raw = (obj.position_changes as unknown[])[i];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -365,6 +395,8 @@ export function parseAndValidateAgentTurn(
           const partLabel = typeof e.part === 'string' ? sanitizeModelOutput(e.part).trim() : '';
           const status = typeof e.status === 'string' ? e.status.trim().toLowerCase() : '';
           const evidence = typeof e.evidence === 'string' ? sanitizeModelOutput(e.evidence).trim() : '';
+          const rawEntryNote = typeof e.note === 'string' ? sanitizeModelOutput(e.note).trim() : '';
+          const entryNote = rawEntryNote ? rawEntryNote.slice(0, 200) : '';
           if (!partId || !/^R\d+$/.test(partId)) {
             errors.push(`coverage_check[${i}].part_id must be a valid numbered ID like "R1" (got "${typeof e.part_id === 'string' ? e.part_id : ''}").`);
             allEntriesCoveredWithValidIds = false;
@@ -473,11 +505,6 @@ export function parseAndValidateAgentTurn(
             }
           } else {
             allEntriesCoveredWithValidIds = false;
-            if (proposals.length === 0) {
-              errors.push(
-                `coverage_check[${i}] ("${partId}") is marked "${typedStatus}", so this turn must include at least one gap proposal in "proposals".`
-              );
-            }
           }
 
           parsedEntries.push({
@@ -486,6 +513,7 @@ export function parseAndValidateAgentTurn(
             status: typedStatus,
             ledger_ids: ledgerIds,
             ...(evidence ? { evidence } : {}),
+            ...(entryNote ? { note: entryNote } : {}),
           });
         }
 
@@ -514,7 +542,15 @@ export function parseAndValidateAgentTurn(
       }
     }
 
-    if (errors.length === 0 && objections.length === 0 && proposals.length === 0 && no_findings !== true) {
+    const coverageSatisfied =
+      options.focusedLens === 'coverage' && coverage_check !== undefined;
+    if (
+      errors.length === 0 &&
+      !coverageSatisfied &&
+      objections.length === 0 &&
+      proposals.length === 0 &&
+      no_findings !== true
+    ) {
       errors.push(
         'Focused pass turn must include at least one objection or proposal, or set "no_findings": true.'
       );

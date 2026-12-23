@@ -1222,6 +1222,33 @@ export function buildFocusedPassContext(
           );
         })()
       : null;
+  const coverageEvidenceBlock =
+    input.lens === 'coverage'
+      ? (() => {
+          const evidenceItems = input.ledger
+            .filter(
+              (item) =>
+                (item.type === 'proposal' && item.status === 'accepted') ||
+                (item.type === 'decision' && item.status === 'active') ||
+                item.status === 'resolved'
+            )
+            .slice(0, 20);
+          const evidenceLines = [
+            'Closed or accepted items count as coverage; an empty open list does not mean a part is uncovered.',
+            ...(evidenceItems.length > 0
+              ? evidenceItems.map((item) => {
+                  const text =
+                    item.text.length > 300 ? `${item.text.slice(0, 297)}...` : item.text;
+                  return `- ${item.id} (${item.type}, ${item.status}): ${text}`;
+                })
+              : ['No accepted proposals, active decisions, or resolved items yet.']),
+          ];
+          return wrapUntrustedData(
+            '1c. Coverage evidence: accepted proposals, active decisions and resolved items',
+            evidenceLines.join('\n')
+          );
+        })()
+      : null;
   const header = `Focused Pass (${input.lens}) — Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). ${lensInstruction} Return ONLY JSON.`;
 
   let includeResolvedLedger = true;
@@ -1244,6 +1271,7 @@ export function buildFocusedPassContext(
     if (handoffNotice) sections.push(handoffNotice);
     sections.push(header, reqBlock);
     if (numberedPartsBlock) sections.push(numberedPartsBlock);
+    if (coverageEvidenceBlock) sections.push(coverageEvidenceBlock);
     sections.push(ledgerBlock, summaryBlock);
     return sections.join('\n\n');
   };

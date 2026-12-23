@@ -28,7 +28,13 @@ import { formatHandoffNotice, type RunFailedModelEntry } from './failover';
 import { getFinalOutputMode } from './finalOutputLogic';
 import { withProjectOperationLock } from './locks';
 import { AGENT_SOURCE_POLICY, CLAIMS_AUDIT_PROTOCOL } from './prompts';
-import { getCollabTestMode, getRunState } from './runner';
+import {
+  getCollabTestMode,
+  getRunRequiredLenses,
+  getRunState,
+  listLedgerItems,
+  listRounds,
+} from './runner';
 import { appendTickerEvent, notifyProjectStoresChanged } from './runStore';
 import { generateTestClaimsAuditResponse } from './testStandIn';
 import { executeWithTruncationRetries } from './truncation';
@@ -574,7 +580,7 @@ export async function runClaimsAudit(
 ): Promise<ClaimsAuditResult> {
   const execute = async (): Promise<ClaimsAuditResult> => {
     const nowFn = deps.now ?? (() => Date.now());
-    const [project, runState, record, approvedReq, agents, orchPrompt, testMode] =
+    const [project, runState, record, approvedReq, agents, orchPrompt, testMode, ledger, rounds] =
       await Promise.all([
         db.projects.get(projectId),
         getRunState(projectId),
@@ -583,6 +589,8 @@ export async function runClaimsAudit(
         listProjectAgents(projectId),
         getSetting(SETTING_KEYS.ORCHESTRATOR_PROMPT),
         getCollabTestMode(),
+        listLedgerItems(projectId),
+        listRounds(projectId),
       ]);
 
     if (!project || !record || record.project_id !== projectId) {
@@ -595,7 +603,11 @@ export async function runClaimsAudit(
     const persistAudit = async (audit: ClaimsAuditResult): Promise<ClaimsAuditResult> => {
       const latest = await db.final_outputs.get(finalOutputId);
       if (latest && latest.project_id === projectId) {
-        const autoChecks = computeFinalOutputAutoChecks(latest, approvedReq, nowFn());
+        const autoChecks = computeFinalOutputAutoChecks(latest, approvedReq, nowFn(), {
+          ledger,
+          rounds,
+          requiredLenses: runState ? getRunRequiredLenses(runState) : [],
+        });
         const updated: FinalOutputRecord = {
           ...latest,
           claims_audit: audit,

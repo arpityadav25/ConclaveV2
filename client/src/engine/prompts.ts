@@ -164,12 +164,12 @@ export const ORCHESTRATOR_STALL_RULING_PROTOCOL = [
 
 export const AGENT_SOURCE_POLICY = [
   '# Source Policy',
-  'Source policy: you cannot browse or open documents, so everything you know comes from memory and may be wrong or outdated. Treat every specific figure, date, count, name, title and acronym expansion as UNVERIFIED unless the requirements or an accepted ledger item supplies it. Never invent uncertainty margins, error bars or precision. Do not attribute a statement to a named source (report, database, edition, organization) as if you had consulted it. Do not propose rules that require citing sources you cannot access; instead flag specific claims you believe are wrong, with the correction and your confidence, or ask the user for documents.',
+  'Source policy: you cannot browse or open documents, so what you know comes from memory and can be wrong. Be specific: where you are reasonably sure, name the concrete platforms, programmes, agreements, institutions and places instead of writing vague generalities. Never invent figures, uncertainty margins, quotes, report titles or citations, and never attribute a statement to a named source as if you had consulted it. If you are unsure of a detail, say so once, in that item. Do not propose rules that need sources you cannot access, and do not propose disclaimers on individual sentences; propose one caveat instead. If a claim looks wrong, flag it with the correction and your confidence.',
 ].join('\n');
 
 export const FINAL_OUTPUT_SOURCE_POLICY = [
   'Source policy:',
-  "Do not state numeric uncertainty margins, error bars or confidence figures. Describe uncertainty in words (approximate, uncertain). Do not write 'according to <named source>' or 'data from <source>' unless the requirements or an accepted item say the user supplied that source. Present figures that came from model memory as approximate and unverified, with ONE short caveat in the caveats/notes section instead of repeating the same caveat in several places.",
+  "Write concrete, specific content: name well-known platforms, programmes, agreements, institutions and places where you are reasonably confident. State uncertainty ONCE, in the Caveats section. Do not add uncertainty phrases such as 'inherent uncertainty margins', 'open-source estimates' or 'public domain estimates' to individual paragraphs, and if accepted ledger items ask for per-item or per-sentence disclaimers, apply them once, globally. Never state numeric uncertainty margins and never write 'according to <named source>' unless the requirements or an accepted item say the user supplied that source.",
 ].join('\n');
 
 export const CLAIMS_AUDIT_SCHEMA_HINT = `{
@@ -190,6 +190,7 @@ export const CLAIMS_AUDIT_PROTOCOL = [
   '# Claims Audit Protocol (Fixed Contract)',
   'You review a finished deliverable that was written without any ability to browse or verify facts. Identify the specific statements most likely to be wrong, unverifiable, overstated, internally inconsistent, or to carry invented precision. Use the scanner candidates as anchors but you may add others. For each item: copy a short verbatim quote (max 25 words), classify it, explain in at most two sentences, and suggest a fix (soften, label approximate, remove, or ask the user for a source). Do not assert a correction you are not confident about: say "check this" with low confidence instead. Do not rewrite the document. Maximum 15 items, most important first. Prioritize figures, named sources, acronym expansions, uncertainty margins, dates, and strong comparative or causal claims. If there are no concerns, return an empty list with a one-sentence summary.',
   'Do not report ledger ids, word count or missing requirement parts; automatic checks cover those. Each suggested_fix must be one full sentence.',
+  'Do not flag general disclaimers, caveats, or standard terminology (for example well-known regions, institutions or expanded acronyms). Prefer concrete factual claims: named platforms, agreements, dates, counts and comparisons.',
   '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose or markdown code fences.',
   `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
   '',
@@ -202,7 +203,7 @@ export const FOCUSED_PASS_LENS_INSTRUCTIONS: Record<
   string
 > = {
   coverage:
-    'Lens: coverage. Compare R1..Rn against the ledger. Include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string }]. EVERY listed part_id must appear once. Each "covered" entry requires valid non-withdrawn/non-rejected ledger_ids AND "evidence": a verbatim quote (max 20 words) from one cited item\'s text that mentions a key word of that part. Each "partial" or "not_covered" entry requires a gap proposal in "proposals". Set "no_findings": true ONLY when every entry is "covered" with valid evidence.',
+    'Lens: coverage. Compare R1..Rn against the ledger. Include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string, "note"?: string }]. EVERY listed part_id must appear once. Each "covered" entry requires valid non-withdrawn/non-rejected ledger_ids AND "evidence": a verbatim quote (max 20 words) from one cited item\'s text that mentions a key word of that part. For "partial" or "not_covered" entries you may include a short "note" (max 200 chars); the engine creates gap proposals automatically if you omit them (valid proposals you write are kept). Do not send objections on a coverage pass (any objections will be dropped). Set "no_findings": true ONLY when every entry is "covered" with valid evidence.',
   premises:
     'Lens: premises. Challenge the premises and assumptions in the requirements and in accepted items, and provide a short pre-mortem (how could this plan fail?). Report each finding as an OBJECTION with concrete evidence and a fix.',
   claims:
