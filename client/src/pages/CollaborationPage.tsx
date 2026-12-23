@@ -33,6 +33,7 @@ import {
   ENGINE_RUN_STATUS,
   RUN_DISPLAY_STATUS_META,
   RUN_END_REASON_LABELS,
+  applyUserDecision,
   buildRunFixture,
   clampDepthLimits,
   confirmThrashContinue,
@@ -1708,6 +1709,13 @@ function CollaborationPageInner({
           <LedgerTab
             projectName={project.name}
             engineRulesVersion={runState?.engine_rules_version ?? null}
+            runStatus={runState?.status ?? 'idle'}
+            onApplyDecision={async (itemId, decision, note) => {
+              const res = await applyUserDecision(project.id, itemId, decision, note);
+              const updated = await listLedgerItems(project.id);
+              if (mountedRef.current) setLedger(updated);
+              return res;
+            }}
             allLedger={ledger}
             ledgerTypeFilter={ledgerTypeFilter}
             onTypeFilterChange={setLedgerTypeFilter}

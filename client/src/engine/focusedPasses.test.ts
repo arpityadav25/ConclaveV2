@@ -527,7 +527,7 @@ test('2. Deep strict honors min 4 via lean R3 coverage and R4 premises with zero
       raw_response: JSON.stringify({
         ledger_operations: [
           { op: 'create', type: 'objection', text: 'Need recovery plan.', severity: 'medium', author: 'a2', target: 'requirements', matches: null },
-          { op: 'create', type: 'proposal', text: 'Baseline recovery design.', severity: null, author: 'a1', target: null, matches: null },
+          { op: 'create', type: 'proposal', text: FP_P001_TEXT, severity: null, author: 'a1', target: null, matches: null },
         ],
         rolling_summary: 'R1 raised O-001 and proposed P-001.',
       }),

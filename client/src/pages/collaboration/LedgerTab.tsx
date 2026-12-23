@@ -1,11 +1,24 @@
-import React, { useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
-import type { LedgerItemRecord } from '@/db/types';
+import type {
+  CollabRunRecord,
+  LedgerItemRecord,
+  UserLedgerDecisionValue,
+} from '@/db/types';
 import { buildTextDownloadFilename } from '@/utils/plainText';
 import { formatLedgerPlainText } from '@/utils/textExportFormatters';
 import { triggerTextDownload } from '@/utils/download';
 import { MarkdownContent } from '@/components/MarkdownContent';
 import { sanitizeModelOutput } from '@/engine/untrusted';
+import {
+  getDecisionsNeeded,
+  type ApplyUserDecisionResult,
+} from '@/engine/userDecisions';
+import {
+  ApprovedRequirementChangeNotice,
+  DecisionsNeededPanel,
+  type ApprovedReqChangeNotice,
+} from './DecisionsNeededPanel';
 import { severityBadgeClasses } from './utils';
 
 export interface LedgerTabProps {
@@ -31,6 +44,12 @@ export interface LedgerTabProps {
   selectedLedgerItem: LedgerItemRecord | null;
   relatedLedgerItems: LedgerItemRecord[];
   onDownloadFixture?: () => void;
+  runStatus?: CollabRunRecord['status'];
+  onApplyDecision?: (
+    itemId: string,
+    decision: UserLedgerDecisionValue,
+    note?: string
+  ) => Promise<ApplyUserDecisionResult>;
 }
 
 export function LedgerTab({
@@ -56,9 +75,13 @@ export function LedgerTab({
   selectedLedgerItem,
   relatedLedgerItems,
   onDownloadFixture,
+  runStatus = 'idle',
+  onApplyDecision,
 }: LedgerTabProps) {
   const detailRef = useRef<HTMLElement | null>(null);
   const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const [approvedNotice, setApprovedNotice] = useState<ApprovedReqChangeNotice | null>(null);
+  const decisionsNeeded = useMemo(() => getDecisionsNeeded(allLedger), [allLedger]);
   const canDownload = allLedger.length > 0;
 
   const handleDownloadTxt = () => {
@@ -86,6 +109,18 @@ export function LedgerTab({
 
   return (
     <section className="space-y-4">
+      {approvedNotice && (
+        <ApprovedRequirementChangeNotice
+          notice={approvedNotice}
+          onDismiss={() => setApprovedNotice(null)}
+        />
+      )}
+      <DecisionsNeededPanel
+        entries={decisionsNeeded}
+        runStatus={runStatus}
+        onApplyDecision={onApplyDecision}
+        onApprovedRequirementChange={setApprovedNotice}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <select
@@ -253,8 +288,15 @@ export function LedgerTab({
                         <MarkdownContent inline text={item.text} />
                       </td>
                       <td className="ui-text-secondary whitespace-nowrap px-2.5 py-2.5">
-                        {item.status}
-                        {item.unresolved ? ' · open' : ''}
+                        <span>
+                          {item.status}
+                          {item.unresolved ? ' · open' : ''}
+                        </span>
+                        {item.user_decision && (
+                          <span className="glass-inset ui-text ml-1.5 inline-block rounded-md px-1.5 py-0.5 text-[10px] font-medium">
+                            Decided by you
+                          </span>
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-2.5 py-2.5">
                         {item.severity ? (
@@ -306,6 +348,20 @@ export function LedgerTab({
                   <MarkdownContent text={selectedLedgerItem.text} />
                 </div>
               </div>
+
+              {selectedLedgerItem.user_decision && (
+                <div className="glass-inset ui-text-secondary space-y-1 rounded-xl p-2.5">
+                  <p className="ui-text font-semibold">Decided by you</p>
+                  <p>
+                    <span className="font-medium">
+                      {selectedLedgerItem.user_decision.decision}
+                    </span>
+                    {selectedLedgerItem.user_decision.note
+                      ? ` — ${selectedLedgerItem.user_decision.note}`
+                      : ''}
+                  </p>
+                </div>
+              )}
 
               {selectedLedgerItem.type === 'objection' && (
                 <div className="ui-text-secondary space-y-1.5">

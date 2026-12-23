@@ -295,6 +295,18 @@ export interface LedgerHistoryEntry {
   at: number;
 }
 
+export type UserLedgerDecisionValue =
+  | 'approved'
+  | 'rejected'
+  | 'resolved'
+  | 'accepted_risk';
+
+export interface UserLedgerDecision {
+  decision: UserLedgerDecisionValue;
+  note?: string;
+  decided_at: number;
+}
+
 export interface LedgerItemRecord {
   id: string; // e.g. D-001, I-001, P-001, O-001
   project_id: string;
@@ -329,6 +341,8 @@ export interface LedgerItemRecord {
   escalated?: boolean;
   // Open requires_user_approval proposal IDs associated with closing this objection
   resolution_pending_decision?: string[];
+  // Decision applied by the user after the review ends (no Dexie schema bump)
+  user_decision?: UserLedgerDecision;
   history?: LedgerHistoryEntry[];
 }
 

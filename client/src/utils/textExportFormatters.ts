@@ -333,8 +333,9 @@ export function formatLedgerPlainText(
           ? `R${item.round}->R${item.updated_round}`
           : `R${item.round}`;
       const needsUserDecision =
-        item.requires_user_approval === true ||
-        (item.type === 'proposal' && hasRequirementChangePrefix(item.text));
+        !item.user_decision &&
+        (item.requires_user_approval === true ||
+          (item.type === 'proposal' && hasRequirementChangePrefix(item.text)));
       const meta = [
         item.id,
         statusText,
@@ -345,6 +346,14 @@ export function formatLedgerPlainText(
       ].filter(Boolean);
       lines.push('', meta.join(' | '));
       lines.push(markdownToPlainText(item.text).trimEnd());
+      if (item.user_decision) {
+        const decisionNote = item.user_decision.note?.trim();
+        lines.push(
+          decisionNote
+            ? `  Decided by you: ${item.user_decision.decision} - ${sanitizeModelOutput(decisionNote)}`
+            : `  Decided by you: ${item.user_decision.decision}`
+        );
+      }
       if (hasDisplayTarget(item.target_id)) lines.push(`  Target: ${item.target_id.trim()}`);
       if (item.evidence) lines.push(`  Why: ${sanitizeModelOutput(item.evidence)}`);
       if (item.fix) lines.push(`  Suggested fix: ${sanitizeModelOutput(item.fix)}`);

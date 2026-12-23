@@ -21,3 +21,4 @@ export * from './claimsScan';
 export * from './claimsAudit';
 export * from './projectTokens';
 export * from './deliverableChecks';
+export * from './userDecisions';

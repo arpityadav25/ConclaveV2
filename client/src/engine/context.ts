@@ -758,7 +758,7 @@ export function buildOrchestratorUpdateContext(
     if (turn.status !== 'valid' || !turn.output) continue;
     for (const ag of turn.output.agreements) {
       const target = ledgerById.get(ag.ref);
-      if (target && target.type === 'objection' && target.author_id !== turn.agent_id) {
+      if (target && target.type === 'objection' && target.author_agent !== turn.agent_id) {
         agreedByNonAuthor.add(target.id);
       }
     }
