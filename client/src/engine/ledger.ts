@@ -312,6 +312,30 @@ export function isAuthorOfItem(
   return false;
 }
 
+export const COVERAGE_GAP_PROPOSAL_PREFIX =
+  'Plan coverage gaps: the accepted plan does not yet explicitly address:';
+const MAX_CONSOLIDATED_GAP_PARTS = 8;
+
+export function isSystemCoverageGapProposal(
+  item: LedgerItemRecord | null | undefined
+): boolean {
+  return Boolean(
+    item &&
+      item.type === 'proposal' &&
+      item.author_agent === 'orchestrator' &&
+      item.text.startsWith(COVERAGE_GAP_PROPOSAL_PREFIX)
+  );
+}
+
+function extractGapPartIds(item: LedgerItemRecord): Set<string> {
+  const ids = new Set<string>();
+  const textToScan = [item.text, ...(item.history ?? []).map((h) => h.note ?? '')].join(' ');
+  for (const match of textToScan.matchAll(/\b(R\d+)\b/gi)) {
+    ids.add(match[1].toUpperCase());
+  }
+  return ids;
+}
+
 export function isExplicitWithdrawalNote(note: string | undefined): boolean {
   if (!note) return false;
   return (
@@ -667,7 +691,11 @@ export function applyLedgerOperations(
 
       if (effectiveChange !== 'revised' && effectiveChange !== 'withdrawn') continue;
 
-      if (targetItem && targetItem.type === 'objection' && !isAuthor) {
+      if (
+        targetItem &&
+        (targetItem.type === 'objection' || isSystemCoverageGapProposal(targetItem)) &&
+        !isAuthor
+      ) {
         if (effectiveChange === 'withdrawn') {
           nonAuthorWithdrawalRefs.add(refId);
         }
@@ -779,13 +807,13 @@ export function applyLedgerOperations(
         return;
       }
       if (
-        item.type === 'objection' &&
+        (item.type === 'objection' || isSystemCoverageGapProposal(item)) &&
         nextStatus === 'withdrawn' &&
         nonAuthorWithdrawalRefs.has(item.id) &&
         !authorWithdrawalRefs.has(item.id)
       ) {
         rejectedOps.push(
-          `Update rejected for "${op.id}": withdrawal ignored because the objection was not withdrawn by its author.`
+          `Update rejected for "${op.id}": withdrawal ignored because the ${item.type} was not withdrawn by its author.`
         );
         return;
       }
@@ -1939,14 +1967,9 @@ export function ensureCoverageGapProposals(
       (e) => e.status === 'partial' || e.status === 'not_covered'
     );
     if (gapEntries.length === 0) continue;
-    const agentProposalCount = Array.isArray(turn.output.proposals)
-      ? turn.output.proposals.length
-      : 0;
-    if (agentProposalCount >= gapEntries.length) continue;
 
-    const agentId = turn.agent_id;
-    const agentName = agentsById.get(agentId)?.name ?? turn.agent_name ?? agentId;
-
+    const substantiveGaps: Array<{ partId: string; partText: string; status: string }> = [];
+    const seenGapIds = new Set<string>();
     for (const entry of gapEntries) {
       const match = /^R(\d+)$/i.exec(entry.part_id.trim());
       if (!match) continue;
@@ -1954,77 +1977,102 @@ export function ensureCoverageGapProposals(
       if (idx < 0 || idx >= requirementParts.length) continue;
 
       const partId = `R${idx + 1}`;
+      if (seenGapIds.has(partId)) continue;
       const normalizedPart = requirementParts[idx].trim().replace(/\s+/g, ' ');
       if (isStyleOrFormatPart(normalizedPart)) continue;
+      seenGapIds.add(partId);
       const partText =
-        normalizedPart.length <= 120
+        normalizedPart.length <= 80
           ? normalizedPart
-          : `${normalizedPart.slice(0, 117).replace(/\s+\S*$/, '').trimEnd()}...`;
-      const entryNote = typeof entry.note === 'string' && entry.note.trim()
-        ? entry.note.trim().slice(0, 200)
-        : 'not yet covered by accepted items';
-      const proposalText = `Address requirement ${partId} (${partText}): ${entryNote}`;
-
-      const dup = findBestMatchingProposal(working, proposalText);
-      if (dup) {
-        suppressed += 1;
-        const dupItem = working[dup.index];
-        const dupNote = `Coverage gap for ${partId} noted by ${agentName} in round ${roundNumber} (duplicate suppressed) [jaccard ${dup.jaccard.toFixed(2)}, overlap ${dup.overlap.toFixed(2)}]`;
-        const alreadyLogged = (dupItem.history ?? []).some(
-          (h) => h.round === roundNumber && h.action === 'merged_raise' && h.note === dupNote
-        );
-        if (!alreadyLogged) {
-          working[dup.index] = {
-            ...dupItem,
-            history: [
-              ...(dupItem.history ?? []),
-              {
-                round: roundNumber,
-                action: 'merged_raise',
-                status: dupItem.status,
-                note: dupNote,
-                at: now,
-              },
-            ],
-          };
-        }
-        continue;
-      }
-
-      const newId = nextLedgerId(working, 'proposal');
-      const record: LedgerItemRecord = {
-        id: newId,
-        project_id: projectId,
-        type: 'proposal',
-        text: proposalText,
-        author_agent: agentId,
-        author_name: agentName,
-        round: roundNumber,
-        severity: null,
-        status: 'open',
-        created_at: now,
-        updated_round: roundNumber,
-        target_id: null,
-        history: [
-          {
-            round: roundNumber,
-            action: 'created',
-            status: 'open',
-            note: `Added automatically from coverage check ${partId} (${entry.status}) in round ${roundNumber}`,
-            at: now,
-          },
-        ],
-      };
-
-      working.push(record);
-      addedIds.push(newId);
+          : `${normalizedPart.slice(0, 77).replace(/\s+\S*$/, '').trimEnd()}...`;
+      substantiveGaps.push({ partId, partText, status: entry.status });
     }
+
+    if (substantiveGaps.length === 0) continue;
+
+    const agentProposalCount = Array.isArray(turn.output.proposals)
+      ? turn.output.proposals.length
+      : 0;
+    if (agentProposalCount >= substantiveGaps.length) continue;
+
+    const agentName = agentsById.get(turn.agent_id)?.name ?? turn.agent_name ?? turn.agent_id;
+    const newGapIds = substantiveGaps.map((g) => g.partId);
+
+    // If an open or accepted gap proposal already covers all new gap part IDs, create nothing.
+    const existingSupersetIdx = working.findIndex((item) => {
+      if (item.type !== 'proposal') return false;
+      if (item.status !== 'open' && item.status !== 'accepted') return false;
+      if (!item.text.startsWith(COVERAGE_GAP_PROPOSAL_PREFIX)) return false;
+      const existingIds = extractGapPartIds(item);
+      return newGapIds.every((id) => existingIds.has(id));
+    });
+
+    if (existingSupersetIdx !== -1) {
+      suppressed += 1;
+      const dupItem = working[existingSupersetIdx];
+      const dupNote = `Coverage gaps (${newGapIds.join(', ')}) noted by ${agentName} in round ${roundNumber} (already covered by ${dupItem.id})`;
+      const alreadyLogged = (dupItem.history ?? []).some(
+        (h) => h.round === roundNumber && h.action === 'merged_raise' && h.note === dupNote
+      );
+      if (!alreadyLogged) {
+        working[existingSupersetIdx] = {
+          ...dupItem,
+          history: [
+            ...(dupItem.history ?? []),
+            {
+              round: roundNumber,
+              action: 'merged_raise',
+              status: dupItem.status,
+              note: dupNote,
+              at: now,
+            },
+          ],
+        };
+      }
+      continue;
+    }
+
+    const shownParts = substantiveGaps
+      .slice(0, MAX_CONSOLIDATED_GAP_PARTS)
+      .map((g) => `${g.partId} (${g.partText})`);
+    const remainingCount = substantiveGaps.length - shownParts.length;
+    const proposalText = `${COVERAGE_GAP_PROPOSAL_PREFIX} ${shownParts.join('; ')}${
+      remainingCount > 0 ? `; and ${remainingCount} more` : ''
+    }`;
+
+    const newId = nextLedgerId(working, 'proposal');
+    const record: LedgerItemRecord = {
+      id: newId,
+      project_id: projectId,
+      type: 'proposal',
+      text: proposalText,
+      author_agent: 'orchestrator',
+      author_name: 'Orchestrator',
+      round: roundNumber,
+      severity: null,
+      status: 'open',
+      created_at: now,
+      updated_round: roundNumber,
+      target_id: null,
+      history: [
+        {
+          round: roundNumber,
+          action: 'created',
+          status: 'open',
+          note: `Added automatically from coverage check in round ${roundNumber}. Coverage gap part IDs: ${newGapIds.join(', ')}`,
+          at: now,
+        },
+      ],
+    };
+
+    working.push(record);
+    addedIds.push(newId);
   }
 
   const noteParts: string[] = [];
   if (addedIds.length > 0) {
     noteParts.push(
-      `Coverage check added ${addedIds.length} gap proposal(s): ${addedIds.join(', ')}.`
+      `Coverage check added ${addedIds.length} consolidated gap proposal(s): ${addedIds.join(', ')}.`
     );
   }
   if (suppressed > 0) {

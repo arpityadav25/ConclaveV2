@@ -242,7 +242,7 @@ test('1. focused-pass salvage drops empty objections/proposals with warnings and
     JSON.stringify({
       agreements: [],
       objections: [
-        { text: '   ', severity: 'low', evidence: 'empty', fix: 'none' },
+        { text: '   ', severity: 'low', evidence: '', fix: '' },
         {
           text: 'Assumes linear growth without evidence.',
           severity: 'medium',
@@ -319,7 +319,7 @@ test('1. focused-pass salvage drops empty objections/proposals with warnings and
   const emptyPremises = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
-      objections: [{ text: '   ', severity: 'low', evidence: 'x', fix: 'y' }],
+      objections: [{ text: '   ', severity: 'low', evidence: '', fix: '' }],
       proposals: [],
       position_changes: [],
     }),
@@ -392,18 +392,17 @@ test('2. coverage_check note caps at 200 chars and ensureCoverageGapProposals cr
     parts,
     2000
   );
-  assert.equal(first.addedIds.length, 2);
-  const p2 = first.nextLedger.find((i) => i.id === first.addedIds[0]);
-  const p3 = first.nextLedger.find((i) => i.id === first.addedIds[1]);
-  assert.equal(p2?.author_agent, covAgent.id);
-  assert.equal(p2?.status, 'open');
-  assert.match(p2?.text ?? '', /^Address requirement R1 \(Cover historical roots\): x+/);
+  assert.equal(first.addedIds.length, 1);
+  const consolidated = first.nextLedger.find((i) => i.id === first.addedIds[0]);
+  assert.equal(consolidated?.author_agent, 'orchestrator');
+  assert.equal(consolidated?.author_name, 'Orchestrator');
+  assert.equal(consolidated?.status, 'open');
   assert.equal(
-    p3?.text,
-    'Address requirement R2 (Cover employment pressures and job photos): not yet covered by accepted items'
+    consolidated?.text,
+    'Plan coverage gaps: the accepted plan does not yet explicitly address: R1 (Cover historical roots); R2 (Cover employment pressures and job photos)'
   );
 
-  // Re-running with those proposals already present suppresses duplicates
+  // Re-running with that consolidated proposal already present suppresses duplicates
   const second = ensureCoverageGapProposals(
     'proj-plan',
     5,
@@ -414,7 +413,7 @@ test('2. coverage_check note caps at 200 chars and ensureCoverageGapProposals cr
     3000
   );
   assert.equal(second.addedIds.length, 0);
-  assert.match(second.note ?? '', /Suppressed 2 duplicate coverage gap proposal/i);
+  assert.match(second.note ?? '', /Suppressed 1 duplicate coverage gap proposal/i);
 });
 
 test('3. waived required lens appears in exit sentence, auto_checks.waived_lenses, export text, and FinalOutputTab while preserving hedging', () => {
@@ -743,8 +742,8 @@ test('8. traceRequirementParts classifies short style/format requirements as sty
   assert.ok(lines.some((l) => l.includes('not word-checked (style or format)')));
 });
 
-test('9. ENGINE_RULES_VERSION is 13', () => {
-  assert.equal(ENGINE_RULES_VERSION, 13);
+test('9. ENGINE_RULES_VERSION is 15', () => {
+  assert.equal(ENGINE_RULES_VERSION, 15);
 });
 
 test('10. War tactics run fixes: description fallback, missing text error, exit wording, word-boundary truncation, and coverage_check export', () => {
@@ -783,10 +782,14 @@ test('10. War tactics run fixes: description fallback, missing text error, exit 
       withDesc.output.objections[0].text,
       'Open-source reports lack classified submarine tactics.'
     );
-    assert.ok(withDesc.output.warnings?.some((w) => /description/i.test(w)));
+    assert.ok(
+      withDesc.output.warnings?.some((w) =>
+        /Filled missing fields from alternate keys in 1 item\(s\)/.test(w)
+      )
+    );
   }
 
-  // (b) Objection omitting "text" key completely while giving evidence/fix gets an explicit actionable error
+  // (b) Objection omitting "text" key while giving evidence/fix derives text from first sentence of evidence
   const missingText = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
@@ -803,16 +806,19 @@ test('10. War tactics run fixes: description fallback, missing text error, exit 
     }),
     baseOpts
   );
-  assert.equal(missingText.ok, false);
-  if (!missingText.ok) {
-    assert.ok(missingText.errors.some((e) => /missing required "text" string/i.test(e)));
+  assert.equal(missingText.ok, true);
+  if (missingText.ok) {
+    assert.equal(
+      missingText.output.objections[0].text,
+      'Dynamic is contested rather than unilateral superiority.'
+    );
   }
 
   // (c) Explicit empty "text" on focused pass still drops with warning and surfaces drop hint in empty-turn error
   const emptyText = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
-      objections: [{ text: '   ', severity: 'low', evidence: 'x', fix: 'y' }],
+      objections: [{ text: '   ', severity: 'low', evidence: '', fix: '' }],
       proposals: [],
       position_changes: [],
     }),
@@ -888,7 +894,7 @@ test('10. War tactics run fixes: description fallback, missing text error, exit 
   );
   assert.equal(gapRes.addedIds.length, 1);
   const gapText = gapRes.nextLedger[0].text;
-  assert.match(gapText, /\.\.\.\): not yet covered by accepted items$/);
+  assert.match(gapText, /\.\.\.\)$/);
   assert.equal(gapText.includes('focusing on )'), false);
 
   // (f) Discussion plain-text export renders coverage_check line and no_findings for structured focused turns
@@ -996,8 +1002,8 @@ test('11. youtube-script Standard run fixes: style/format filter, coverage gap s
   assert.notEqual(byId.get('R2')?.status, 'style');
   assert.notEqual(byId.get('R4')?.status, 'style');
   assert.equal(byId.get('R3')?.status, 'style');
+  assert.equal(byId.get('R5')?.status, 'style');
   assert.equal(byId.get('R6')?.status, 'style');
-  assert.equal(byId.get('R7')?.status, 'style');
 
   // (b) ensureCoverageGapProposals skips pure style/format parts while creating substantive gaps
   const writer = makeAgent('agent-writer', 'Writer');
@@ -1035,7 +1041,10 @@ test('11. youtube-script Standard run fixes: style/format filter, coverage gap s
     4000
   );
   assert.equal(gapRes.addedIds.length, 1);
-  assert.match(gapRes.nextLedger[0].text, /^Address requirement R1 /);
+  assert.match(
+    gapRes.nextLedger[0].text,
+    /^Plan coverage gaps: the accepted plan does not yet explicitly address: R1 /
+  );
 
   // (c) Same-round create+update succeeds for newly created items, still blocks unknown IDs
   //     and still blocks accepting REQUIREMENT CHANGE proposals.

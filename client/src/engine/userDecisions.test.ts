@@ -619,8 +619,8 @@ test('9. formatLedgerPlainText prints Decided by you and suppresses NEEDS YOUR D
   assert.equal(p3.includes('Decided by you: rejected -'), false);
 });
 
-test('10. Final Output context treats approved req-change as accepted and excludes decided proposals from unresolved/caveats; ENGINE_RULES_VERSION is 13', async () => {
-  assert.equal(ENGINE_RULES_VERSION, 13);
+test('10. Final Output context treats approved req-change as accepted and excludes decided proposals from unresolved/caveats; ENGINE_RULES_VERSION is 15', async () => {
+  assert.equal(ENGINE_RULES_VERSION, 15);
 
   const projectId = 'p-ud-10';
   await resetDbForProject(projectId, 'ended', [

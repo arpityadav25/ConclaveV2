@@ -80,6 +80,10 @@ const SOURCE_NOUN_RE =
   /\b(?:reports?|databases?|studies|study|research|surveys?|estimates?|analysis|assessments?|sources?|publications?|journals?|editions?|almanacs?|balance|index|institute|agency|ministry|department|organization|organisation)\b/i;
 const ACRONYM_WORD_RE = /\b[A-Z]{2,}\b/;
 const CAPITALIZED_WORD_RE = /\b[A-Z][a-z]{2,}\b/;
+const VERB_ATTRIBUTION_RE =
+  /\b(?:utiliz(?:e|es|ing)|draw(?:s|ing)\s+on|rel(?:y|ies|ying)\s+on|based\s+on|using)\b/gi;
+const INSTITUTION_TARGET_RE =
+  /\b(?:institutions?|think\s+tanks?|publications?|journals?|documents?|doctrine|studies|study|databases?|archives?|ministries|ministry|agencies|agency|institutes?)\b|\b[A-Z][a-z]{2,}\s+[A-Z][a-z]{2,}\b|(?<![A-Za-z0-9-])[A-Z]{2,}(?![A-Za-z0-9-])/;
 
 // Acronym expansion: capitalized multi-word phrase followed by parenthesized acronym "(ABC)".
 const ACRONYM_EXPANSION_RE =
@@ -186,6 +190,16 @@ function hasSourceLikeAttribution(sentence: string): boolean {
     // Any capitalized word after the first token suggests a named source.
     const tokens = prefix.split(/\s+/);
     if (tokens.slice(1).some((t) => CAPITALIZED_WORD_RE.test(t))) return true;
+  }
+
+  VERB_ATTRIBUTION_RE.lastIndex = 0;
+  let verbMatch: RegExpExecArray | null;
+  while ((verbMatch = VERB_ATTRIBUTION_RE.exec(sentence)) !== null) {
+    const start = verbMatch.index + verbMatch[0].length;
+    const window = sentence.slice(start, start + 80);
+    if (INSTITUTION_TARGET_RE.test(window)) {
+      return true;
+    }
   }
   return false;
 }

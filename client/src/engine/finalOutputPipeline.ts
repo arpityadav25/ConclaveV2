@@ -1,6 +1,7 @@
 import type {
   AgentRecord,
   CollabRunRecord,
+  ExpandedSectionRecord,
   FinalOutputMode,
   FinalOutputPartKey,
   FinalOutputRecord,
@@ -15,12 +16,10 @@ import {
   checkLength,
   checkSectionBudgets,
   extractDeliverableBody,
-  findShortDeliverableSections,
   formatLengthRetryInstruction,
-  inferShortSectionsForDeficit,
+  matchSectionBudgets,
   parseSectionBudgets,
-  replaceDeliverableSections,
-  splitDeliverableSections,
+  replaceSectionBodySpan,
   type MatchedShortSection,
 } from './deliverableChecks';
 import type { RunFailedModelEntry } from './failover';
@@ -88,6 +87,7 @@ export type GeneratePartPipelineResult =
       warnings: string[];
       sanitizedIds?: string[];
       remainingIds?: string[];
+      expandedSections?: ExpandedSectionRecord[];
       tokensIn?: number;
       tokensOut?: number;
       tokensThinking?: number;
@@ -111,47 +111,127 @@ export type GeneratePartPipelineResult =
 export const TRUNCATION_WARNING_TEXT =
   'This section hit the token limit and may be incomplete. You can rewrite it below.';
 
-export const MAX_SECTION_EXPANSION_PASSES = 2;
+export const MAX_SECTION_EXPANSION_PASSES = 1;
+export const MAX_EXPANDED_SECTIONS_PER_PASS = 4;
 
 function stripHeadingKey(heading: string): string {
   return heading.trim().replace(/^#{1,6}\s+/, '').trim().toLowerCase();
 }
 
-function buildSectionExpansionRequest(
-  shortSections: readonly MatchedShortSection[],
-  currentTotal: number,
-  targetWords: number,
-  mode: FinalOutputMode
-): {
+function summarizeRequirementsForExpansion(
+  approvedReq: RequirementRecord | null
+): string {
+  if (!approvedReq) return 'None provided.';
+  const c = approvedReq.content;
+  const lines: string[] = [];
+  if (c.project_overview?.objective?.trim()) {
+    lines.push(`Objective: ${c.project_overview.objective.trim()}`);
+  }
+  if (c.final_output?.deliverable?.trim()) {
+    lines.push(`Deliverable: ${c.final_output.deliverable.trim()}`);
+  }
+  if (c.final_output?.structure?.trim()) {
+    lines.push(`Structure: ${c.final_output.structure.trim()}`);
+  }
+  if (c.constraints?.length) {
+    lines.push(`Constraints: ${c.constraints.filter(Boolean).slice(0, 4).join('; ')}`);
+  }
+  const summary = lines.join('\n').trim();
+  if (!summary) return 'None provided.';
+  return summary.length > 700 ? `${summary.slice(0, 697)}...` : summary;
+}
+
+function compactAcceptedPlanForExpansion(ledger: readonly LedgerItemRecord[]): string {
+  const items = ledger
+    .filter(
+      (item) =>
+        (item.type === 'decision' && item.status === 'active') ||
+        (item.type === 'proposal' && item.status === 'accepted')
+    )
+    .slice(0, 20);
+  if (items.length === 0) return 'None recorded.';
+  return items
+    .map((item) => {
+      const compact = item.text.trim().replace(/\s+/g, ' ');
+      const clipped = compact.length > 220 ? `${compact.slice(0, 217)}...` : compact;
+      return `- [${item.type}] ${clipped}`;
+    })
+    .join('\n');
+}
+
+function extractSectionBodyOnly(sectionText: string, heading: string): string {
+  const lines = sectionText.replace(/\r\n/g, '\n').split('\n');
+  const key = stripHeadingKey(heading);
+  if (lines.length > 0 && stripHeadingKey(lines[0]) === key) {
+    lines.shift();
+  }
+  while (lines.length > 0 && !lines[0].trim()) lines.shift();
+  return lines.join('\n').trim();
+}
+
+function countSectionWords(text: string): number {
+  const cleaned = text.trim();
+  if (!cleaned) return 0;
+  let count = 0;
+  for (const tok of cleaned.split(/\s+/)) {
+    if (/[a-zA-Z0-9]/.test(tok)) count += 1;
+  }
+  return count;
+}
+
+function stripEchoedHeadingAndFence(rawText: string, heading: string): string {
+  const unfenced = rawText
+    .trim()
+    .replace(/^```(?:markdown|md|text)?\s*\n([\s\S]*?)\n```$/i, '$1')
+    .trim();
+  if (!unfenced) return '';
+  return extractSectionBodyOnly(unfenced, heading);
+}
+
+function buildSingleSectionExpansionRequest(input: {
+  section: MatchedShortSection;
+  otherHeadings: readonly string[];
+  approvedReq: RequirementRecord | null;
+  ledger: readonly LedgerItemRecord[];
+  mode: FinalOutputMode;
+}): {
   messages: Array<{ role: 'system' | 'user'; content: string }>;
   brief: string;
 } {
+  const acceptMin = Math.round(input.section.budget * 0.9);
+  const acceptMax = Math.round(input.section.budget * 1.2);
   const modeNote =
-    mode === 'document'
-      ? 'Keep the same documentary/report voice and plain prose.'
-      : 'Keep the same clear architectural prose; do not add application code blocks.';
+    input.mode === 'document'
+      ? 'Keep the same heading context, voice, and style as the current section.'
+      : 'Keep the same clear architectural prose and style; do not add application code blocks.';
+
   const system = [
-    'You are expanding ONLY the under-budget section(s) of an already-written deliverable.',
+    `Expand this section to about ${input.section.budget} words (accept ${acceptMin} to ${acceptMax} words) by adding concrete, relevant detail consistent with the accepted plan.`,
     modeNote,
-    'Add concrete, substantive explanation, examples, or nuance already supported by the text.',
-    'Do NOT invent statistics, citations, quotes, or sources. Do NOT add filler or repeat yourself.',
-    'Do NOT include internal ledger IDs (D-###, P-###, O-###, I-###) in the prose.',
-    'Return ONLY the rewritten section(s) using their exact original heading line(s). Do NOT rewrite or include any other sections.',
+    'Do not repeat material from the other sections.',
+    'Do not include internal ledger ids (D-###, P-###, O-###, I-###).',
+    'Do not add uncertainty margins or source attributions.',
+    'Return ONLY the section body (do not repeat the heading line or include other sections).',
   ].join('\n');
 
-  const sectionBlocks = shortSections.map((s) => {
-    const deficit = Math.max(1, s.budget - s.actual);
-    return [
-      `### Target: "${s.heading}" — currently ${s.actual} words; expand to about ${s.budget} words (+${deficit} words).`,
-      s.text,
-    ].join('\n');
-  });
+  const reqSummary = summarizeRequirementsForExpansion(input.approvedReq);
+  const acceptedPlan = compactAcceptedPlanForExpansion(input.ledger);
+  const otherList =
+    input.otherHeadings.length > 0
+      ? input.otherHeadings.map((h) => `- ${h}`).join('\n')
+      : 'None.';
 
   const user = [
-    `The full deliverable is currently ${currentTotal} words (overall target about ${targetWords} words).`,
-    `Expand ONLY the following ${shortSections.length} section(s):`,
+    `Requirements summary:\n${reqSummary}`,
     '',
-    sectionBlocks.join('\n\n---\n\n'),
+    `Accepted plan items and decisions:\n${acceptedPlan}`,
+    '',
+    `Other sections in this deliverable (headings only — do not repeat or rewrite them):\n${otherList}`,
+    '',
+    `Section to expand: "${input.section.heading}"`,
+    `Budget: about ${input.section.budget} words (accept ${acceptMin} to ${acceptMax} words). Currently ${input.section.actual} words.`,
+    '',
+    `Current section text:\n${input.section.text}`,
   ].join('\n');
 
   return {
@@ -159,42 +239,8 @@ function buildSectionExpansionRequest(
       { role: 'system', content: system },
       { role: 'user', content: user },
     ],
-    brief: `Expand ${shortSections.length} short section(s) to close word deficit`,
+    brief: `Expand section "${input.section.label}" to ~${input.section.budget} words`,
   };
-}
-
-function parseExpandedSectionReplacements(
-  rawText: string,
-  requested: readonly MatchedShortSection[]
-): Array<{ heading: string; newText: string }> {
-  const cleaned = rawText
-    .trim()
-    .replace(/^```(?:markdown|md|text)?\s*\n([\s\S]*?)\n```$/i, '$1')
-    .trim();
-  if (!cleaned) return [];
-
-  const parsed = splitDeliverableSections(cleaned);
-  const replacements: Array<{ heading: string; newText: string }> = [];
-  const usedKeys = new Set<string>();
-
-  for (const target of requested) {
-    const targetKey = stripHeadingKey(target.heading);
-    const exactMatch = parsed.find(
-      (sec) => sec.heading && stripHeadingKey(sec.heading) === targetKey
-    );
-    if (exactMatch && exactMatch.words > target.actual) {
-      replacements.push({ heading: target.heading, newText: exactMatch.text });
-      usedKeys.add(targetKey);
-      continue;
-    }
-    if (requested.length === 1 && !usedKeys.has(targetKey)) {
-      const candidateText =
-        parsed.length === 1 && !parsed[0].heading ? parsed[0].text : cleaned;
-      replacements.push({ heading: target.heading, newText: candidateText });
-      usedKeys.add(targetKey);
-    }
-  }
-  return replacements;
 }
 
 const LEDGER_ID_TOKEN_SRC = '[DIPO]-\\d{3,}';
@@ -531,18 +577,6 @@ export async function generateSingleFinalOutputPart(
     const lengthCheck = isDeliverablePart
       ? checkLength(input.approvedReq, finalPartText, input.ledger)
       : null;
-    if (
-      lengthCheck &&
-      !isTruncated &&
-      (lengthCheck.status === 'short' || lengthCheck.status === 'long')
-    ) {
-      const sectionBudgets = parseSectionBudgets(input.ledger);
-      const sectionResults =
-        sectionBudgets.length > 0
-          ? checkSectionBudgets(sectionBudgets, extractDeliverableBody(finalPartText))
-          : undefined;
-      foundQualityIssues.push(formatLengthRetryInstruction(lengthCheck, sectionResults));
-    }
 
     const checksUnresolvedIds =
       (input.part === 'unresolved_tradeoffs' || input.part === 'development_prompt') &&
@@ -551,32 +585,39 @@ export async function generateSingleFinalOutputPart(
       ? findMissingUnresolvedIds(finalPartText, unresolvedIds)
       : [];
 
-    if (!isTruncated && (foundQualityIssues.length > 0 || missingIds.length > 0) && attempt < maxAttempts) {
-      qualityRetryReasons = foundQualityIssues.length > 0 ? foundQualityIssues : undefined;
-      missingIdsRetry = missingIds.length > 0 ? missingIds : undefined;
-      continue;
-    }
+    // Part 2 (Batch 6I): For the deliverable part only, after the first draft, when
+    // status is 'short', section budgets exist, >= half matched detected sections,
+    // and >= 1 matched section is under 70% of budget, run ONE per-section expansion
+    // pass INSTEAD of the whole-document retry.
+    const explicitBudgets =
+      isDeliverablePart && attempt === 1 && !isTruncated && !input.testMode && lengthCheck?.status === 'short'
+        ? parseSectionBudgets(input.ledger)
+        : [];
+    const budgetMatch =
+      explicitBudgets.length > 0
+        ? matchSectionBudgets(explicitBudgets, extractDeliverableBody(finalPartText))
+        : null;
+    const shouldRunSectionExpansion = Boolean(
+      budgetMatch &&
+        budgetMatch.total > 0 &&
+        budgetMatch.matchedCount >= budgetMatch.total / 2 &&
+        budgetMatch.short.length > 0
+    );
 
-    let workingText = finalPartText;
-    let workingSanitizedIds = new Set<string>(idSanitize.sanitizedIds);
-    let workingRemainingIds = idSanitize.remainingIds;
-    let currentLengthCheck = lengthCheck;
+    if (shouldRunSectionExpansion && budgetMatch) {
+      let workingText = finalPartText;
+      const workingSanitizedIds = new Set<string>(idSanitize.sanitizedIds);
+      const expandedSections: ExpandedSectionRecord[] = [];
+      const allHeadings = budgetMatch.sections
+        .map((s) => s.heading.trim())
+        .filter((h) => h.length > 0);
+      const targets = budgetMatch.short.slice(0, MAX_EXPANDED_SECTIONS_PER_PASS);
 
-    if (
-      isDeliverablePart &&
-      !isTruncated &&
-      !input.testMode &&
-      currentLengthCheck?.status === 'short'
-    ) {
-      const explicitBudgets = parseSectionBudgets(input.ledger);
-      const targetTotal =
-        currentLengthCheck.target ??
-        (currentLengthCheck.min !== undefined && currentLengthCheck.max !== undefined
-          ? Math.round((currentLengthCheck.min + currentLengthCheck.max) / 2)
-          : currentLengthCheck.min ?? currentLengthCheck.actual);
+      input.callbacks?.onStatus?.(
+        `Expanding ${targets.length} short section${targets.length === 1 ? '' : 's'} in ${partLabel}...`
+      );
 
-      for (let expPass = 1; expPass <= MAX_SECTION_EXPANSION_PASSES; expPass += 1) {
-        if (currentLengthCheck.status !== 'short') break;
+      for (let i = 0; i < targets.length; i += 1) {
         if (input.callbacks?.signal?.aborted) {
           return {
             ok: false,
@@ -590,34 +631,29 @@ export async function generateSingleFinalOutputPart(
           };
         }
 
-        const bodyText = extractDeliverableBody(workingText);
-        const shortSections =
-          explicitBudgets.length > 0
-            ? findShortDeliverableSections(explicitBudgets, bodyText)
-            : inferShortSectionsForDeficit(bodyText, targetTotal);
-        if (shortSections.length === 0) break;
-
-        input.callbacks?.onStatus?.(
-          `Expanding ${shortSections.length} short section${shortSections.length === 1 ? '' : 's'} in ${partLabel}...`
+        const target = targets[i];
+        const targetHeadingKey = stripHeadingKey(target.heading);
+        const otherHeadings = allHeadings.filter(
+          (h) => stripHeadingKey(h) !== targetHeadingKey
         );
-
-        const expReq = buildSectionExpansionRequest(
-          shortSections,
-          currentLengthCheck.actual,
-          targetTotal,
-          mode
-        );
+        const expReq = buildSingleSectionExpansionRequest({
+          section: target,
+          otherHeadings,
+          approvedReq: input.approvedReq,
+          ledger: input.ledger,
+          mode,
+        });
 
         const expOutcome = await executeWithTruncationRetries({
           stepKind: 'final_output',
-          stepLabel: `${partLabel} (section expansion)`,
+          stepLabel: `${partLabel} (${target.label})`,
           agent: activeAgent,
           initialModel: activeModel,
           allowRetries: false,
           isAborted: () => Boolean(input.callbacks?.signal?.aborted),
           onStatus: input.callbacks?.onStatus,
           onTicker: input.callbacks?.onTicker,
-          tickerKey: `expand-${input.part}-${expPass}`,
+          tickerKey: `expand-${input.part}-${target.sectionIndex}`,
           invokeAttempt: async ({ maxTokens, thinkingEffort, disableFailover, agent: attemptAgent, model: attemptModel }) =>
             callAgentModel({
               agent: attemptAgent,
@@ -674,55 +710,130 @@ export async function generateSingleFinalOutputPart(
             model: activeModel,
           };
         }
-        if (expOutcome.kind !== 'ok' || expOutcome.wasTruncated) break;
+        if (expOutcome.kind !== 'ok' || expOutcome.wasTruncated) {
+          continue;
+        }
 
         activeAgent = expOutcome.agent;
         activeModel = expOutcome.model;
         lastModelName = expOutcome.modelUsedLabel;
 
-        const cleanedExp = sanitizeModelOutput(expOutcome.rawText);
-        const replacements = parseExpandedSectionReplacements(cleanedExp, shortSections);
-        if (replacements.length === 0) break;
+        const sanitizedExp = sanitizeModelOutput(expOutcome.rawText);
+        const newBody = stripEchoedHeadingAndFence(sanitizedExp, target.heading);
+        if (!newBody) {
+          continue;
+        }
 
-        const spliced = replaceDeliverableSections(workingText, replacements);
-        const reSanitized = sanitizeDeliverableLedgerIds(spliced);
-        const nextLengthCheck = checkLength(input.approvedReq, reSanitized.text, input.ledger);
+        const headingWordCount = countSectionWords(target.heading);
+        const afterWords = headingWordCount + countSectionWords(newBody);
+        // Expansions only: never shrink or keep equal-length replacement.
+        if (afterWords <= target.actual) {
+          continue;
+        }
 
-        // Stop if expansion did not actually grow the deliverable.
-        if (nextLengthCheck.actual <= currentLengthCheck.actual) break;
+        const spliced = replaceSectionBodySpan(workingText, target.heading, newBody);
+        if (spliced === workingText) {
+          continue;
+        }
 
-        workingText = reSanitized.text;
-        for (const id of reSanitized.sanitizedIds) workingSanitizedIds.add(id);
-        workingRemainingIds = reSanitized.remainingIds;
-        currentLengthCheck = nextLengthCheck;
+        workingText = spliced;
+        expandedSections.push({
+          label: target.label,
+          before_words: target.actual,
+          after_words: afterWords,
+        });
       }
+
+      const reSanitized = sanitizeDeliverableLedgerIds(workingText);
+      workingText = reSanitized.text;
+      for (const id of reSanitized.sanitizedIds) workingSanitizedIds.add(id);
+      const workingRemainingIds = reSanitized.remainingIds;
+      const postLengthCheck = checkLength(input.approvedReq, workingText, input.ledger);
+
+      const warnings: string[] = [];
+      if (hasPlaceholderText(workingText)) {
+        warnings.push(
+          'This section still contains placeholder text (such as TODO/TBD/FIXME) after retry. Review and complete it manually.'
+        );
+      }
+      if (mode === 'software_build' && hasApplicationCodeFence(workingText)) {
+        warnings.push(
+          'This section still contains a language-tagged fenced code block after retry. Replace application code with prose or Markdown tables.'
+        );
+      }
+      if (workingRemainingIds.length > 0) {
+        warnings.push(
+          `This deliverable still contains internal ledger id(s) (${workingRemainingIds.join(', ')}) after retry.`
+        );
+      }
+      if (postLengthCheck.status === 'short' || postLengthCheck.status === 'long') {
+        warnings.push(
+          `Deliverable length (${postLengthCheck.actual.toLocaleString('en-US')} words) remained ${postLengthCheck.status} against the target after retry.`
+        );
+      }
+
+      const finalSanitizedList = Array.from(workingSanitizedIds);
+      return {
+        ok: true,
+        text: workingText,
+        modelUsed: lastModelName,
+        fallbackIds: [],
+        warnings,
+        ...(finalSanitizedList.length > 0 ? { sanitizedIds: finalSanitizedList } : {}),
+        ...(workingRemainingIds.length > 0 ? { remainingIds: workingRemainingIds } : {}),
+        ...(expandedSections.length > 0 ? { expandedSections } : {}),
+        tokensIn: totalTokensIn,
+        tokensOut: totalTokensOut,
+        tokensThinking: totalTokensThinking,
+        agent: activeAgent,
+        model: activeModel,
+      };
+    }
+
+    if (
+      lengthCheck &&
+      !isTruncated &&
+      (lengthCheck.status === 'short' || lengthCheck.status === 'long')
+    ) {
+      const sectionBudgets = parseSectionBudgets(input.ledger);
+      const sectionResults =
+        sectionBudgets.length > 0
+          ? checkSectionBudgets(sectionBudgets, extractDeliverableBody(finalPartText))
+          : undefined;
+      foundQualityIssues.push(formatLengthRetryInstruction(lengthCheck, sectionResults));
+    }
+
+    if (!isTruncated && (foundQualityIssues.length > 0 || missingIds.length > 0) && attempt < maxAttempts) {
+      qualityRetryReasons = foundQualityIssues.length > 0 ? foundQualityIssues : undefined;
+      missingIdsRetry = missingIds.length > 0 ? missingIds : undefined;
+      continue;
     }
 
     const warnings: string[] = [];
     if (isTruncated) {
       warnings.push(TRUNCATION_WARNING_TEXT);
     }
-    if (hasPlaceholderText(workingText)) {
+    if (hasPlaceholderText(finalPartText)) {
       warnings.push(
         'This section still contains placeholder text (such as TODO/TBD/FIXME) after retry. Review and complete it manually.'
       );
     }
-    if (mode === 'software_build' && hasApplicationCodeFence(workingText)) {
+    if (mode === 'software_build' && hasApplicationCodeFence(finalPartText)) {
       warnings.push(
         'This section still contains a language-tagged fenced code block after retry. Replace application code with prose or Markdown tables.'
       );
     }
-    if (isDeliverablePart && workingRemainingIds.length > 0) {
+    if (isDeliverablePart && idSanitize.remainingIds.length > 0) {
       warnings.push(
-        `This deliverable still contains internal ledger id(s) (${workingRemainingIds.join(', ')}) after retry.`
+        `This deliverable still contains internal ledger id(s) (${idSanitize.remainingIds.join(', ')}) after retry.`
       );
     }
     if (
-      currentLengthCheck &&
-      (currentLengthCheck.status === 'short' || currentLengthCheck.status === 'long')
+      lengthCheck &&
+      (lengthCheck.status === 'short' || lengthCheck.status === 'long')
     ) {
       warnings.push(
-        `Deliverable length (${currentLengthCheck.actual.toLocaleString('en-US')} words) remained ${currentLengthCheck.status} against the target after retry.`
+        `Deliverable length (${lengthCheck.actual.toLocaleString('en-US')} words) remained ${lengthCheck.status} against the target after retry.`
       );
     }
 
@@ -731,11 +842,10 @@ export async function generateSingleFinalOutputPart(
       tokensOut: totalTokensOut,
       tokensThinking: totalTokensThinking,
     };
-    const finalSanitizedList = Array.from(workingSanitizedIds);
     const idAuditFields = isDeliverablePart
       ? {
-          ...(finalSanitizedList.length > 0 ? { sanitizedIds: finalSanitizedList } : {}),
-          ...(workingRemainingIds.length > 0 ? { remainingIds: workingRemainingIds } : {}),
+          ...(idSanitize.sanitizedIds.length > 0 ? { sanitizedIds: idSanitize.sanitizedIds } : {}),
+          ...(idSanitize.remainingIds.length > 0 ? { remainingIds: idSanitize.remainingIds } : {}),
         }
       : {};
 
@@ -746,7 +856,7 @@ export async function generateSingleFinalOutputPart(
           ? '## Open decisions (Added Deterministically)'
           : '## Missing Unresolved Items (Added Deterministically)';
       const appended = [
-        workingText,
+        finalPartText,
         '',
         '---',
         '',
@@ -771,7 +881,7 @@ export async function generateSingleFinalOutputPart(
 
     return {
       ok: true,
-      text: workingText,
+      text: finalPartText,
       modelUsed: lastModelName,
       fallbackIds: [],
       warnings,

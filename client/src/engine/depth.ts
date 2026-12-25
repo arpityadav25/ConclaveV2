@@ -3,7 +3,7 @@ import type { CollabDepth, CollabRunRecord, FocusedPassLens, MinRoundsMode } fro
 export const COLLAB_DEPTH_SETTING_KEY = 'collab_depth';
 export const MAX_ROUNDS_HARD_LIMIT = 10;
 export const MIN_ROUNDS_HARD_LIMIT = 2;
-export const ENGINE_RULES_VERSION = 13;
+export const ENGINE_RULES_VERSION = 15;
 
 export function getEngineRulesVersion(
   state: Pick<CollabRunRecord, 'engine_rules_version'> | null | undefined

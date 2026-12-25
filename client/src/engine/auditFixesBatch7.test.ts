@@ -218,7 +218,7 @@ test('1. coverage_check evidence requires verbatim substring and discriminating 
   };
   const r3Ok = { part_id: 'R3', status: 'covered', ledger_ids: ['P-001'], evidence: 'quarterly briefing summary' };
 
-  // Missing evidence -> invalid
+  // Missing evidence with no_findings: true -> invalid (R1 downgraded to partial)
   const missingEv = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
@@ -236,10 +236,31 @@ test('1. coverage_check evidence requires verbatim substring and discriminating 
   );
   assert.equal(missingEv.ok, false);
   if (!missingEv.ok) {
-    assert.ok(missingEv.errors.some((e) => e.startsWith('R1:') && /evidence/i.test(e)));
+    assert.ok(missingEv.errors.some((e) => /no_findings/i.test(e)));
   }
 
-  // Non-substring evidence -> invalid
+  // Missing evidence without no_findings -> valid, R1 downgraded to partial with standard note
+  const missingEvDowngraded = parseAndValidateAgentTurn(
+    JSON.stringify({
+      agreements: [],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+      coverage_check: [
+        { part_id: 'R1', status: 'covered', ledger_ids: ['P-001'] },
+        { part_id: 'R2', status: 'covered', ledger_ids: ['P-001'], evidence: 'offline backup export' },
+        r3Ok,
+      ],
+    }),
+    opts
+  );
+  assert.equal(missingEvDowngraded.ok, true);
+  if (missingEvDowngraded.ok) {
+    assert.equal(missingEvDowngraded.output.coverage_check?.[0].status, 'partial');
+    assert.equal(missingEvDowngraded.output.coverage_check?.[0].note, 'No relevant accepted plan item found');
+  }
+
+  // Non-substring evidence without no_findings -> valid, R1 downgraded to partial
   const notSubstring = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
@@ -251,16 +272,16 @@ test('1. coverage_check evidence requires verbatim substring and discriminating 
         { part_id: 'R2', status: 'covered', ledger_ids: ['P-001'], evidence: 'offline backup export' },
         r3Ok,
       ],
-      no_findings: true,
     }),
     opts
   );
-  assert.equal(notSubstring.ok, false);
-  if (!notSubstring.ok) {
-    assert.ok(notSubstring.errors.some((e) => e.startsWith('R1:') && /substring/i.test(e)));
+  assert.equal(notSubstring.ok, true);
+  if (notSubstring.ok) {
+    assert.equal(notSubstring.output.coverage_check?.[0].status, 'partial');
+    assert.equal(notSubstring.output.coverage_check?.[0].note, 'No relevant accepted plan item found');
   }
 
-  // Valid substring but NO discriminating token -> invalid
+  // Valid substring but NO discriminating token -> downgraded to partial (valid without no_findings)
   const noDisc = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
@@ -272,13 +293,13 @@ test('1. coverage_check evidence requires verbatim substring and discriminating 
         { part_id: 'R2', status: 'covered', ledger_ids: ['P-001'], evidence: 'offline backup export' },
         r3Ok,
       ],
-      no_findings: true,
     }),
     opts
   );
-  assert.equal(noDisc.ok, false);
-  if (!noDisc.ok) {
-    assert.ok(noDisc.errors.some((e) => e.startsWith('R1:') && /does not mention this requirement part/i.test(e)));
+  assert.equal(noDisc.ok, true);
+  if (noDisc.ok) {
+    assert.equal(noDisc.output.coverage_check?.[0].status, 'partial');
+    assert.equal(noDisc.output.coverage_check?.[0].note, 'No relevant accepted plan item found');
   }
 
   // Valid quote with shared token (including markdown/whitespace normalization) -> passes
@@ -321,8 +342,8 @@ test('1. coverage_check evidence requires verbatim substring and discriminating 
   assert.equal(trivialRes.ok, true);
 });
 
-// Test 2: Real War tactics fixture round 3 coverage response fails validation and names R7
-test('2. Real War tactics round 3 coverage response fails validation and names R7', () => {
+// Test 2: Real War tactics fixture round 3 coverage response fails validation when no_findings is true (downgraded entry)
+test('2. Real War tactics round 3 coverage response fails validation when no_findings is true after downgrade', () => {
   const fixture = JSON.parse(fs.readFileSync(WAR_TACTICS_FIXTURE_PATH, 'utf8'));
   const parts = listRequirementParts(fixture.requirements.content);
   const r1Orch = JSON.parse(
@@ -345,13 +366,12 @@ test('2. Real War tactics round 3 coverage response fails validation and names R
   });
   assert.equal(res.ok, false);
   if (!res.ok) {
-    assert.ok(res.errors.some((e) => e.includes('R7:')));
     assert.ok(res.errors.some((e) => e.includes('no_findings')));
   }
 });
 
-// Test 3: War tactics R7 marked covered with quote from P-001 fails discriminating-token check
-test('3. War tactics R7 covered with P-001 quote fails discriminating-token check', () => {
+// Test 3: War tactics R7 marked covered with quote from P-001 downgrades to partial cleanly
+test('3. War tactics R7 covered with P-001 quote downgrades to partial', () => {
   const fixture = JSON.parse(fs.readFileSync(WAR_TACTICS_FIXTURE_PATH, 'utf8'));
   const parts = listRequirementParts(fixture.requirements.content);
   const r1Orch = JSON.parse(
@@ -361,6 +381,8 @@ test('3. War tactics R7 covered with P-001 quote fails discriminating-token chec
   r1Orch.ledger_operations.forEach((op: { text: string }, idx: number) => {
     ledgerTextById.set(`P-00${idx + 1}`, op.text);
   });
+  const targetIdx = parts.findIndex((p: string) => /Target length/i.test(p));
+  assert.ok(targetIdx >= 0);
   const res = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
@@ -368,9 +390,9 @@ test('3. War tactics R7 covered with P-001 quote fails discriminating-token chec
       proposals: [{ text: 'Add missing items.', rationale: 'Gaps found.', revises: null }],
       position_changes: [],
       coverage_check: parts.map((_p: string, idx: number) =>
-        idx === 6
+        idx === targetIdx
           ? {
-              part_id: 'R7',
+              part_id: `R${idx + 1}`,
               status: 'covered',
               ledger_ids: ['P-001'],
               evidence: 'carrier battle group deployments',
@@ -387,11 +409,10 @@ test('3. War tactics R7 covered with P-001 quote fails discriminating-token chec
       ledgerTextById,
     }
   );
-  assert.equal(res.ok, false);
-  if (!res.ok) {
-    assert.ok(
-      res.errors.some((e) => e === 'R7: evidence does not mention this requirement part; mark it partial and propose a fix.')
-    );
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.output.coverage_check?.[targetIdx].status, 'partial');
+    assert.equal(res.output.coverage_check?.[targetIdx].note, 'No relevant accepted plan item found');
   }
 });
 
@@ -732,7 +753,7 @@ test('7. checkSummaryCountConsistency flags count mismatches and stays quiet on 
   );
 });
 
-// Test 9: ENGINE_RULES_VERSION is 13
-test('9. ENGINE_RULES_VERSION is 13', () => {
-  assert.equal(ENGINE_RULES_VERSION, 13);
+// Test 9: ENGINE_RULES_VERSION is 15
+test('9. ENGINE_RULES_VERSION is 15', () => {
+  assert.equal(ENGINE_RULES_VERSION, 15);
 });

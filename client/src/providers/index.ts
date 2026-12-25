@@ -180,6 +180,23 @@ export async function updateModelSettings(
   return updated;
 }
 
+export async function resetModelTokenUsage(id: string): Promise<ModelRecord> {
+  return db.transaction('rw', db.models, async () => {
+    const existing = await db.models.get(id);
+    if (!existing) {
+      throw new Error('Model not found.');
+    }
+    const updated: ModelRecord = {
+      ...existing,
+      total_tokens_in: 0,
+      total_tokens_out: 0,
+      updated_at: Date.now(),
+    };
+    await db.models.put(updated);
+    return updated;
+  });
+}
+
 export async function replaceModelKey(
   id: string,
   newApiKey: string,

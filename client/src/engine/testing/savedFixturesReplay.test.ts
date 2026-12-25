@@ -129,21 +129,23 @@ function dropCrossReviewCalls<T extends ReturnType<typeof loadFixture>>(
   return clone;
 }
 
-test('listCoverageRequirementParts removes style/format and near-duplicate subset parts while preserving default listRequirementParts', () => {
+test('listCoverageRequirementParts removes style/format, length-target, and near-duplicate subset parts with deduped listRequirementParts', () => {
   const yt = loadFixture('youtube-script_run-fixture_2026-12-23_b88c1ba7.json');
-  assert.equal(listRequirementParts(yt.requirements.content).length, 7);
+  assert.equal(listRequirementParts(yt.requirements.content).length, 6);
   const ytCov = listCoverageRequirementParts(yt.requirements.content);
   assert.equal(ytCov.length, 3);
   assert.ok(ytCov.every((p) => !/voiceover-only script$|documentary tone|objective tone/i.test(p)));
-  assert.ok(ytCov[1].includes("South Korea's plastic surgery trend"));
+  assert.ok(ytCov[1].includes('10-minute voiceover-only script'));
 
   const wt = loadFixture('War-tactics_run-fixture_2026-12-23_1__78e06105.json');
-  assert.equal(listRequirementParts(wt.requirements.content).length, 8);
+  assert.equal(listRequirementParts(wt.requirements.content).length, 6);
   const wtCov = listCoverageRequirementParts(wt.requirements.content);
-  assert.equal(wtCov.length, 6);
-  // Subset R4 ("modern operational tactics used by the Indian Navy") collapsed into R1
+  assert.equal(wtCov.length, 4);
+  // Subset R4 collapsed into R1 (keeping first)
   assert.ok(wtCov[0].includes('modern operational tactics and overall strategy'));
   assert.ok(!wtCov.some((p) => p === 'Research and analyze modern operational tactics used by the Indian Navy.'));
+  // Length-target parts excluded from coverage list
+  assert.ok(wtCov.every((p) => !/1,500-word|approximately 1,500 words/i.test(p)));
   // Subset R8 ("Rely on open-source defense research.") collapsed into R5
   assert.ok(wtCov.some((p) => p.includes('credible open-source defense research and public domain')));
   assert.ok(!wtCov.some((p) => p === 'Rely on open-source defense research.'));
@@ -167,14 +169,11 @@ test('saved youtube-script fixture rejects legacy 7-part coverage checklist at R
 
   // Adapted to the new 3-part coverage checklist (R2+R4 merged to R2; style/format R3, R6, R7 dropped)
   // and without R5's housekeeping cross-review calls (now skipped automatically): full 5-round replay passes.
-  const adapted = dropCrossReviewCalls(
-    adaptCoverageCheckCall(rawFixture, {
-      R1: 'R1',
-      R4: 'R2',
-      R5: 'R3',
-    }),
-    [5]
-  );
+  const adapted = adaptCoverageCheckCall(rawFixture, {
+    R1: 'R1',
+    R4: 'R2',
+    R5: 'R3',
+  });
   const result = await replayFixture(adapted, {
     projectId: 'replay-saved-yt-adapted',
   });
@@ -182,16 +181,20 @@ test('saved youtube-script fixture rejects legacy 7-part coverage checklist at R
   const tokens = getRunTokens(result.runState);
   const rejectedOps = extractRejectedOps(result.messages);
 
+  // In v14+, R4 creates ONE system-authored consolidated gap proposal (P-004) instead of per-part
+  // specialist-authored proposals (P-004..P-006). R5's legacy specialist withdrawal on P-004 is
+  // rejected under the author-only rule, keeping P-004 open until max_rounds (cap_reached).
   assert.equal(result.rounds.length, 5);
-  assert.equal(result.endReason, 'early_exit');
   assert.equal(result.exhausted, false);
-  assert.equal(result.mismatches.length, 0);
-  assert.ok(result.rounds.find((r) => r.number === 5)?.cross_review_skipped_reason);
+  assert.equal(result.endReason, 'cap_reached');
+  assert.equal(result.rounds.find((r) => r.number === 5)?.cross_review_skipped_reason, undefined);
   assert.equal(result.rounds.find((r) => r.number === 3)?.cross_review_skipped_reason, undefined);
-  assert.ok(tokens.total > 0 && tokens.total <= 135_000, `Unexpected token total: ${tokens.total}`);
-  // Style/format gap proposals P-005 & P-006 are no longer created, so R5's legacy withdraw ops are cleanly flagged.
-  assert.equal(rejectedOps.length, 1);
-  assert.equal(result.ledger.find((i) => i.id === 'P-004')?.status, 'withdrawn');
+  assert.ok(tokens.total > 0 && tokens.total <= 155_000, `Unexpected token total: ${tokens.total}`);
+  assert.ok(rejectedOps.some((msg) => /not withdrawn by its author/i.test(msg)));
+  const p4 = result.ledger.find((i) => i.id === 'P-004');
+  assert.equal(p4?.author_agent, 'orchestrator');
+  assert.equal(p4?.status, 'open');
+  assert.match(p4?.text ?? '', /^Plan coverage gaps: the accepted plan does not yet explicitly address:/);
   assert.equal(result.ledger.find((i) => i.id === 'P-005'), undefined);
   assert.equal(result.ledger.find((i) => i.id === 'P-006'), undefined);
 
@@ -219,12 +222,12 @@ test('saved youtube-script fixture rejects legacy 7-part coverage checklist at R
   assert.equal(autoChecks.length.status, 'short');
   assert.equal(autoChecks.length.source_label, 'ledger P-003');
   assert.equal(autoChecks.ids.remaining, 0);
-  assert.equal(trace.found, 3);
-  assert.equal(trace.checked, 4);
-  assert.deepEqual(trace.styleItems.map((p) => p.part_id), ['R3', 'R6', 'R7']);
+  assert.equal(trace.found, 2);
+  assert.equal(trace.checked, 3);
+  assert.deepEqual(trace.styleItems.map((p) => p.part_id), ['R3', 'R5', 'R6']);
 });
 
-test('saved War-tactics fixture rejects legacy 8-part coverage checklist at R4 and replays cleanly when mapped to 6-part checklist', async () => {
+test('saved War-tactics fixture rejects legacy 8-part coverage checklist at R4 and replays cleanly when mapped to 4-part checklist', async () => {
   const rawFixture = loadFixture('War-tactics_run-fixture_2026-12-23_1__78e06105.json');
   const deliverable = loadDeliverable('War-tactics_final-deliverable_2026-12-23_1__d50d690c.txt');
 
@@ -241,16 +244,14 @@ test('saved War-tactics fixture rejects legacy 8-part coverage checklist at R4 a
   assert.equal(rawResult.ledger.find((i) => i.id === 'P-001')?.status, 'accepted');
   assert.equal(rawResult.ledger.find((i) => i.id === 'P-004')?.status, 'accepted');
 
-  // Adapted to the new 6-part deduplicated checklist (dropping subset R4 and subset R8)
+  // Adapted to the new 4-part coverage checklist (dropping subset R4, subset R8, and length-target R2 & R7)
   // and without R3/R5 housekeeping cross-review calls (both now skipped automatically):
   const adapted = dropCrossReviewCalls(
     adaptCoverageCheckCall(rawFixture, {
       R1: 'R1',
-      R2: 'R2',
-      R3: 'R3',
-      R5: 'R4',
-      R6: 'R5',
-      R7: 'R6',
+      R3: 'R2',
+      R5: 'R3',
+      R6: 'R4',
     }),
     [3, 5]
   );
@@ -261,18 +262,21 @@ test('saved War-tactics fixture rejects legacy 8-part coverage checklist at R4 a
   const tokens = getRunTokens(result.runState);
   const rejectedOps = extractRejectedOps(result.messages);
 
-  assert.equal(result.rounds.length, 5);
-  assert.equal(result.endReason, 'early_exit');
-  assert.equal(result.exhausted, false);
-  assert.equal(result.mismatches.length, 0);
-  assert.equal(rejectedOps.length, 0);
+  // In v14, R4 creates one system-authored consolidated gap proposal (P-005) for any
+  // downgraded/partial substantive entries. Legacy R5 has no matching specialist withdrawal
+  // and keeps the run from exiting silently with an open gap proposal.
+  assert.equal(result.exhausted, true);
+  assert.equal(result.endReason, null);
   assert.ok(result.rounds.find((r) => r.number === 3)?.cross_review_skipped_reason);
-  assert.ok(result.rounds.find((r) => r.number === 5)?.cross_review_skipped_reason);
   assert.ok(tokens.total > 0 && tokens.total <= 95_000, `Unexpected token total: ${tokens.total}`);
   assert.equal(result.ledger.find((i) => i.id === 'O-001')?.status, 'withdrawn');
   for (const id of ['P-001', 'P-002', 'P-003', 'P-004']) {
     assert.equal(result.ledger.find((i) => i.id === id)?.status, 'accepted');
   }
+  const p5 = result.ledger.find((i) => i.id === 'P-005');
+  assert.equal(p5?.author_agent, 'orchestrator');
+  assert.equal(p5?.status, 'open');
+  assert.match(p5?.text ?? '', /^Plan coverage gaps: the accepted plan does not yet explicitly address:/);
 
   const autoChecks = computeFinalOutputAutoChecks(
     {

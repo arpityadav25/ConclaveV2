@@ -622,8 +622,15 @@ export interface FinalOutputSource {
   sanitized_ids?: Partial<Record<FinalOutputPartKey, string[]>>;
   remaining_ids?: Partial<Record<FinalOutputPartKey, string[]>>;
   token_usage?: Partial<Record<FinalOutputPartKey, PartTokenUsage>>;
+  expanded_sections?: Partial<Record<FinalOutputPartKey, ExpandedSectionRecord[]>>;
   softened_from_version?: number;
   softened_claims_count?: number;
+}
+
+export interface ExpandedSectionRecord {
+  label: string;
+  before_words: number;
+  after_words: number;
 }
 
 export interface PartTokenUsage {
@@ -750,6 +757,8 @@ export interface FinalOutputAutoChecks {
   waived_lenses?: FocusedPassLens[];
   sections?: SectionLengthResult[];
   spoken?: SpokenLengthEstimate;
+  expanded_sections?: ExpandedSectionRecord[];
+  source_attributions?: number;
 }
 
 export interface FinalOutputRecord {

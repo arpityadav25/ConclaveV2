@@ -47,7 +47,7 @@ const { DEPTH_PRESETS, ENGINE_RULES_VERSION, clampDepthLimits } = await import('
 const {
   getNextUnsatisfiedRequiredLens,
   isLensGateExhausted,
-  listRequirementParts,
+  listCoverageParts,
 } = await import('./focusedPass');
 const {
   AGENT_SOURCE_POLICY,
@@ -97,14 +97,13 @@ const P001_TEXT =
   'Baseline brief assesses regional naval modernization, delivers specific grounded analysis covering platforms and agreements, research brief format, submarine fleets, regional basing agreements, and target 1,500 words.';
 
 function makeCoverageCheck() {
-  const parts = listRequirementParts(REQ_CONTENT);
+  const parts = listCoverageParts(REQ_CONTENT);
   const evidenceByIdx = [
     'regional naval modernization',
     'platforms and agreements',
     'research brief',
     'submarine fleets',
     'regional basing agreements',
-    'target 1,500 words',
   ];
   return parts.map((_p, idx) => ({
     part_id: `R${idx + 1}`,
@@ -843,6 +842,6 @@ test('7. checkHedging counts known phrases, enforces 10/1000 threshold, renders 
   assert.ok(html.includes('notice-warn'));
 });
 
-test('8. ENGINE_RULES_VERSION is 13', () => {
-  assert.equal(ENGINE_RULES_VERSION, 13);
+test('8. ENGINE_RULES_VERSION is 15', () => {
+  assert.equal(ENGINE_RULES_VERSION, 15);
 });

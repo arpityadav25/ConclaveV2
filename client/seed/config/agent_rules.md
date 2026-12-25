@@ -3,3 +3,6 @@
 - Be concrete: cite specific requirements, evidence, constraints, or failure modes instead of generalities.
 - Disagree with clear reasons and evidence instead of hedging, softening objections, or forcing false agreement.
 - Be concise: lead with your highest-impact points and follow your required output format strictly.
+- When you agree with an item, say so by id in one line; do not restate it. If you have nothing new, say so briefly.
+- Raise a concern only if it would change the outcome, and give exactly one concrete fix.
+- Challenge assumptions in the brief once, early; do not repeat a concern that has already been answered.

@@ -109,8 +109,9 @@ import {
   isFocusedPassLens,
   isLensGateExhausted,
   isValidLensPassRound,
-  listCoverageRequirementParts,
+  listCoverageParts,
   selectFocusedPassAgents,
+  shouldSkipCoveragePass,
 } from './focusedPass';
 import {
   FAILOVER_TEST_FALLBACK1_ID,
@@ -188,6 +189,17 @@ export function getRunRequiredLenses(state: CollabRunRecord): FocusedPassLens[] 
     return state.required_lenses;
   }
   return state.coverage_gate_enabled === true ? ['coverage'] : [];
+}
+
+function filterRequiredLensesForRequirements(
+  lenses: readonly FocusedPassLens[],
+  approvedReq: RequirementRecord | null | undefined
+): FocusedPassLens[] {
+  if (lenses.length === 0 || !approvedReq) return [...lenses];
+  if (shouldSkipCoveragePass(approvedReq.content)) {
+    return lenses.filter((lens) => lens !== 'coverage');
+  }
+  return [...lenses];
 }
 
 function getRunMinRoundsMode(state: CollabRunRecord): MinRoundsMode {
@@ -3398,7 +3410,7 @@ async function executeCollaborationLoopInner(
           }
 
           const coverageRequirementParts =
-            lens === 'coverage' ? listCoverageRequirementParts(approvedReq.content) : undefined;
+            lens === 'coverage' ? listCoverageParts(approvedReq.content) : undefined;
           const coverageValidLedgerIds =
             lens === 'coverage' ? getValidCoverageLedgerIds(ledger) : undefined;
           const coverageLedgerTextById =
@@ -3671,7 +3683,10 @@ async function executeCollaborationLoopInner(
           const runExitOptions = resolveRunExitOptions(state);
           const effectiveMinRounds = runExitOptions.minRounds ?? 1;
           const focusedPassesEnabled = isRunFocusedPassesEnabled(state);
-          const requiredLenses = getRunRequiredLenses(state);
+          const requiredLenses = filterRequiredLensesForRequirements(
+            getRunRequiredLenses(state),
+            approvedReq
+          );
           const nextRequiredLensEmpty = getNextUnsatisfiedRequiredLens(
             roundsForExit,
             requiredLenses
@@ -4454,7 +4469,7 @@ async function executeCollaborationLoopInner(
                 proposalCoverage.nextLedger,
                 agentsById,
                 combinedRoundOutputs,
-                listCoverageRequirementParts(approvedReq.content)
+                listCoverageParts(approvedReq.content)
               )
             : { nextLedger: proposalCoverage.nextLedger, addedIds: [] as string[], note: null };
 
@@ -4564,7 +4579,10 @@ async function executeCollaborationLoopInner(
           updatedRound,
         ].sort((a, b) => a.number - b.number);
 
-        const requiredLensesForEval = getRunRequiredLenses(state);
+        const requiredLensesForEval = filterRequiredLensesForRequirements(
+          getRunRequiredLenses(state),
+          approvedReq
+        );
         const requiredLensGateExhausted = Boolean(
           updatedRound.kind === 'focused' &&
             updatedRound.lens &&
@@ -4699,7 +4717,10 @@ async function executeCollaborationLoopInner(
         let failedLensWarning: string | null = null;
         const effectiveMinRounds = runExitOptions.minRounds ?? 1;
         const focusedPassesEnabled = isRunFocusedPassesEnabled(state);
-        const requiredLenses = getRunRequiredLenses(state);
+        const requiredLenses = filterRequiredLensesForRequirements(
+          getRunRequiredLenses(state),
+          approvedReq
+        );
         const activeRequiredLens =
           updatedRound.kind === 'focused' &&
           updatedRound.lens &&

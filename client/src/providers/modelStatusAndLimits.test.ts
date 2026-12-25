@@ -20,6 +20,7 @@ import {
   parseModelLimitFromError,
   parseRetryWaitFromBodyMs,
   recheckModel,
+  resetModelTokenUsage,
   validateAndDiscoverModels,
 } from '@/providers';
 import { changeAgentModel, updateAgent } from '@/agents';
@@ -481,4 +482,35 @@ test('clearExpiredCooldowns automatically un-pauses models and clears stale erro
 
   assert.equal(activeCd?.status, 'exhausted');
   assert.equal(isModelUsable(activeCd!, now), false);
+});
+
+test('resetModelTokenUsage zeroes cumulative usage counters without altering status or limits', async () => {
+  await resetTestDb();
+  const now = 3_000_000;
+  await db.models.put(
+    makeModel({
+      id: 'm-usage-reset',
+      model_id: 'gemini-2.5-flash',
+      status: 'exhausted',
+      cooldown_until: now + 60_000,
+      last_error: 'rate limit',
+      context_window: 128_000,
+      max_output_tokens: 8_192,
+      total_tokens_in: 159_109,
+      total_tokens_out: 26_037,
+    })
+  );
+
+  const reset = await resetModelTokenUsage('m-usage-reset');
+  assert.equal(reset.total_tokens_in, 0);
+  assert.equal(reset.total_tokens_out, 0);
+  assert.equal(reset.status, 'exhausted');
+  assert.equal(reset.cooldown_until, now + 60_000);
+  assert.equal(reset.last_error, 'rate limit');
+  assert.equal(reset.context_window, 128_000);
+  assert.equal(reset.max_output_tokens, 8_192);
+
+  const stored = await db.models.get('m-usage-reset');
+  assert.equal(stored?.total_tokens_in, 0);
+  assert.equal(stored?.total_tokens_out, 0);
 });

@@ -94,16 +94,66 @@ export function isPlaceholderRequirementPart(part: string): boolean {
   return PLACEHOLDER_REQUIREMENT_PARTS.has(normalized);
 }
 
+export const MIN_COVERAGE_PARTS_FOR_PASS = 2;
+
+const LENGTH_NUMBER_TOKEN = '(\\d{1,3}(?:,\\d{3})+|\\d+)';
+
+export const LENGTH_TARGET_PATTERNS = {
+  rangeBetween: new RegExp(
+    `\\bbetween\\s+${LENGTH_NUMBER_TOKEN}\\s+and\\s+${LENGTH_NUMBER_TOKEN}\\s+words?\\b`,
+    'i'
+  ),
+  rangeTo: new RegExp(
+    `\\b${LENGTH_NUMBER_TOKEN}\\s*(?:to|[-–—])\\s*${LENGTH_NUMBER_TOKEN}\\s+words?\\b`,
+    'i'
+  ),
+  max: new RegExp(
+    `\\b(?:no\\s+more\\s+than|up\\s+to|under|at\\s+most|maximum(?:\\s+of)?|max\\.?)\\s+${LENGTH_NUMBER_TOKEN}\\s+words?\\b`,
+    'i'
+  ),
+  min: new RegExp(
+    `\\b(?:at\\s+least|minimum(?:\\s+of)?|min\\.?|no\\s+less\\s+than|over)\\s+${LENGTH_NUMBER_TOKEN}\\s+words?\\b`,
+    'i'
+  ),
+  approxKeyword: new RegExp(
+    `\\b(?:approximately|approx\\.?|about|around|roughly|target(?:\\s+length)?(?:\\s+of)?(?:\\s+(?:approximately|approx\\.?|about|around|roughly))?)\\s+~?${LENGTH_NUMBER_TOKEN}\\s*(?:-|\\s)?words?\\b`,
+    'i'
+  ),
+  approxTilde: new RegExp(`~\\s*${LENGTH_NUMBER_TOKEN}\\s*(?:-|\\s)?words?\\b`, 'i'),
+  approxHyphenWord: new RegExp(`\\b${LENGTH_NUMBER_TOKEN}-word\\b`, 'i'),
+} as const;
+
+/**
+ * True when a requirement part carries a word-count length target matching
+ * any parseLengthTarget pattern.
+ */
+export function hasLengthTargetPattern(text: string): boolean {
+  const source = text.trim().replace(/\s+/g, ' ');
+  if (!source) return false;
+  return (
+    LENGTH_TARGET_PATTERNS.rangeBetween.test(source) ||
+    LENGTH_TARGET_PATTERNS.rangeTo.test(source) ||
+    LENGTH_TARGET_PATTERNS.max.test(source) ||
+    LENGTH_TARGET_PATTERNS.min.test(source) ||
+    LENGTH_TARGET_PATTERNS.approxKeyword.test(source) ||
+    LENGTH_TARGET_PATTERNS.approxTilde.test(source) ||
+    LENGTH_TARGET_PATTERNS.approxHyphenWord.test(source)
+  );
+}
+
 export interface ListRequirementPartsOptions {
-  /** Collapse near-duplicate / subset requirement parts to the richer phrasing. */
+  /** Collapse near-duplicate / subset requirement parts keeping the first in order (default true). */
   deduplicateNearDuplicates?: boolean;
   /** Exclude pure style/format/tone requirement parts from the list. */
   excludeStyleOrFormat?: boolean;
+  /** Exclude parts that carry a word-count length target from the list. */
+  excludeLengthTarget?: boolean;
 }
 
 export const COVERAGE_REQUIREMENT_PART_OPTIONS: Readonly<ListRequirementPartsOptions> = {
   deduplicateNearDuplicates: true,
   excludeStyleOrFormat: true,
+  excludeLengthTarget: true,
 };
 
 const DEDUP_STOPWORDS = new Set([
@@ -170,7 +220,7 @@ function areNearDuplicateParts(
   if (containment === 1) return true;
   const union = tokensA.size + tokensB.size - shared;
   const jaccard = union > 0 ? shared / union : 0;
-  return containment >= 0.8 && jaccard >= 0.45;
+  return jaccard >= 0.6;
 }
 
 function deduplicateNearDuplicateParts(parts: string[]): string[] {
@@ -183,8 +233,6 @@ function deduplicateNearDuplicateParts(parts: string[]): string[] {
     );
     if (matchIdx === -1) {
       kept.push({ text: part, tokens, nums });
-    } else if (tokens.size > kept[matchIdx].tokens.size || (tokens.size === kept[matchIdx].tokens.size && part.length > kept[matchIdx].text.length)) {
-      kept[matchIdx] = { text: part, tokens, nums };
     }
   }
   return kept.map((entry) => entry.text);
@@ -229,12 +277,13 @@ export function listRequirementParts(
     const cleaned = raw.trim().replace(/\s+/g, ' ');
     if (!cleaned || isPlaceholderRequirementPart(cleaned)) continue;
     if (options?.excludeStyleOrFormat && isStyleOrFormatPart(cleaned)) continue;
+    if (options?.excludeLengthTarget && hasLengthTargetPattern(cleaned)) continue;
     const key = normalizeRequirementPart(cleaned);
     if (seen.has(key)) continue;
     seen.add(key);
     distinct.push(cleaned);
   }
-  if (options?.deduplicateNearDuplicates) {
+  if (options?.deduplicateNearDuplicates !== false) {
     return deduplicateNearDuplicateParts(distinct);
   }
   return distinct;
@@ -242,12 +291,33 @@ export function listRequirementParts(
 
 /**
  * Extracts requirement parts for the coverage focused pass:
- * excludes placeholders, pure style/format/tone items, and near-duplicate subsets.
+ * starts from the deduplicated requirement list and excludes placeholders,
+ * pure style/format/tone items, and length-target parts.
+ */
+export function listCoverageParts(
+  requirements: RequirementsContent | Pick<RequirementRecord, 'content'>
+): string[] {
+  return listRequirementParts(requirements, COVERAGE_REQUIREMENT_PART_OPTIONS);
+}
+
+/**
+ * Backwards-compatible alias for listCoverageParts().
  */
 export function listCoverageRequirementParts(
   requirements: RequirementsContent | Pick<RequirementRecord, 'content'>
 ): string[] {
-  return listRequirementParts(requirements, COVERAGE_REQUIREMENT_PART_OPTIONS);
+  return listCoverageParts(requirements);
+}
+
+/**
+ * True when the filtered coverage part list is empty or has fewer than 2 parts,
+ * so the coverage pass gate should be skipped without a waiver warning.
+ */
+export function shouldSkipCoveragePass(
+  requirements: RequirementsContent | Pick<RequirementRecord, 'content'> | null | undefined
+): boolean {
+  if (!requirements) return true;
+  return listCoverageParts(requirements).length < MIN_COVERAGE_PARTS_FOR_PASS;
 }
 
 export interface NumberedRequirementPartsResult {

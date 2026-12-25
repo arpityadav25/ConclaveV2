@@ -14,6 +14,7 @@ import {
   isModelNonChat,
   recheckModel,
   replaceModelKey,
+  resetModelTokenUsage,
   updateModelSettings,
   validateAndDiscoverModels,
   type DiscoveredModel,
@@ -496,6 +497,26 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
     }
   }
 
+  async function handleResetTokenUsage(model: ModelRecord) {
+    setFlagBusyModelId(model.id);
+    setPageFeedback(null);
+    try {
+      await resetModelTokenUsage(model.id);
+      await onRefresh();
+      setPageFeedback({
+        tone: 'ok',
+        message: `Reset lifetime token counter for "${model.display_name}".`,
+      });
+    } catch (err) {
+      setPageFeedback({
+        tone: 'error',
+        message: humanizeErrorMessage(err, `Could not reset token counter for "${model.display_name}".`),
+      });
+    } finally {
+      setFlagBusyModelId(null);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-5xl space-y-6">
       <header className="glass-divider flex flex-col gap-3 border-b pb-5 sm:flex-row sm:items-end sm:justify-between">
@@ -636,7 +657,7 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
                   htmlFor="add-context-window"
                   className="mb-1 block text-xs font-medium ui-text-muted"
                 >
-                  Memory size (tokens)
+                  Context window (tokens per request)
                 </label>
                 <input
                   id="add-context-window"
@@ -910,8 +931,11 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
                         {model.model_id}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">
-                        {model.context_window.toLocaleString()} tokens
+                      <span
+                        className="font-mono tabular-nums"
+                        title="Maximum tokens this model can process in a single request (not a total usage quota)."
+                      >
+                        {model.context_window.toLocaleString()} context/req
                       </span>
                       {model.max_output_tokens ? (
                         <>
@@ -930,10 +954,24 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
                           : 'No key needed'}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">
-                        {model.total_tokens_in.toLocaleString()} in /{' '}
+                      <span
+                        className="font-mono tabular-nums"
+                        title="Cumulative tokens used across all requests to this key. Does not reset automatically when a rate limit refreshes."
+                      >
+                        Used total: {model.total_tokens_in.toLocaleString()} in /{' '}
                         {model.total_tokens_out.toLocaleString()} out
                       </span>
+                      {(model.total_tokens_in > 0 || model.total_tokens_out > 0) && (
+                        <button
+                          type="button"
+                          disabled={isBusy || isFlagBusy}
+                          onClick={() => void handleResetTokenUsage(model)}
+                          aria-label={`Reset token usage counter for ${model.display_name}`}
+                          className="ui-text-secondary hover:ui-text underline underline-offset-2 disabled:opacity-50"
+                        >
+                          Reset
+                        </button>
+                      )}
                       {fallbackCount > 0 && (
                         <>
                           <span aria-hidden="true">·</span>

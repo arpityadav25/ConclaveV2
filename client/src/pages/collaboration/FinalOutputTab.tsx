@@ -35,6 +35,7 @@ import {
   formatConsolidatedPromptMarkdown,
   formatFocusedPassLensLabel,
   formatFullResultMarkdown,
+  formatExpandedSectionsLine,
   formatHedgingCheckLine,
   formatLengthCheckLine,
   formatSpokenLengthLine,
@@ -1492,6 +1493,16 @@ export function FinalOutputTab({
                                 </span>
                               </li>
                             )}
+                            {autoChecks.expanded_sections && autoChecks.expanded_sections.length > 0 && (
+                              <li className="flex flex-wrap items-center gap-2">
+                                <span className="ui-text-secondary font-medium">
+                                  Expanded sections:
+                                </span>
+                                <span className="ui-text-primary">
+                                  {formatExpandedSectionsLine(autoChecks.expanded_sections)}
+                                </span>
+                              </li>
+                            )}
                             {autoChecks.sections && autoChecks.sections.length > 0 && (
                               <li className="space-y-1">
                                 <span className="ui-text-secondary font-medium">Sections:</span>
@@ -1528,6 +1539,16 @@ export function FinalOutputTab({
                                     high
                                   </span>
                                 )}
+                              </li>
+                            )}
+                            {typeof autoChecks.source_attributions === 'number' && (
+                              <li className="flex flex-wrap items-center gap-2">
+                                <span className="ui-text-secondary font-medium">
+                                  Source attributions:
+                                </span>
+                                <span className="ui-text-primary">
+                                  {autoChecks.source_attributions} statement(s) credit named sources; verify you supplied them
+                                </span>
                               </li>
                             )}
                             <li className="flex flex-wrap items-center gap-2">

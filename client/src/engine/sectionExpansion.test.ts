@@ -292,11 +292,11 @@ test('generateSingleFinalOutputPart expands only short budgeted sections, saniti
         invokeModel: async (_modelId, messages) => {
           callNum += 1;
           seenPrompts.push(messages.map((m) => m.content).join('\n'));
-          if (callNum <= 2) {
+          if (callNum === 1) {
             return makeCallResult(shortDraft);
           }
-          // Call 3: targeted expansion pass for Historical Background only
-          return makeCallResult(`## Historical Background\n${words(95, 'expanded')} (P-001).`);
+          // Call 2: targeted expansion pass for Historical Background only (no whole-document retry).
+          return makeCallResult(`${words(95, 'expanded')} (P-001).`);
         },
       },
     },
@@ -304,10 +304,10 @@ test('generateSingleFinalOutputPart expands only short budgeted sections, saniti
 
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  assert.equal(callNum, 3);
-  assert.match(seenPrompts[2], /Historical Background/);
-  assert.ok(!seenPrompts[2].includes('UNIQUE_INTRO_KEEP'));
-  assert.ok(!seenPrompts[2].includes('UNIQUE_CONCLUSION_KEEP'));
+  assert.equal(callNum, 2);
+  assert.match(seenPrompts[1], /Historical Background/);
+  assert.ok(!seenPrompts[1].includes('UNIQUE_INTRO_KEEP'));
+  assert.ok(!seenPrompts[1].includes('UNIQUE_CONCLUSION_KEEP'));
   assert.ok(result.text.includes('UNIQUE_INTRO_KEEP'));
   assert.ok(result.text.includes('UNIQUE_CONCLUSION_KEEP'));
   assert.ok(result.text.includes('expanded95'));
@@ -323,7 +323,7 @@ test('generateSingleFinalOutputPart caps section expansion passes and respects e
       id: 'D-001',
       project_id: 'p-exp',
       type: 'decision',
-      text: 'Section budgets: Section One (~200 words), Section Two (~200 words).',
+      text: 'Section budgets: Section Alpha (~200 words), Section Beta (~200 words).',
       author_agent: 'orch-1',
       author_name: 'Orchestrator',
       round: 1,
@@ -333,9 +333,9 @@ test('generateSingleFinalOutputPart caps section expansion passes and respects e
       updated_round: 1,
     },
   ];
-  const shortDraft = `## Section One\n${words(40, 'one')}\n\n## Section Two\n${words(40, 'two')}`;
+  const shortDraft = `## Section Alpha\n${words(40, 'one')}\n\n## Section Beta\n${words(40, 'two')}`;
 
-  // Always grows slightly, still short -> capped at 2 normal attempts + MAX_SECTION_EXPANSION_PASSES
+  // Always grows slightly, still short -> single pass: 1 initial draft + 2 section calls (max 1 pass, no whole-doc retry).
   let callNum = 0;
   const capped = await generateSingleFinalOutputPart({
     projectName: 'Expansion Cap',
@@ -355,15 +355,14 @@ test('generateSingleFinalOutputPart caps section expansion passes and respects e
         hasModelKey: () => true,
         invokeModel: async () => {
           callNum += 1;
-          if (callNum <= 2) return makeCallResult(shortDraft);
-          const extra = callNum === 3 ? 60 : 80;
-          return makeCallResult(`## Section One\n${words(extra, 'grow')}\n\n## Section Two\n${words(extra, 'growb')}`);
+          if (callNum === 1) return makeCallResult(shortDraft);
+          return makeCallResult(words(80, 'grow'));
         },
       },
     },
   });
   assert.equal(capped.ok, true);
-  assert.equal(callNum, 2 + MAX_SECTION_EXPANSION_PASSES);
+  assert.equal(callNum, 1 + MAX_SECTION_EXPANSION_PASSES * 2);
   if (capped.ok) {
     assert.ok(capped.warnings.some((w) => w.includes('remained short')));
   }
@@ -390,7 +389,7 @@ test('generateSingleFinalOutputPart caps section expansion passes and respects e
         hasModelKey: () => true,
         invokeModel: async () => {
           cancelCalls += 1;
-          if (cancelCalls === 2) controller.abort();
+          if (cancelCalls === 1) controller.abort();
           return makeCallResult(shortDraft);
         },
       },

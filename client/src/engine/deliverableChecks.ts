@@ -1,4 +1,5 @@
 import type {
+  ExpandedSectionRecord,
   FinalOutputAutoChecks,
   FinalOutputRecord,
   FocusedPassLens,
@@ -18,8 +19,11 @@ import type {
 import {
   formatFocusedPassLensLabel,
   getWaivedRequiredLenses,
+  LENGTH_TARGET_PATTERNS,
   listRequirementParts,
+  shouldSkipCoveragePass,
 } from './focusedPass';
+import { scanClaimCandidates } from './claimsScan';
 import { isStyleOrFormatPart } from './ledger';
 
 export type LedgerSourceItem = Pick<
@@ -29,28 +33,13 @@ export type LedgerSourceItem = Pick<
 
 const NUMBER_TOKEN = '(\\d{1,3}(?:,\\d{3})+|\\d+)';
 
-const RANGE_BETWEEN_RE = new RegExp(
-  `\\bbetween\\s+${NUMBER_TOKEN}\\s+and\\s+${NUMBER_TOKEN}\\s+words?\\b`,
-  'i'
-);
-const RANGE_TO_RE = new RegExp(
-  `\\b${NUMBER_TOKEN}\\s*(?:to|[-–—])\\s*${NUMBER_TOKEN}\\s+words?\\b`,
-  'i'
-);
-const MAX_RE = new RegExp(
-  `\\b(?:no\\s+more\\s+than|up\\s+to|under|at\\s+most|maximum(?:\\s+of)?|max\\.?)\\s+${NUMBER_TOKEN}\\s+words?\\b`,
-  'i'
-);
-const MIN_RE = new RegExp(
-  `\\b(?:at\\s+least|minimum(?:\\s+of)?|min\\.?|no\\s+less\\s+than|over)\\s+${NUMBER_TOKEN}\\s+words?\\b`,
-  'i'
-);
-const APPROX_KEYWORD_RE = new RegExp(
-  `\\b(?:approximately|approx\\.?|about|around|roughly|target(?:\\s+length)?(?:\\s+of)?(?:\\s+(?:approximately|approx\\.?|about|around|roughly))?)\\s+~?${NUMBER_TOKEN}\\s*(?:-|\\s)?words?\\b`,
-  'i'
-);
-const APPROX_TILDE_RE = new RegExp(`~\\s*${NUMBER_TOKEN}\\s*(?:-|\\s)?words?\\b`, 'i');
-const APPROX_HYPHEN_WORD_RE = new RegExp(`\\b${NUMBER_TOKEN}-word\\b`, 'i');
+const RANGE_BETWEEN_RE = LENGTH_TARGET_PATTERNS.rangeBetween;
+const RANGE_TO_RE = LENGTH_TARGET_PATTERNS.rangeTo;
+const MAX_RE = LENGTH_TARGET_PATTERNS.max;
+const MIN_RE = LENGTH_TARGET_PATTERNS.min;
+const APPROX_KEYWORD_RE = LENGTH_TARGET_PATTERNS.approxKeyword;
+const APPROX_TILDE_RE = LENGTH_TARGET_PATTERNS.approxTilde;
+const APPROX_HYPHEN_WORD_RE = LENGTH_TARGET_PATTERNS.approxHyphenWord;
 
 const LENGTH_FILLER_TOKENS = new Set([
   'target',
@@ -913,6 +902,56 @@ function matchBudgetToSection(
   };
 }
 
+export interface MatchedBudgetSummary {
+  total: number;
+  matchedCount: number;
+  matched: MatchedShortSection[];
+  short: MatchedShortSection[];
+  sections: Array<{ heading: string; text: string; words: number }>;
+}
+
+/**
+ * Matches all section budgets to detected deliverable sections and returns
+ * matched count alongside the subset under 70% of budget (sorted by largest deficit).
+ */
+export function matchSectionBudgets(
+  budgets: readonly SectionBudget[],
+  bodyText: string
+): MatchedBudgetSummary {
+  const sections = bodyText.trim() ? splitDeliverableSections(bodyText) : [];
+  if (budgets.length === 0 || sections.length === 0) {
+    return { total: budgets.length, matchedCount: 0, matched: [], short: [], sections };
+  }
+  const matched: MatchedShortSection[] = [];
+  const short: MatchedShortSection[] = [];
+  const seenIndices = new Set<number>();
+  for (const b of budgets) {
+    const match = matchBudgetToSection(b, sections);
+    if (!match || seenIndices.has(match.sectionIndex)) continue;
+    seenIndices.add(match.sectionIndex);
+    const entry: MatchedShortSection = {
+      label: b.label,
+      heading: match.heading,
+      sectionIndex: match.sectionIndex,
+      budget: b.words,
+      actual: match.actual,
+      text: match.text,
+    };
+    matched.push(entry);
+    if (match.actual < b.words * 0.7) {
+      short.push(entry);
+    }
+  }
+  short.sort((a, b) => (b.budget - b.actual) - (a.budget - a.actual));
+  return {
+    total: budgets.length,
+    matchedCount: matched.length,
+    matched,
+    short,
+    sections,
+  };
+}
+
 /**
  * Returns matched deliverable sections whose word count is below 70% of their budget,
  * sorted by largest word deficit first.
@@ -921,26 +960,95 @@ export function findShortDeliverableSections(
   budgets: readonly SectionBudget[],
   bodyText: string
 ): MatchedShortSection[] {
-  if (budgets.length === 0 || !bodyText.trim()) return [];
-  const sections = splitDeliverableSections(bodyText);
-  const short: MatchedShortSection[] = [];
-  const seenIndices = new Set<number>();
-  for (const b of budgets) {
-    const match = matchBudgetToSection(b, sections);
-    if (!match || seenIndices.has(match.sectionIndex)) continue;
-    if (match.actual < b.words * 0.7) {
-      seenIndices.add(match.sectionIndex);
-      short.push({
-        label: b.label,
-        heading: match.heading,
-        sectionIndex: match.sectionIndex,
-        budget: b.words,
-        actual: match.actual,
-        text: match.text,
-      });
+  return matchSectionBudgets(budgets, bodyText).short;
+}
+
+/**
+ * Replaces ONLY the body span of the section matching `heading`, preserving the
+ * heading line, any immediate underline rule, trailing blanks/dividers, and every
+ * byte outside the section body span verbatim.
+ */
+export function replaceSectionBodySpan(
+  fullText: string,
+  heading: string,
+  newBody: string
+): string {
+  const targetKey = stripHeadingDecoration(heading);
+  const cleanedBody = newBody.trim();
+  if (!targetKey || !cleanedBody || !fullText) return fullText;
+
+  // Walk lines preserving exact byte offsets and original line endings (\r\n vs \n).
+  const lines: Array<{ text: string; start: number; end: number; eol: string }> = [];
+  let pos = 0;
+  while (pos <= fullText.length) {
+    const lfIdx = fullText.indexOf('\n', pos);
+    if (lfIdx === -1) {
+      lines.push({ text: fullText.slice(pos), start: pos, end: fullText.length, eol: '' });
+      break;
+    }
+    const isCrLf = lfIdx > pos && fullText[lfIdx - 1] === '\r';
+    const textEnd = isCrLf ? lfIdx - 1 : lfIdx;
+    lines.push({
+      text: fullText.slice(pos, textEnd),
+      start: pos,
+      end: lfIdx + 1,
+      eol: isCrLf ? '\r\n' : '\n',
+    });
+    pos = lfIdx + 1;
+    if (pos === fullText.length) break;
+  }
+
+  let headingIdx = -1;
+  let nextBoundaryIdx = lines.length;
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineText = lines[i].text;
+    const isCaveats =
+      CAVEATS_HEADING_RE.test(lineText) || CAVEATS_INLINE_LABEL_RE.test(lineText);
+    if (headingIdx === -1) {
+      if (!isCaveats && isSectionHeadingLine(lineText) && stripHeadingDecoration(lineText) === targetKey) {
+        headingIdx = i;
+      }
+    } else if (isCaveats || isSectionHeadingLine(lineText)) {
+      nextBoundaryIdx = i;
+      break;
     }
   }
-  return short.sort((a, b) => (b.budget - b.actual) - (a.budget - a.actual));
+  if (headingIdx === -1) return fullText;
+
+  // Body starts after heading line + any immediate underline rule + leading blank lines.
+  let bodyStartIdx = headingIdx + 1;
+  if (bodyStartIdx < nextBoundaryIdx && HORIZONTAL_RULE_RE.test(lines[bodyStartIdx].text)) {
+    bodyStartIdx += 1;
+  }
+  while (bodyStartIdx < nextBoundaryIdx && !lines[bodyStartIdx].text.trim()) {
+    bodyStartIdx += 1;
+  }
+
+  // Body ends before trailing blank lines / dividers prior to the next section or Caveats.
+  let bodyEndIdx = nextBoundaryIdx;
+  while (
+    bodyEndIdx > bodyStartIdx &&
+    (!lines[bodyEndIdx - 1].text.trim() || HORIZONTAL_RULE_RE.test(lines[bodyEndIdx - 1].text))
+  ) {
+    bodyEndIdx -= 1;
+  }
+
+  const eol = lines[headingIdx].eol || '\n';
+  const normalizedBody = cleanedBody.replace(/\r\n/g, '\n').replace(/\n/g, eol);
+
+  if (bodyStartIdx === bodyEndIdx) {
+    const insertAt = bodyStartIdx < lines.length ? lines[bodyStartIdx].start : fullText.length;
+    const prefix = fullText.slice(0, insertAt);
+    const suffix = fullText.slice(insertAt);
+    const sep = prefix.endsWith(eol) ? '' : eol;
+    return `${prefix}${sep}${normalizedBody}${suffix ? `${eol}${suffix}` : ''}`;
+  }
+
+  const bodyStartOffset = lines[bodyStartIdx].start;
+  const lastBodyLine = lines[bodyEndIdx - 1];
+  const bodyEndOffset = lastBodyLine.end - lastBodyLine.eol.length;
+
+  return `${fullText.slice(0, bodyStartOffset)}${normalizedBody}${fullText.slice(bodyEndOffset)}`;
 }
 
 /**
@@ -1287,6 +1395,7 @@ export interface ComputeAutoChecksOptions {
   ledger?: readonly LedgerSourceItem[] | null;
   rounds?: RoundRecord[] | null;
   requiredLenses?: readonly FocusedPassLens[] | null;
+  expandedSections?: readonly ExpandedSectionRecord[] | null;
 }
 
 /**
@@ -1309,10 +1418,27 @@ export function computeFinalOutputAutoChecks(
   const sections =
     sectionBudgets.length > 0 ? checkSectionBudgets(sectionBudgets, bodyText) : undefined;
   const spoken = estimateSpokenLength(length.actual, approvedReq, options.ledger) ?? undefined;
+  const source_attributions = scanClaimCandidates(bodyText, { max: 200 }).filter(
+    (c) => c.kind === 'attribution'
+  ).length;
+  const skipCoverage = approvedReq ? shouldSkipCoveragePass(approvedReq) : false;
+  const effectiveRequiredLenses =
+    options.requiredLenses && options.requiredLenses.length > 0
+      ? skipCoverage
+        ? options.requiredLenses.filter((lens) => lens !== 'coverage')
+        : options.requiredLenses
+      : [];
   const waived_lenses =
-    options.rounds && options.requiredLenses && options.requiredLenses.length > 0
-      ? getWaivedRequiredLenses(options.rounds, options.requiredLenses)
+    options.rounds && effectiveRequiredLenses.length > 0
+      ? getWaivedRequiredLenses(options.rounds, effectiveRequiredLenses)
       : undefined;
+  const expanded_sections =
+    options.expandedSections && options.expandedSections.length > 0
+      ? [...options.expandedSections]
+      : record.source.expanded_sections?.architecture &&
+          record.source.expanded_sections.architecture.length > 0
+        ? [...record.source.expanded_sections.architecture]
+        : undefined;
 
   return {
     generated_at: now,
@@ -1320,9 +1446,11 @@ export function computeFinalOutputAutoChecks(
     ids: { removed, remaining },
     parts,
     hedging,
+    source_attributions,
     ...(waived_lenses && waived_lenses.length > 0 ? { waived_lenses } : {}),
     ...(sections && sections.length > 0 ? { sections } : {}),
     ...(spoken ? { spoken } : {}),
+    ...(expanded_sections ? { expanded_sections } : {}),
   };
 }
 
@@ -1369,6 +1497,17 @@ export const AUTO_CHECKS_NOTE = 'Automatic word-level checks, no model involved.
 export const AUTO_CHECKS_PARAPHRASE_NOTE =
   'Requirement part check is word-level and can miss paraphrases.';
 
+export function formatExpandedSectionsLine(
+  expanded: readonly ExpandedSectionRecord[]
+): string {
+  return expanded
+    .map(
+      (s) =>
+        `${s.label} ${formatInt(s.before_words)} to ${formatInt(s.after_words)} words`
+    )
+    .join(', ');
+}
+
 /**
  * Formats the Automatic checks block as plain text lines for copy and .txt export.
  */
@@ -1381,6 +1520,9 @@ export function formatAutoChecksLines(autoChecks: FinalOutputAutoChecks): string
       (lens) => `${formatFocusedPassLensLabel(lens)} check: not completed`
     ),
     `Length: ${formatLengthCheckLine(autoChecks.length)}`,
+    ...(autoChecks.expanded_sections && autoChecks.expanded_sections.length > 0
+      ? [`Expanded sections: ${formatExpandedSectionsLine(autoChecks.expanded_sections)}`]
+      : []),
     ...(autoChecks.spoken
       ? [`Estimated spoken length: ${formatSpokenLengthLine(autoChecks.spoken)}`]
       : []),
@@ -1394,6 +1536,11 @@ export function formatAutoChecksLines(autoChecks: FinalOutputAutoChecks): string
       : []),
     ...(autoChecks.hedging
       ? [`Hedging phrases: ${formatHedgingCheckLine(autoChecks.hedging)}`]
+      : []),
+    ...(typeof autoChecks.source_attributions === 'number'
+      ? [
+          `Source attributions: ${autoChecks.source_attributions} statement(s) credit named sources; verify you supplied them`,
+        ]
       : []),
     `Ledger ids: ${autoChecks.ids.removed} removed, ${autoChecks.ids.remaining} remaining in text`,
     `Requirement parts: ${trace.found} of ${trace.checked} parts found in the text`,

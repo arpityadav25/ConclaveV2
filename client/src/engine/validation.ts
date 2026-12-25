@@ -43,6 +43,54 @@ const WITHDRAWAL_NOTE_RE = /withdraw|retract|resolved|no longer|drop/i;
 const AGREEMENT_NOTE_RE = /\bagree/i;
 const MAX_COVERAGE_EVIDENCE_WORDS = 20;
 
+export const STANDARD_COVERAGE_GAP_NOTE = 'No relevant accepted plan item found';
+const AGENT_META_COVERAGE_NOTE_RE =
+  /evidence does not|keyword|does not match|must be|invalid|not a substring/i;
+const FOCUSED_TEXT_ALIAS_KEYS = [
+  'description',
+  'title',
+  'summary',
+  'claim',
+  'concern',
+  'issue',
+  'finding',
+  'breaks',
+  'impact',
+  'observation',
+] as const;
+const DEFAULT_FOCUSED_FIX = 'Review and address this concern.';
+const DEFAULT_FOCUSED_RATIONALE = 'Raised in a focused pass.';
+const MAX_DERIVED_EVIDENCE_TEXT_CHARS = 240;
+
+function firstSentenceOf(raw: string, maxChars = MAX_DERIVED_EVIDENCE_TEXT_CHARS): string {
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  const match = cleaned.match(/^(.+?[.!?])(?:\s|$)/);
+  const sentence = match ? match[1].trim() : cleaned;
+  if (sentence.length <= maxChars) return sentence;
+  return `${sentence.slice(0, maxChars - 3).replace(/\s+\S*$/, '').trimEnd()}...`;
+}
+
+function firstNonEmptyAliasString(obj: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'string') {
+      const cleaned = sanitizeModelOutput(val);
+      if (cleaned) return cleaned;
+    }
+  }
+  return '';
+}
+
+function normalizeCoverageNote(rawNote: string): string {
+  const cleaned = rawNote ? rawNote.slice(0, 200) : '';
+  if (!cleaned) return '';
+  if (AGENT_META_COVERAGE_NOTE_RE.test(cleaned)) {
+    return STANDARD_COVERAGE_GAP_NOTE;
+  }
+  return cleaned;
+}
+
 function normalizeForCoverageMatch(text: string): string {
   return text
     .toLowerCase()
@@ -139,6 +187,7 @@ export function parseAndValidateAgentTurn(
   const warnings: string[] = [];
   let droppedEmptyObjections = 0;
   let droppedCoverageObjections = 0;
+  let filledFocusedFieldCount = 0;
   const objections: AgentObjectionOutput[] = [];
   for (let i = 0; i < (obj.objections as unknown[]).length; i += 1) {
     const raw = (obj.objections as unknown[])[i];
@@ -151,10 +200,10 @@ export function parseAndValidateAgentTurn(
       continue;
     }
     const o = raw as Record<string, unknown>;
-    const hasTextKey = Object.prototype.hasOwnProperty.call(o, 'text');
     let text = typeof o.text === 'string' ? sanitizeModelOutput(o.text) : '';
-    const evidence = typeof o.evidence === 'string' ? sanitizeModelOutput(o.evidence) : '';
-    const fix = typeof o.fix === 'string' ? sanitizeModelOutput(o.fix) : '';
+    let evidence = typeof o.evidence === 'string' ? sanitizeModelOutput(o.evidence) : '';
+    let fix = typeof o.fix === 'string' ? sanitizeModelOutput(o.fix) : '';
+    let severity = typeof o.severity === 'string' ? o.severity.trim().toLowerCase() : '';
     if (options.isFocusedPass) {
       if (options.focusedLens === 'coverage') {
         if (!text) {
@@ -164,24 +213,40 @@ export function parseAndValidateAgentTurn(
         }
         continue;
       }
+      let filledThisItem = false;
       if (!text) {
-        const altDesc =
-          typeof o.description === 'string' ? sanitizeModelOutput(o.description) : '';
-        if (altDesc) {
-          text = altDesc;
-          warnings.push(`Used "description" as text for objection[${i}]`);
-        } else if (!hasTextKey && (evidence || fix)) {
-          errors.push(
-            `objections[${i}] is missing required "text" string (put the objection summary in "text", not "description" or "id").`
-          );
-          continue;
-        } else {
-          droppedEmptyObjections += 1;
-          continue;
+        const aliasText = firstNonEmptyAliasString(o, FOCUSED_TEXT_ALIAS_KEYS);
+        if (aliasText) {
+          text = aliasText;
+          filledThisItem = true;
+        } else if (evidence) {
+          const derived = firstSentenceOf(evidence);
+          if (derived) {
+            text = derived;
+            filledThisItem = true;
+          }
         }
       }
+      if (!text) {
+        droppedEmptyObjections += 1;
+        continue;
+      }
+      if (!evidence) {
+        evidence = text;
+        filledThisItem = true;
+      }
+      if (!fix) {
+        fix = DEFAULT_FOCUSED_FIX;
+        filledThisItem = true;
+      }
+      if (!VALID_SEVERITIES.has(severity as LedgerSeverity)) {
+        severity = 'medium';
+        filledThisItem = true;
+      }
+      if (filledThisItem) {
+        filledFocusedFieldCount += 1;
+      }
     }
-    const severity = typeof o.severity === 'string' ? o.severity.trim().toLowerCase() : '';
     const target = typeof o.target === 'string' ? o.target.trim() : '';
     const repeats =
       typeof o.repeats === 'string' && o.repeats.trim().length > 0 && o.repeats.trim() !== 'null'
@@ -224,12 +289,36 @@ export function parseAndValidateAgentTurn(
       continue;
     }
     const p = raw as Record<string, unknown>;
-    const text = typeof p.text === 'string' ? sanitizeModelOutput(p.text) : '';
-    if (!text) {
-      if (options.isFocusedPass) {
+    let text = typeof p.text === 'string' ? sanitizeModelOutput(p.text) : '';
+    let rationale = typeof p.rationale === 'string' ? sanitizeModelOutput(p.rationale) : '';
+    if (options.isFocusedPass) {
+      let filledThisItem = false;
+      if (!text) {
+        const aliasText = firstNonEmptyAliasString(p, FOCUSED_TEXT_ALIAS_KEYS);
+        if (aliasText) {
+          text = aliasText;
+          filledThisItem = true;
+        } else {
+          const evText = typeof p.evidence === 'string' ? sanitizeModelOutput(p.evidence) : '';
+          const derived = evText ? firstSentenceOf(evText) : '';
+          if (derived) {
+            text = derived;
+            filledThisItem = true;
+          }
+        }
+      }
+      if (!text) {
         droppedEmptyProposals += 1;
         continue;
       }
+      if (!rationale) {
+        rationale = DEFAULT_FOCUSED_RATIONALE;
+        filledThisItem = true;
+      }
+      if (filledThisItem) {
+        filledFocusedFieldCount += 1;
+      }
+    } else if (!text) {
       errors.push(`proposals[${i}].text must be a non-empty string.`);
       continue;
     }
@@ -239,9 +328,12 @@ export function parseAndValidateAgentTurn(
         : null;
     proposals.push({
       text,
-      rationale: typeof p.rationale === 'string' ? sanitizeModelOutput(p.rationale) : '',
+      rationale,
       revises,
     });
+  }
+  if (filledFocusedFieldCount > 0) {
+    warnings.push(`Filled missing fields from alternate keys in ${filledFocusedFieldCount} item(s)`);
   }
   if (droppedEmptyProposals > 0) {
     warnings.push(`Dropped ${droppedEmptyProposals} empty proposal(s)`);
@@ -399,6 +491,7 @@ export function parseAndValidateAgentTurn(
         const parsedEntries: CoverageCheckEntry[] = [];
         const seenPartIds = new Set<string>();
         let allEntriesCoveredWithValidIds = true;
+        let downgradedCount = 0;
 
         for (let i = 0; i < obj.coverage_check.length; i += 1) {
           const rawEntry = obj.coverage_check[i];
@@ -411,9 +504,9 @@ export function parseAndValidateAgentTurn(
           const partId = typeof e.part_id === 'string' ? e.part_id.trim().toUpperCase() : '';
           const partLabel = typeof e.part === 'string' ? sanitizeModelOutput(e.part).trim() : '';
           const status = typeof e.status === 'string' ? e.status.trim().toLowerCase() : '';
-          const evidence = typeof e.evidence === 'string' ? sanitizeModelOutput(e.evidence).trim() : '';
+          let evidence = typeof e.evidence === 'string' ? sanitizeModelOutput(e.evidence).trim() : '';
           const rawEntryNote = typeof e.note === 'string' ? sanitizeModelOutput(e.note).trim() : '';
-          const entryNote = rawEntryNote ? rawEntryNote.slice(0, 200) : '';
+          let entryNote = normalizeCoverageNote(rawEntryNote);
           if (!partId || !/^R\d+$/.test(partId)) {
             errors.push(`coverage_check[${i}].part_id must be a valid numbered ID like "R1" (got "${typeof e.part_id === 'string' ? e.part_id : ''}").`);
             allEntriesCoveredWithValidIds = false;
@@ -453,8 +546,8 @@ export function parseAndValidateAgentTurn(
             .map((id) => id.trim())
             .filter(Boolean);
 
-          const typedStatus = status as CoverageCheckStatus;
-          if (typedStatus === 'covered') {
+          let effectiveStatus = status as CoverageCheckStatus;
+          if (effectiveStatus === 'covered') {
             const unknownIds = validIdSet ? ledgerIds.filter((id) => !validIdSet.has(id)) : [];
             const validCited = validIdSet ? ledgerIds.filter((id) => validIdSet.has(id)) : ledgerIds;
             if (ledgerIds.length === 0 || validCited.length === 0) {
@@ -467,57 +560,52 @@ export function parseAndValidateAgentTurn(
                 `coverage_check[${i}] ("${partId}") cites unknown or withdrawn/rejected ledger ID(s): ${unknownIds.join(', ')}. Cite only existing active/open/resolved/accepted ledger IDs.`
               );
               allEntriesCoveredWithValidIds = false;
-            } else if (!evidence) {
-              errors.push(
-                `${partId}: marked "covered" but missing required verbatim "evidence" quote (max ${MAX_COVERAGE_EVIDENCE_WORDS} words) from a cited ledger item.`
-              );
-              allEntriesCoveredWithValidIds = false;
-            } else if (countWords(evidence) > MAX_COVERAGE_EVIDENCE_WORDS) {
-              errors.push(
-                `${partId}: evidence quote exceeds ${MAX_COVERAGE_EVIDENCE_WORDS} words (got ${countWords(evidence)}). Use a shorter verbatim quote from the cited ledger item.`
-              );
-              allEntriesCoveredWithValidIds = false;
             } else {
-              const normalizedEvidence = normalizeForCoverageMatch(evidence);
-              if (!normalizedEvidence) {
-                errors.push(
-                  `${partId}: evidence quote is empty after normalization; provide a verbatim quote from a cited ledger item.`
-                );
-                allEntriesCoveredWithValidIds = false;
+              let evidenceFailed = false;
+              if (!evidence) {
+                evidenceFailed = true;
+              } else if (countWords(evidence) > MAX_COVERAGE_EVIDENCE_WORDS) {
+                evidenceFailed = true;
               } else {
-                if (options.ledgerTextById) {
-                  const matchesCitedItem = validCited.some((id) => {
-                    const itemText = lookupLedgerText(id);
-                    if (typeof itemText !== 'string' || !itemText.trim()) return false;
-                    return normalizeForCoverageMatch(itemText).includes(normalizedEvidence);
-                  });
-                  if (!matchesCitedItem) {
-                    errors.push(
-                      `${partId}: evidence quote is not a verbatim substring of cited ledger item(s) (${validCited.join(', ')}).`
-                    );
-                    allEntriesCoveredWithValidIds = false;
+                const normalizedEvidence = normalizeForCoverageMatch(evidence);
+                if (!normalizedEvidence) {
+                  evidenceFailed = true;
+                } else {
+                  if (options.ledgerTextById) {
+                    const matchesCitedItem = validCited.some((id) => {
+                      const itemText = lookupLedgerText(id);
+                      if (typeof itemText !== 'string' || !itemText.trim()) return false;
+                      return normalizeForCoverageMatch(itemText).includes(normalizedEvidence);
+                    });
+                    if (!matchesCitedItem) {
+                      evidenceFailed = true;
+                    }
                   }
-                }
-                if (discriminatingByPart !== null) {
-                  const partIndex = Number.parseInt(partId.slice(1), 10) - 1;
-                  const partDisc = discriminatingByPart[partIndex];
-                  if (partDisc && partDisc.size > 0) {
-                    const evTokens = tokenizeContentWords(evidence);
-                    let sharesDiscToken = false;
-                    for (const tok of evTokens) {
-                      if (partDisc.has(tok)) {
-                        sharesDiscToken = true;
-                        break;
+                  if (!evidenceFailed && discriminatingByPart !== null) {
+                    const partIndex = Number.parseInt(partId.slice(1), 10) - 1;
+                    const partDisc = discriminatingByPart[partIndex];
+                    if (partDisc && partDisc.size > 0) {
+                      const evTokens = tokenizeContentWords(evidence);
+                      let sharesDiscToken = false;
+                      for (const tok of evTokens) {
+                        if (partDisc.has(tok)) {
+                          sharesDiscToken = true;
+                          break;
+                        }
+                      }
+                      if (!sharesDiscToken) {
+                        evidenceFailed = true;
                       }
                     }
-                    if (!sharesDiscToken) {
-                      errors.push(
-                        `${partId}: evidence does not mention this requirement part; mark it partial and propose a fix.`
-                      );
-                      allEntriesCoveredWithValidIds = false;
-                    }
                   }
                 }
+              }
+              if (evidenceFailed) {
+                effectiveStatus = 'partial';
+                evidence = '';
+                entryNote = STANDARD_COVERAGE_GAP_NOTE;
+                downgradedCount += 1;
+                allEntriesCoveredWithValidIds = false;
               }
             }
           } else {
@@ -527,11 +615,17 @@ export function parseAndValidateAgentTurn(
           parsedEntries.push({
             part_id: partId,
             ...(partLabel ? { part: partLabel } : {}),
-            status: typedStatus,
+            status: effectiveStatus,
             ledger_ids: ledgerIds,
             ...(evidence ? { evidence } : {}),
             ...(entryNote ? { note: entryNote } : {}),
           });
+        }
+
+        if (downgradedCount > 0) {
+          warnings.push(
+            `Downgraded ${downgradedCount} covered entry/entries to partial (${STANDARD_COVERAGE_GAP_NOTE})`
+          );
         }
 
         if (expectedPartIds !== null) {

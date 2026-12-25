@@ -164,12 +164,12 @@ export const ORCHESTRATOR_STALL_RULING_PROTOCOL = [
 
 export const AGENT_SOURCE_POLICY = [
   '# Source Policy',
-  'Source policy: you cannot browse or open documents, so what you know comes from memory and can be wrong. Be specific: where you are reasonably sure, name the concrete platforms, programmes, agreements, institutions and places instead of writing vague generalities. Never invent figures, uncertainty margins, quotes, report titles or citations, and never attribute a statement to a named source as if you had consulted it. If you are unsure of a detail, say so once, in that item. Do not propose rules that need sources you cannot access, and do not propose disclaimers on individual sentences; propose one caveat instead. If a claim looks wrong, flag it with the correction and your confidence.',
+  'Source policy: you cannot browse or open documents, so what you know comes from memory and can be wrong. Be specific: where you are reasonably sure, name the concrete platforms, programmes, agreements, institutions and places instead of writing vague generalities. Never invent figures, uncertainty margins, quotes, report titles or citations, and never attribute a statement to a named source as if you had consulted it. If you are unsure of a detail, say so once, in that item. Do not propose rules that need sources you cannot access, and do not propose disclaimers on individual sentences; propose one caveat instead. Do not propose basing the work on named institutions or publications as sources; propose topics and structure instead. If a claim looks wrong, flag it with the correction and your confidence.',
 ].join('\n');
 
 export const FINAL_OUTPUT_SOURCE_POLICY = [
   'Source policy:',
-  "Write concrete, specific content: name well-known platforms, programmes, agreements, institutions and places where you are reasonably confident. State uncertainty ONCE, in the Caveats section. Do not add uncertainty phrases such as 'inherent uncertainty margins', 'open-source estimates' or 'public domain estimates' to individual paragraphs, and if accepted ledger items ask for per-item or per-sentence disclaimers, apply them once, globally. Never state numeric uncertainty margins and never write 'according to <named source>' unless the requirements or an accepted item say the user supplied that source.",
+  "Write concrete, specific content: name well-known platforms, programmes, agreements, institutions and places where you are reasonably confident. State uncertainty ONCE, in the Caveats section. Do not add uncertainty phrases such as 'inherent uncertainty margins', 'open-source estimates' or 'public domain estimates' to individual paragraphs, and if accepted ledger items ask for per-item or per-sentence disclaimers, apply them once, globally. Never state numeric uncertainty margins and never write 'according to <named source>' unless the requirements or an accepted item say the user supplied that source. Do not say the report 'utilizes', 'draws on', 'is based on' or 'relies on' named institutions or documents unless the user supplied them; you may name well-known institutions as places a reader could look.",
 ].join('\n');
 
 export const CLAIMS_AUDIT_SCHEMA_HINT = `{
@@ -248,11 +248,10 @@ export const AGENT_FOCUSED_PASS_PROTOCOL = [
   '- Do NOT agree with items and do NOT include a "sign_off" field.',
   '- Be brief and concrete.',
   '- "no_findings": true is a valid and encouraged answer when there is nothing new under this lens (for coverage, only when every listed part_id is included and "covered" with valid ledger IDs and verbatim evidence).',
-  '- Return ONLY a single valid JSON object with keys: agreements (always []), objections, proposals, position_changes (always []), and optional no_findings (true) + no_findings_note (one short sentence). Coverage passes MUST also include "coverage_check" covering every listed part_id (R1..Rn) exactly once.',
-  '- Each objection object MUST use this exact shape: { "target": "requirements" | "<ledger-id>", "text": "<concise objection>", "severity": "low" | "medium" | "high" | "critical", "evidence": "<concrete evidence>", "fix": "<concrete fix>", "repeats": null }. The "text" field is required (do NOT use "description" or omit "text").',
-  '- Each proposal object MUST use: { "text": "<concise proposal>", "rationale": "<why>", "revises": null }.',
+  '- Return ONLY a single valid JSON object. Use exactly these field names:',
+  '{"agreements":[],"objections":[{"text":"...","severity":"low|medium|high|critical","evidence":"...","fix":"..."}],"proposals":[{"text":"...","rationale":"..."}],"position_changes":[],"no_findings":false,"coverage_check":[{"part_id":"R1","status":"covered|partial|not_covered","ledger_ids":["P-001"],"evidence":"...","note":"..."}]}',
+  '- Include "coverage_check" (every listed R1..Rn once) on coverage passes only; omit it on other lenses. Do NOT include "sign_off" or prose/markdown fences.',
   `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
-  '- Do NOT include "sign_off" or prose/markdown fences outside the JSON.',
 ].join('\n');
 
 

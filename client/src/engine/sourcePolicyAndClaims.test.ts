@@ -242,7 +242,7 @@ test('2. Existing coverage rules still hold: covered needs real ledger ID, parti
   );
   assert.equal(badLedger.ok, false);
 
-  // partial without proposal
+  // covered entry with missing evidence downgrades to partial; turn stays valid
   const noProp = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
@@ -256,7 +256,10 @@ test('2. Existing coverage rules still hold: covered needs real ledger ID, parti
     }),
     opts
   );
-  assert.equal(noProp.ok, false);
+  assert.equal(noProp.ok, true);
+  if (noProp.ok) {
+    assert.equal(noProp.output.coverage_check?.[0].status, 'partial');
+  }
 
   // partial with proposal and no_findings: true -> invalid
   const partialNoFindings = parseAndValidateAgentTurn(
@@ -528,6 +531,6 @@ test('13. Plain sentence yields none; cap of 40, deduplication, and formatter tr
   assert.ok(firstLine.length < 260);
 });
 
-test('14. ENGINE_RULES_VERSION is 13', () => {
-  assert.equal(ENGINE_RULES_VERSION, 13);
+test('15. ENGINE_RULES_VERSION is 15', () => {
+  assert.equal(ENGINE_RULES_VERSION, 15);
 });

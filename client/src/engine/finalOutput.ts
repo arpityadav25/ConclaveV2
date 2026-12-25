@@ -3,6 +3,7 @@ import { collabRunSettingKey, db, getSetting, SETTING_KEYS } from '@/db';
 import type {
   AgentRecord,
   CollabRunRecord,
+  ExpandedSectionRecord,
   FinalOutputMode,
   FinalOutputPartKey,
   FinalOutputPartStatus,
@@ -552,11 +553,15 @@ export async function generateFinalOutput(
       const sanitizedIdsByPart: Partial<Record<FinalOutputPartKey, string[]>> = {};
       const remainingIdsByPart: Partial<Record<FinalOutputPartKey, string[]>> = {};
       const tokenUsageByPart: Partial<Record<FinalOutputPartKey, PartTokenUsage>> = {};
+      const expandedSectionsByPart: Partial<Record<FinalOutputPartKey, ExpandedSectionRecord[]>> = {};
       const buildMeta = () => ({
         ...sourceMeta,
         sanitized_ids: { ...sanitizedIdsByPart },
         remaining_ids: { ...remainingIdsByPart },
         token_usage: { ...tokenUsageByPart },
+        ...(Object.keys(expandedSectionsByPart).length > 0
+          ? { expanded_sections: { ...expandedSectionsByPart } }
+          : {}),
       });
 
       let activeOrchestrator = ctx.orchestrator;
@@ -723,6 +728,11 @@ export async function generateFinalOutput(
               remainingIdsByPart[part] = res.remainingIds;
             } else {
               delete remainingIdsByPart[part];
+            }
+            if (res.expandedSections && res.expandedSections.length > 0) {
+              expandedSectionsByPart[part] = res.expandedSections;
+            } else {
+              delete expandedSectionsByPart[part];
             }
             delete partErrors[part];
             markTickerItemState(
@@ -930,11 +940,17 @@ export async function regenerateFinalOutputPart(
       const tokenUsageByPart: Partial<Record<FinalOutputPartKey, PartTokenUsage>> = {
         ...(sourceRecord.source.token_usage ?? {}),
       };
+      const expandedSectionsByPart: Partial<Record<FinalOutputPartKey, ExpandedSectionRecord[]>> = {
+        ...(sourceRecord.source.expanded_sections ?? {}),
+      };
       const buildMeta = () => ({
         ...sourceMeta,
         sanitized_ids: { ...sanitizedIdsByPart },
         remaining_ids: { ...remainingIdsByPart },
         token_usage: { ...tokenUsageByPart },
+        ...(Object.keys(expandedSectionsByPart).length > 0
+          ? { expanded_sections: { ...expandedSectionsByPart } }
+          : {}),
       });
       const partLabel = partLabels[part];
       updateProjectRunSnapshot(
@@ -1057,6 +1073,11 @@ export async function regenerateFinalOutputPart(
             remainingIdsByPart[part] = res.remainingIds;
           } else {
             delete remainingIdsByPart[part];
+          }
+          if (res.expandedSections && res.expandedSections.length > 0) {
+            expandedSectionsByPart[part] = res.expandedSections;
+          } else {
+            delete expandedSectionsByPart[part];
           }
           nextPartStatus[part] = res.truncated ? 'partial' : 'complete';
           modelsUsed[part] = res.modelUsed;
@@ -1252,11 +1273,17 @@ export async function retryMissingFinalOutputParts(
       const tokenUsageByPart: Partial<Record<FinalOutputPartKey, PartTokenUsage>> = {
         ...(sourceRecord.source.token_usage ?? {}),
       };
+      const expandedSectionsByPart: Partial<Record<FinalOutputPartKey, ExpandedSectionRecord[]>> = {
+        ...(sourceRecord.source.expanded_sections ?? {}),
+      };
       const buildMeta = () => ({
         ...sourceMeta,
         sanitized_ids: { ...sanitizedIdsByPart },
         remaining_ids: { ...remainingIdsByPart },
         token_usage: { ...tokenUsageByPart },
+        ...(Object.keys(expandedSectionsByPart).length > 0
+          ? { expanded_sections: { ...expandedSectionsByPart } }
+          : {}),
       });
       const overallTickerKey = `final-retry-overall-${idFn()}`;
       updateProjectRunSnapshot(
@@ -1407,6 +1434,11 @@ export async function retryMissingFinalOutputParts(
               remainingIdsByPart[part] = res.remainingIds;
             } else {
               delete remainingIdsByPart[part];
+            }
+            if (res.expandedSections && res.expandedSections.length > 0) {
+              expandedSectionsByPart[part] = res.expandedSections;
+            } else {
+              delete expandedSectionsByPart[part];
             }
             delete partErrors[part];
             markTickerItemState(
