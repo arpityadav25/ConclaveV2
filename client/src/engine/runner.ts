@@ -742,6 +742,15 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
     rounds.find((r) => r.status === 'in_progress') ?? null;
   const roundNumber = activeRound ? activeRound.number : rounds.length + 1;
   const prevRound = rounds.find((r) => r.number === roundNumber - 1) ?? null;
+  const prevNormalRound =
+    [...rounds]
+      .filter((r) => r.number < roundNumber && r.kind !== 'focused')
+      .sort((a, b) => b.number - a.number)[0] ?? null;
+  const prevSummary = prevRound?.summary?.trim()
+    ? prevRound.summary
+    : prevNormalRound?.summary ?? '';
+  const carriedFocusDirective =
+    prevRound?.focus_directive ?? prevNormalRound?.focus_directive ?? null;
   const models = await db.models.toArray();
 
   if (activeRound?.step === 'orchestrator_update') {
@@ -762,7 +771,7 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
       orchestratorPrompt: orchPromptRaw ?? DEFAULT_ORCHESTRATOR_PROMPT,
       approvedReq: prereq.approvedReq,
       ledger,
-      previousSummary: prevRound?.summary ?? '',
+      previousSummary: prevSummary,
       round: activeRound,
       contextWindow,
     });
@@ -824,7 +833,7 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
         agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
         approvedReq: prereq.approvedReq,
         ledger,
-        latestSummary: prevRound?.summary ?? '',
+        latestSummary: prevSummary,
         lens: isFocusedPassLens(activeRound?.lens) ? activeRound!.lens : 'coverage',
         roundNumber,
         maxRounds: state.max_rounds || 10,
@@ -836,7 +845,7 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
         agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
         approvedReq: prereq.approvedReq,
         ledger,
-        latestSummary: prevRound?.summary ?? '',
+        latestSummary: prevSummary,
         previousRoundOutputs: prevRound?.agent_outputs ?? [],
         previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
         agentHistoryOutputs: collectAgentAllValidOutputs(
@@ -850,6 +859,7 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
         maxRounds: state.max_rounds || 10,
         contextWindow,
         phase: isCrossReview ? 'cross_review' : 'agent_turn',
+        focusDirective: carriedFocusDirective,
       });
 
   if (!built.ok) {
@@ -2002,7 +2012,7 @@ export async function extendCollaborationRun(
         pause_requested: false,
         paused_error: null,
         pending_thrash_swap: null,
-        token_budget_warned: false,
+        token_budget_warned: Boolean(existing.token_budget_warned),
         updated_at: now,
       });
 
@@ -2426,6 +2436,15 @@ async function executeCollaborationLoopInner(
       }
 
       const prevRound = allRounds.find((r) => r.number === round!.number - 1) ?? null;
+      const prevNormalRound =
+        [...allRounds]
+          .filter((r) => r.number < round!.number && r.kind !== 'focused')
+          .sort((a, b) => b.number - a.number)[0] ?? null;
+      const prevSummary = prevRound?.summary?.trim()
+        ? prevRound.summary
+        : prevNormalRound?.summary ?? '';
+      const carriedFocusDirective =
+        prevRound?.focus_directive ?? prevNormalRound?.focus_directive ?? null;
 
       // STEP 1 (agent_turns) & STEP 1b (cross_review): sequential turns in fixed position order
       if (round.step === 'agent_turns' || round.step === 'cross_review') {
@@ -2521,7 +2540,7 @@ async function executeCollaborationLoopInner(
               agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
               approvedReq,
               ledger,
-              latestSummary: prevRound?.summary ?? '',
+              latestSummary: prevSummary,
               previousRoundOutputs: prevRound?.agent_outputs ?? [],
               previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
               agentHistoryOutputs: collectAgentAllValidOutputs(
@@ -2535,6 +2554,7 @@ async function executeCollaborationLoopInner(
               maxRounds: state.max_rounds,
               contextWindow: win,
               phase: isCrossReview ? 'cross_review' : 'agent_turn',
+              focusDirective: carriedFocusDirective,
               handoff: handoff
                 ? {
                     previousModelName: handoff.fromModelName,
@@ -2675,7 +2695,7 @@ async function executeCollaborationLoopInner(
                   agentRules: agentRulesRaw ?? DEFAULT_AGENT_RULES,
                   approvedReq,
                   ledger,
-                  latestSummary: prevRound?.summary ?? '',
+                  latestSummary: prevSummary,
                   previousRoundOutputs: prevRound?.agent_outputs ?? [],
                   previousRoundCrossReviewOutputs: prevRound?.cross_review_outputs ?? [],
                   agentHistoryOutputs: collectAgentAllValidOutputs(
@@ -2688,6 +2708,7 @@ async function executeCollaborationLoopInner(
                   roundNumber: round!.number,
                   maxRounds: state.max_rounds,
                   phase: isCrossReview ? 'cross_review' : 'agent_turn',
+                  focusDirective: carriedFocusDirective,
                   handoff: {
                     previousModelName: handoff.fromModelName,
                     step: 'agent_turn',
@@ -4709,6 +4730,7 @@ async function executeCollaborationLoopInner(
           progress: roundProgress,
           ...(combinedCoverageNote ? { coverage_note: combinedCoverageNote } : {}),
           ...(consistencyNote ? { consistency_note: consistencyNote } : {}),
+          ...(validation.nextRoundFocus ? { focus_directive: validation.nextRoundFocus } : {}),
           raw_response: rawText,
           completed_at: Date.now(),
         };

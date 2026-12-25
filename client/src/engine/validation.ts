@@ -429,9 +429,22 @@ export function parseAndValidateAgentTurn(
     }
   }
 
+  let no_new_points: boolean | undefined;
   let no_findings: boolean | undefined;
   let no_findings_note: string | null = null;
   let coverage_check: CoverageCheckEntry[] | undefined;
+  if (!options.isFocusedPass) {
+    if (
+      Object.prototype.hasOwnProperty.call(obj, 'no_new_points') &&
+      obj.no_new_points !== undefined
+    ) {
+      if (typeof obj.no_new_points !== 'boolean') {
+        errors.push('"no_new_points" must be a boolean when provided.');
+      } else {
+        no_new_points = obj.no_new_points;
+      }
+    }
+  }
   if (options.isFocusedPass) {
     if (
       Object.prototype.hasOwnProperty.call(obj, 'sign_off') &&
@@ -694,6 +707,11 @@ export function parseAndValidateAgentTurn(
     return { ok: false, errors };
   }
 
+  if (no_new_points === true && (objections.length > 0 || proposals.length > 0)) {
+    no_new_points = false;
+    warnings.push('Ignored "no_new_points": true because new objections or proposals were included.');
+  }
+
   return {
     ok: true,
     output: {
@@ -702,6 +720,7 @@ export function parseAndValidateAgentTurn(
       proposals,
       position_changes,
       sign_off,
+      ...(no_new_points !== undefined ? { no_new_points } : {}),
       ...(no_findings !== undefined ? { no_findings } : {}),
       ...(no_findings_note ? { no_findings_note } : {}),
       ...(coverage_check !== undefined ? { coverage_check } : {}),
@@ -717,7 +736,13 @@ export function parseAndValidateOrchestratorUpdate(
   rawText: string,
   existingLedger: LedgerItemRecord[]
 ):
-  | { ok: true; operations: LedgerOperation[]; rollingSummary: string; summaryTrimmed: boolean }
+  | {
+      ok: true;
+      operations: LedgerOperation[];
+      rollingSummary: string;
+      summaryTrimmed: boolean;
+      nextRoundFocus: string | null;
+    }
   | { ok: false; errors: string[] } {
   const jsonBlock = extractJsonBlock(rawText);
   if (!jsonBlock) {
@@ -869,11 +894,20 @@ export function parseAndValidateOrchestratorUpdate(
   }
   const wordCount = countWords(rawSummary);
   const summaryTrimmed = wordCount > 300;
+  let nextRoundFocus: string | null = null;
+  if (typeof obj.next_round_focus === 'string') {
+    const cleanedFocus = sanitizeModelOutput(obj.next_round_focus).replace(/\s+/g, ' ').trim();
+    if (cleanedFocus) {
+      nextRoundFocus =
+        cleanedFocus.length > 280 ? `${cleanedFocus.slice(0, 277).trimEnd()}...` : cleanedFocus;
+    }
+  }
   return {
     ok: true,
     operations,
     rollingSummary: summaryTrimmed ? clampRollingSummary(rawSummary, 300) : rawSummary,
     summaryTrimmed,
+    nextRoundFocus,
   };
 }
 
@@ -936,6 +970,12 @@ export function renderAgentTurnTranscript(output: AgentStructuredOutput): string
       ? `No new findings — ${output.no_findings_note}`
       : 'No new findings.';
     return parts.length > 0 ? `${parts[0]}\n${noteLine}` : noteLine;
+  }
+
+  if (output.no_new_points) {
+    return parts.length > 0
+      ? `${parts.join('\n')}\nNo new points.`
+      : 'Aligned with current ledger — no new points.';
   }
 
   return parts.length > 0 ? parts.join('\n') : 'No agreements, objections, proposals, or position changes recorded.';

@@ -32,7 +32,7 @@ export const AGENT_COLLAB_PROTOCOL = [
   '- Round 1: offer initial proposals from your role lens and flag gaps or ambiguities in the approved requirements.',
   '- Round 2+: respond directly to open proposals and objections, state genuine agreements, raise new objections only if warranted, revise or withdraw your own proposals, and record position changes.',
   '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose, explanations, or markdown code fences.',
-  '- All four top-level keys ("agreements", "objections", "proposals", "position_changes") MUST be present (arrays may be empty).',
+  '- All four top-level keys ("agreements", "objections", "proposals", "position_changes") MUST be present (arrays may be empty; optional "no_new_points" on Round 2+ normal turns).',
   `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
   '',
   'Required JSON Schema:',
@@ -79,7 +79,8 @@ export const LEDGER_UPDATE_SCHEMA_HINT = `{
       "note": "brief reason for update"
     }
   ],
-  "rolling_summary": "Concise updated summary (MAXIMUM 300 words) covering current direction, agreed points, live disagreements, and what changed this round."
+  "rolling_summary": "Concise updated summary (MAXIMUM 300 words) covering current direction, agreed points, live disagreements, and what changed this round.",
+  "next_round_focus": "Optional 1-2 short sentences (max 280 chars) naming open IDs or questions to prioritize next round, or null."
 }`;
 
 export const ORCHESTRATOR_LEDGER_PROTOCOL = [
@@ -97,9 +98,10 @@ export const ORCHESTRATOR_LEDGER_PROTOCOL = [
   '- When creating a ledger item from a Phase 1 item listed under "Provisional IDs for Phase 1 Items This Round", copy its exact "provisional_id" (e.g. "NEW-P1", "NEW-O1"); otherwise set "provisional_id" to null.',
   '- Mark an objection "resolved" ONLY if its author withdrew/revised it OR a concrete accepted/revised proposal (P-xxx) or active decision (D-xxx) actually fixes it — always cite that exact ID in "note". Agreeing to "address it later in the final plan" is NOT a resolution; keep the objection "open" until a concrete proposal exists.',
   '- For each proposal listed under "Proposals awaiting disposition", either accept, reject, revise, or withdraw it, or keep it open with a one-line reason (never accept proposals requiring user approval).',
-  '- For each listed objection, create a proposal that applies its suggested fix and begin its text with \'Resolves <objection id>:\'; use the REQUIREMENT CHANGE: prefix when the fix changes an approved requirement. The proposal then follows normal agreement rules.',
+  '- For each objection listed under "Objections ready for a resolution proposal", create a proposal that applies its suggested fix and begin its text with \'Resolves <objection id>:\'; if the fix changes an approved requirement, put the prefix FIRST (\'REQUIREMENT CHANGE: Resolves <objection id>: ...\'). The proposal then follows normal agreement rules.',
   '- When creating a proposal that revises or supersedes an existing proposal (from the agent\'s "revises" field), set the create op\'s "target" to that proposal\'s ID; otherwise leave "target" null.',
   '- Rewrite "rolling_summary" in 300 words or fewer covering: current direction, agreed points, live disagreements, and what changed this round.',
+  '- Optional "next_round_focus": 1-2 short sentences (max 280 chars) naming the open IDs or questions the team should prioritize next round, or null.',
   '- Never fabricate agreement or claim unresolved objections are settled.',
   '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose or markdown code fences.',
   `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,

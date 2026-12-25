@@ -15,14 +15,34 @@ import { REQUIREMENT_CHANGE_PREFIX } from './prompts';
 export const NEEDS_USER_APPROVAL_HISTORY_NOTE =
   'needs user approval: changes an approved requirement';
 
+const RESOLVES_PREFIX_RE = /^(resolves\s+[A-Z]+-\d+\s*:\s*)/i;
+
 export function hasRequirementChangePrefix(text: string): boolean {
-  return text.trimStart().toLowerCase().startsWith(REQUIREMENT_CHANGE_PREFIX.toLowerCase());
+  const trimmed = text.trimStart();
+  const reqLower = REQUIREMENT_CHANGE_PREFIX.toLowerCase();
+  if (trimmed.toLowerCase().startsWith(reqLower)) return true;
+  const resolvesMatch = trimmed.match(RESOLVES_PREFIX_RE);
+  if (resolvesMatch) {
+    return trimmed.slice(resolvesMatch[0].length).trimStart().toLowerCase().startsWith(reqLower);
+  }
+  return false;
 }
 
 export function stripRequirementChangePrefix(text: string): string {
   const trimmed = text.trimStart();
   if (!hasRequirementChangePrefix(trimmed)) return trimmed.trim();
-  return trimmed.slice(REQUIREMENT_CHANGE_PREFIX.length).trim();
+  const reqLower = REQUIREMENT_CHANGE_PREFIX.toLowerCase();
+  if (trimmed.toLowerCase().startsWith(reqLower)) {
+    return trimmed.slice(REQUIREMENT_CHANGE_PREFIX.length).trim();
+  }
+  const resolvesMatch = trimmed.match(RESOLVES_PREFIX_RE);
+  if (resolvesMatch) {
+    const rest = trimmed.slice(resolvesMatch[0].length).trimStart();
+    if (rest.toLowerCase().startsWith(reqLower)) {
+      return `${resolvesMatch[0]}${rest.slice(REQUIREMENT_CHANGE_PREFIX.length).trim()}`;
+    }
+  }
+  return trimmed.trim();
 }
 
 const STYLE_PART_RE =
@@ -2392,7 +2412,7 @@ export function autoAcceptAgreedProposals(
  */
 export function formatLedgerForContext(
   ledger: LedgerItemRecord[],
-  options: { includeResolved?: boolean } = {}
+  options: { includeResolved?: boolean; currentRound?: number; compactOlderClosed?: boolean } = {}
 ): string {
   const includeResolved = options.includeResolved ?? true;
   if (ledger.length === 0) return 'Ledger is currently empty.';
@@ -2429,14 +2449,40 @@ export function formatLedgerForContext(
   }
 
   if (includeResolved && closedItems.length > 0) {
-    lines.push('', 'Resolved / Closed / Superseded Items (one-line summary):');
-    for (const item of closedItems) {
-      const short = item.text.length > 100 ? `${item.text.slice(0, 97)}...` : item.text;
-      const pendingDecisionTag =
-        item.resolution_pending_decision && item.resolution_pending_decision.length > 0
-          ? ` [closed pending decision ${item.resolution_pending_decision.join(', ')}]`
-          : '';
-      lines.push(`- ${item.id} (${item.type}, ${item.status}, R${item.updated_round})${pendingDecisionTag}: ${short}`);
+    const useCompactOlder =
+      options.compactOlderClosed !== false &&
+      typeof options.currentRound === 'number' &&
+      options.currentRound >= 3;
+    const recentClosed = useCompactOlder
+      ? closedItems.filter((item) => item.updated_round >= (options.currentRound as number) - 1)
+      : closedItems;
+    const olderClosed = useCompactOlder
+      ? closedItems.filter((item) => item.updated_round < (options.currentRound as number) - 1)
+      : [];
+
+    if (recentClosed.length > 0) {
+      lines.push('', 'Resolved / Closed / Superseded Items (one-line summary):');
+      for (const item of recentClosed) {
+        const short = item.text.length > 100 ? `${item.text.slice(0, 97)}...` : item.text;
+        const pendingDecisionTag =
+          item.resolution_pending_decision && item.resolution_pending_decision.length > 0
+            ? ` [closed pending decision ${item.resolution_pending_decision.join(', ')}]`
+            : '';
+        lines.push(`- ${item.id} (${item.type}, ${item.status}, R${item.updated_round})${pendingDecisionTag}: ${short}`);
+      }
+    }
+    if (olderClosed.length > 0) {
+      const compactEntries = olderClosed.map((item) => {
+        const pendingTag =
+          item.resolution_pending_decision && item.resolution_pending_decision.length > 0
+            ? ` pending ${item.resolution_pending_decision.join('/')}`
+            : '';
+        return `${item.id} (${item.status}, R${item.updated_round}${pendingTag})`;
+      });
+      lines.push(
+        '',
+        `Closed earlier (before R${(options.currentRound as number) - 1}): ${compactEntries.join('; ')}`
+      );
     }
   }
 

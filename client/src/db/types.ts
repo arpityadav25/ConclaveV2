@@ -441,6 +441,7 @@ export interface AgentStructuredOutput {
   proposals: AgentProposalOutput[];
   position_changes: AgentPositionChangeOutput[];
   sign_off?: AgentSignOffOutput | null;
+  no_new_points?: boolean;
   no_findings?: boolean;
   no_findings_note?: string | null;
   coverage_check?: CoverageCheckEntry[];
@@ -490,6 +491,7 @@ export interface RoundRecord {
   kind?: RoundKind;
   lens?: FocusedPassLens;
   focus_agent_ids?: string[];
+  focus_directive?: string | null;
   raw_response?: string;
   started_at: number;
   completed_at: number | null;

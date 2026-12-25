@@ -121,6 +121,8 @@ export interface CollabContextTrimInfo {
   trimmedResolvedLedger: boolean;
   trimmedSummary: boolean;
   trimmedAgentOlderOutputs: boolean;
+  trimmedRoundChanges?: boolean;
+  trimmedReceipt?: boolean;
   trimmedSections: string[];
 }
 
@@ -148,7 +150,9 @@ export interface BuildAgentTurnContextInput {
   maxRounds: number;
   contextWindow: number;
   phase?: 'agent_turn' | 'cross_review';
+  focusDirective?: string | null;
   handoff?: HandoffContextInput | null;
+  omitTrimmableRoundSummaries?: boolean;
 }
 
 function getOneLineSnippet(text: string, maxLen = 120): string {
@@ -431,6 +435,33 @@ export function buildLastRoundReceiptLines(input: {
   return lines.slice(0, MAX_LAST_ROUND_RECEIPT_LINES);
 }
 
+export const MAX_ROUND_CHANGES_LINES = 8;
+
+/**
+ * Builds a concise diff summary of ledger items newly created or status-updated
+ * in the immediately preceding round (Round 2+ only).
+ */
+export function buildRoundChangesSummaryLines(input: {
+  roundNumber: number;
+  ledger: readonly LedgerItemRecord[];
+}): string[] {
+  if (input.roundNumber < 2) return [];
+  const prevRound = input.roundNumber - 1;
+  const opened: string[] = [];
+  const updated: string[] = [];
+
+  for (const item of input.ledger) {
+    if (item.round === prevRound) {
+      const sev = item.severity ? ` [${item.severity.toUpperCase()}]` : '';
+      opened.push(`- Newly opened ${item.id} (${item.type}${sev}): ${getOneLineSnippet(item.text, 90)}`);
+    } else if (item.updated_round === prevRound) {
+      updated.push(`- Updated ${item.id} (${item.type} -> ${item.status}): ${getOneLineSnippet(item.text, 90)}`);
+    }
+  }
+
+  return [...opened, ...updated].slice(0, MAX_ROUND_CHANGES_LINES);
+}
+
 export function buildAgentTurnContext(
   input: BuildAgentTurnContextInput
 ): BuildCollabContextResult {
@@ -566,38 +597,67 @@ export function buildAgentTurnContext(
         )
       : null;
 
-  const receiptLines = buildLastRoundReceiptLines({
-    agentId: input.agent.id,
-    agentName: input.agent.name,
-    roundNumber: input.roundNumber,
-    ledger: input.ledger,
-    previousRoundOutputs: input.previousRoundOutputs,
-    previousRoundCrossReviewOutputs: input.previousRoundCrossReviewOutputs,
-  });
+  const receiptLines = input.omitTrimmableRoundSummaries
+    ? []
+    : buildLastRoundReceiptLines({
+        agentId: input.agent.id,
+        agentName: input.agent.name,
+        roundNumber: input.roundNumber,
+        ledger: input.ledger,
+        previousRoundOutputs: input.previousRoundOutputs,
+        previousRoundCrossReviewOutputs: input.previousRoundCrossReviewOutputs,
+      });
   const receiptBlock =
     receiptLines.length > 0
       ? wrapUntrustedData('Last Round Update on Your Items', receiptLines.join('\n'))
       : null;
 
+  const roundChangesLines = input.omitTrimmableRoundSummaries
+    ? []
+    : buildRoundChangesSummaryLines({
+        roundNumber: input.roundNumber,
+        ledger: input.ledger,
+      });
+  const roundChangesBlock =
+    roundChangesLines.length > 0
+      ? wrapUntrustedData(`What Changed in Round ${input.roundNumber - 1}`, roundChangesLines.join('\n'))
+      : null;
+
+  const trimmedFocus =
+    input.roundNumber >= 2 && typeof input.focusDirective === 'string'
+      ? input.focusDirective.replace(/\s+/g, ' ').trim()
+      : '';
+  const focusBlock = trimmedFocus
+    ? wrapUntrustedData("This Round's Focus", trimmedFocus.slice(0, 280))
+    : null;
+
   const round2Line =
     input.roundNumber >= 2
       ? ` ${awaitingInstruction}`
       : '';
+  const noNewPointsHint =
+    !isCrossReview && input.roundNumber >= 2
+      ? ' If you agree with the current ledger and have nothing new to add, you may set "no_new_points": true with empty objections and proposals (optional brief agreements only).'
+      : '';
 
   const roundHeader = isCrossReview
     ? `Round ${input.roundNumber} of ${input.maxRounds} — Cross-Review Phase. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol and Cross-Review Protocol strictly and return ONLY JSON.${round2Line}`
-    : `Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol strictly and return ONLY JSON.${round2Line}`;
+    : `Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol strictly and return ONLY JSON.${round2Line}${noNewPointsHint}`;
 
   let includeOtherPrevOutputs = true;
   let includeResolvedLedger = true;
   let summaryMode: 'full' | 'short' | 'none' = 'full';
   let includeOlderOwnOutputs = true;
   let includeReceiptBlock = true;
+  let includeRoundChangesBlock = true;
 
   const assembleUser = (): string => {
     const ledgerBlock = wrapUntrustedData(
       '2. Current Shared Ledger',
-      formatLedgerForContext(input.ledger, { includeResolved: includeResolvedLedger })
+      formatLedgerForContext(input.ledger, {
+        includeResolved: includeResolvedLedger,
+        currentRound: input.roundNumber,
+      })
     );
 
     let summaryText = input.latestSummary.trim() || 'No rolling summary yet (Round 1).';
@@ -613,6 +673,12 @@ export function buildAgentTurnContext(
       sections.push(handoffNotice);
     }
     sections.push(roundHeader);
+    if (focusBlock) {
+      sections.push(focusBlock);
+    }
+    if (roundChangesBlock && includeRoundChangesBlock) {
+      sections.push(roundChangesBlock);
+    }
     if (awaitingBlock) {
       sections.push(awaitingBlock);
     }
@@ -702,7 +768,13 @@ export function buildAgentTurnContext(
       estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
   }
 
-  // Step 4 trim: last-round receipt block & agent's own older outputs (never trims most recent own output)
+  // Step 4 trim: round-changes diff, last-round receipt block & agent's own older outputs (never trims most recent own output)
+  if (estimated > budgetTokens && roundChangesBlock && includeRoundChangesBlock) {
+    includeRoundChangesBlock = false;
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
   if (estimated > budgetTokens && receiptBlock && includeReceiptBlock) {
     includeReceiptBlock = false;
     userContent = assembleUser();
@@ -725,6 +797,8 @@ export function buildAgentTurnContext(
     };
   }
 
+  const trimmedRoundChanges = Boolean(roundChangesBlock && !includeRoundChangesBlock);
+  const trimmedReceipt = Boolean(receiptBlock && !includeReceiptBlock);
   const trimmedSections: string[] = [];
   if (!includeOtherPrevOutputs) {
     trimmedSections.push("other agents' previous outputs");
@@ -736,6 +810,12 @@ export function buildAgentTurnContext(
     trimmedSections.push('rolling summary detail (shortened)');
   } else if (summaryMode === 'none') {
     trimmedSections.push('rolling summary detail (omitted)');
+  }
+  if (trimmedRoundChanges) {
+    trimmedSections.push('last-round changes summary');
+  }
+  if (trimmedReceipt) {
+    trimmedSections.push('last-round receipt on your items');
   }
   if (!includeOlderOwnOutputs) {
     trimmedSections.push("agent's own older outputs");
@@ -756,6 +836,8 @@ export function buildAgentTurnContext(
       trimmedResolvedLedger: !includeResolvedLedger,
       trimmedSummary: summaryMode !== 'full',
       trimmedAgentOlderOutputs: !includeOlderOwnOutputs,
+      ...(trimmedRoundChanges ? { trimmedRoundChanges: true } : {}),
+      ...(trimmedReceipt ? { trimmedReceipt: true } : {}),
       trimmedSections,
     },
   };
@@ -773,6 +855,7 @@ export function computeMinimumHandoffTokens(
     ...input,
     contextWindow: 10_000_000,
     latestSummary: '',
+    omitTrimmableRoundSummaries: true,
     previousRoundOutputs: input.handoff
       ? input.previousRoundOutputs.filter((t) => t.agent_id === input.agent.id)
       : [],
@@ -979,7 +1062,10 @@ export function buildOrchestratorUpdateContext(
   const assembleUser = (): string => {
     const ledgerBlock = wrapUntrustedData(
       'Current Shared Ledger',
-      formatLedgerForContext(input.ledger, { includeResolved: includeResolvedLedger })
+      formatLedgerForContext(input.ledger, {
+        includeResolved: includeResolvedLedger,
+        currentRound: input.round.number,
+      })
     );
 
     let summaryText = input.previousSummary.trim() || 'None yet (this is Round 1).';
@@ -1414,7 +1500,10 @@ export function buildFocusedPassContext(
   const assembleUser = (): string => {
     const ledgerBlock = wrapUntrustedData(
       '2. Current Shared Ledger',
-      formatLedgerForContext(input.ledger, { includeResolved: includeResolvedLedger })
+      formatLedgerForContext(input.ledger, {
+        includeResolved: includeResolvedLedger,
+        currentRound: input.roundNumber,
+      })
     );
     let summaryText = input.latestSummary.trim() || 'No rolling summary yet.';
     if (summaryMode === 'short' && summaryText.length > 320) {

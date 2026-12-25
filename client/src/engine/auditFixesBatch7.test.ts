@@ -499,7 +499,7 @@ test('4. Objections ready for a resolution proposal respects focused pass, non-a
 test('5. ORCHESTRATOR_LEDGER_PROTOCOL includes Resolves sentence and proposals follow normal lifecycle', () => {
   assert.match(
     ORCHESTRATOR_LEDGER_PROTOCOL,
-    /For each listed objection, create a proposal that applies its suggested fix and begin its text with 'Resolves <objection id>:'; use the REQUIREMENT CHANGE: prefix when the fix changes an approved requirement\./
+    /For each objection listed under "Objections ready for a resolution proposal", create a proposal that applies its suggested fix and begin its text with 'Resolves <objection id>:'; if the fix changes an approved requirement, put the prefix FIRST \('REQUIREMENT CHANGE: Resolves <objection id>: \.\.\.'\)\./
   );
   assert.match(FOCUSED_PASS_LENS_INSTRUCTIONS.coverage, /verbatim quote \(max 20 words\)/);
 

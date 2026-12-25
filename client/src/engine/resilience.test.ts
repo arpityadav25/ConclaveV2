@@ -181,6 +181,7 @@ test('buildAgentTurnContext handoff prepends notice and trims strictly in 4-step
     type: 'decision',
     status: 'superseded',
     severity: null,
+    updated_round: 2,
     text: `RESOLVED_LEDGER_TRIM_ME_${'R'.repeat(1600)}`,
   });
   const longSummary = `SUMMARY_TRIM_ME_${'S'.repeat(2400)}`;
@@ -234,6 +235,7 @@ test('buildAgentTurnContext handoff prepends notice and trims strictly in 4-step
       "other agents' previous outputs",
       'resolved/superseded ledger entries',
       'rolling summary detail (omitted)',
+      'last-round changes summary',
       "agent's own older outputs",
     ]);
     // Must NEVER trim these
