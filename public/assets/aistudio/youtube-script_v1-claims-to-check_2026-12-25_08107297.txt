@@ -1,0 +1,21 @@
+Claims to Check — Final Output v1
+Generated from model memory without sources. This is a list of statements to verify, not a fact-check.
+Source: Model audit | Status: complete
+
+Automatic checks
+Automatic word-level checks, no model involved.
+Length: 913 words vs target 1,500 (1,400 to 1,600) from ledger P-003: short
+Estimated spoken length: 6.1 minutes at 150 wpm
+Hedging phrases: 0 per 1,000 words: ok
+Source attributions: 0 statement(s) credit named sources; verify you supplied them
+Ledger ids: 0 removed, 0 remaining in text
+Requirement parts: 2 of 3 parts found in the text
+  - Not found (R2): A complete 10-minute voiceover-only script exploring the to…
+  - R3: YouTube voiceover-only script — not word-checked (style or format)
+  - R5: Maintain a neutral, analytical documentary tone. — not word-checked (style or format)
+  - R6: Ensure a neutral and objective tone throughout the narrativ… — not word-checked (style or format)
+Requirement part check is word-level and can miss paraphrases.
+
+Summary: The deliverable script is well-written and focuses on cultural and societal analysis without making unsupported statistical claims or citing specific unverifiable figures.
+
+No concerns flagged. This is not verification.

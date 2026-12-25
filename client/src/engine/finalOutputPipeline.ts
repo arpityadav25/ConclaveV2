@@ -16,9 +16,11 @@ import {
   checkLength,
   checkSectionBudgets,
   extractDeliverableBody,
+  findShortDeliverableParagraphs,
   formatLengthRetryInstruction,
   matchSectionBudgets,
   parseSectionBudgets,
+  replaceParagraphSpan,
   replaceSectionBodySpan,
   type MatchedShortSection,
 } from './deliverableChecks';
@@ -205,13 +207,19 @@ function buildSingleSectionExpansionRequest(input: {
       ? 'Keep the same heading context, voice, and style as the current section.'
       : 'Keep the same clear architectural prose and style; do not add application code blocks.';
 
+  const isParagraphMode = !input.section.heading.trim();
+  const unitWord = isParagraphMode ? 'paragraph' : 'section';
   const system = [
-    `Expand this section to about ${input.section.budget} words (accept ${acceptMin} to ${acceptMax} words) by adding concrete, relevant detail consistent with the accepted plan.`,
+    `Expand this ${unitWord} to about ${input.section.budget} words (accept ${acceptMin} to ${acceptMax} words) by adding concrete, relevant detail consistent with the accepted plan.`,
     modeNote,
-    'Do not repeat material from the other sections.',
+    isParagraphMode
+      ? 'Keep it as smooth prose matching the surrounding tone; do not add headings, bullet lists, or repeat other paragraphs.'
+      : 'Do not repeat material from the other sections.',
     'Do not include internal ledger ids (D-###, P-###, O-###, I-###).',
     'Do not add uncertainty margins or source attributions.',
-    'Return ONLY the section body (do not repeat the heading line or include other sections).',
+    isParagraphMode
+      ? 'Return ONLY the expanded paragraph text.'
+      : 'Return ONLY the section body (do not repeat the heading line or include other sections).',
   ].join('\n');
 
   const reqSummary = summarizeRequirementsForExpansion(input.approvedReq);
@@ -226,9 +234,13 @@ function buildSingleSectionExpansionRequest(input: {
     '',
     `Accepted plan items and decisions:\n${acceptedPlan}`,
     '',
-    `Other sections in this deliverable (headings only — do not repeat or rewrite them):\n${otherList}`,
+    isParagraphMode
+      ? `Position in deliverable: ${input.section.label} (do not add headings or rewrite other paragraphs).`
+      : `Other sections in this deliverable (headings only — do not repeat or rewrite them):\n${otherList}`,
     '',
-    `Section to expand: "${input.section.heading}"`,
+    isParagraphMode
+      ? `Paragraph to expand: ${input.section.label}`
+      : `Section to expand: "${input.section.heading}"`,
     `Budget: about ${input.section.budget} words (accept ${acceptMin} to ${acceptMax} words). Currently ${input.section.actual} words.`,
     '',
     `Current section text:\n${input.section.text}`,
@@ -603,18 +615,39 @@ export async function generateSingleFinalOutputPart(
         budgetMatch.matchedCount >= budgetMatch.total / 2 &&
         budgetMatch.short.length > 0
     );
+    const paragraphFallbackTargets =
+      isDeliverablePart &&
+      attempt === 1 &&
+      !isTruncated &&
+      !input.testMode &&
+      lengthCheck?.status === 'short' &&
+      !shouldRunSectionExpansion
+        ? findShortDeliverableParagraphs(
+            extractDeliverableBody(finalPartText),
+            lengthCheck.target ??
+              (lengthCheck.min !== undefined && lengthCheck.max !== undefined
+                ? Math.round((lengthCheck.min + lengthCheck.max) / 2)
+                : (lengthCheck.min ?? lengthCheck.max ?? 0))
+          )
+        : [];
+    const expansionTargets = shouldRunSectionExpansion && budgetMatch
+      ? budgetMatch.short.slice(0, MAX_EXPANDED_SECTIONS_PER_PASS)
+      : paragraphFallbackTargets.slice(0, MAX_EXPANDED_SECTIONS_PER_PASS);
+    const isParagraphExpansion = !shouldRunSectionExpansion && expansionTargets.length > 0;
 
-    if (shouldRunSectionExpansion && budgetMatch) {
+    if (expansionTargets.length > 0) {
       let workingText = finalPartText;
       const workingSanitizedIds = new Set<string>(idSanitize.sanitizedIds);
       const expandedSections: ExpandedSectionRecord[] = [];
-      const allHeadings = budgetMatch.sections
-        .map((s) => s.heading.trim())
-        .filter((h) => h.length > 0);
-      const targets = budgetMatch.short.slice(0, MAX_EXPANDED_SECTIONS_PER_PASS);
+      const allHeadings = shouldRunSectionExpansion && budgetMatch
+        ? budgetMatch.sections
+            .map((s) => s.heading.trim())
+            .filter((h) => h.length > 0)
+        : [];
+      const targets = expansionTargets;
 
       input.callbacks?.onStatus?.(
-        `Expanding ${targets.length} short section${targets.length === 1 ? '' : 's'} in ${partLabel}...`
+        `Expanding ${targets.length} short ${isParagraphExpansion ? 'paragraph' : 'section'}${targets.length === 1 ? '' : 's'} in ${partLabel}...`
       );
 
       for (let i = 0; i < targets.length; i += 1) {
@@ -719,19 +752,23 @@ export async function generateSingleFinalOutputPart(
         lastModelName = expOutcome.modelUsedLabel;
 
         const sanitizedExp = sanitizeModelOutput(expOutcome.rawText);
-        const newBody = stripEchoedHeadingAndFence(sanitizedExp, target.heading);
+        const newBody = isParagraphExpansion
+          ? sanitizedExp.replace(/^```(?:markdown|md|text)?\s*\n([\s\S]*?)\n```$/i, '$1').trim()
+          : stripEchoedHeadingAndFence(sanitizedExp, target.heading);
         if (!newBody) {
           continue;
         }
 
-        const headingWordCount = countSectionWords(target.heading);
+        const headingWordCount = isParagraphExpansion ? 0 : countSectionWords(target.heading);
         const afterWords = headingWordCount + countSectionWords(newBody);
         // Expansions only: never shrink or keep equal-length replacement.
         if (afterWords <= target.actual) {
           continue;
         }
 
-        const spliced = replaceSectionBodySpan(workingText, target.heading, newBody);
+        const spliced = isParagraphExpansion
+          ? replaceParagraphSpan(workingText, target.text, newBody)
+          : replaceSectionBodySpan(workingText, target.heading, newBody);
         if (spliced === workingText) {
           continue;
         }

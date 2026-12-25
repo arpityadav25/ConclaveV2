@@ -52,12 +52,19 @@ const { parseAndValidateAgentTurn } = await import('./validation');
 const {
   checkLength,
   computeFinalOutputAutoChecks,
+  findShortDeliverableParagraphs,
   formatAutoChecksLines,
   matchSectionBudgets,
+  parseLengthTarget,
   parseSectionBudgets,
+  replaceParagraphSpan,
   replaceSectionBodySpan,
 } = await import('./deliverableChecks');
-const { isExplicitWithdrawalNote } = await import('./ledger');
+const {
+  applyLedgerOperations,
+  autoAcceptAgreedProposals,
+  isExplicitWithdrawalNote,
+} = await import('./ledger');
 const { generateSingleFinalOutputPart } = await import('./finalOutputPipeline');
 
 function words(n: number, token = 'detail'): string {
@@ -872,4 +879,201 @@ test('11. coverage no_findings error reports specific failing part_ids and reaso
       `Expected R2 diagnostic, got: ${res.errors.join(' | ')}`
     );
   }
+});
+
+// 12. Range + +/- margin parses as widened range centered on midpoint
+test('12. parseLengthTarget parses range with +/- margin instead of locking to high bound', () => {
+  const target = parseLengthTarget(null, [
+    {
+      id: 'P-003',
+      type: 'proposal',
+      status: 'accepted',
+      round: 1,
+      updated_round: 2,
+      created_at: 1,
+      text: 'Estimate the 10-minute script length at 1,300 to 1,500 words, assuming a documentary narration pace of 130 to 150 words per minute with an uncertainty margin of +/- 100 words to allow for pauses and dramatic effect.',
+    },
+  ]);
+  assert.ok(target);
+  assert.equal(target.kind, 'range');
+  assert.equal(target.target, 1400);
+  assert.equal(target.min, 1200);
+  assert.equal(target.max, 1600);
+});
+
+// 13. Headingless short prose draft triggers paragraph-level expansion fallback
+test('13. headingless 4-paragraph short draft triggers paragraph expansion fallback and preserves separators', async () => {
+  const draft = [
+    words(180, 'paraA'),
+    words(240, 'paraB'),
+    words(240, 'paraC'),
+    words(220, 'paraD'),
+  ].join('\n\n');
+  const targets = findShortDeliverableParagraphs(draft, 1400);
+  assert.equal(targets.length, 4);
+  const replaced = replaceParagraphSpan('Intro.\n\nOld paragraph.\n\nCaveats: none.', 'Old paragraph.', 'New expanded paragraph.');
+  assert.equal(replaced, 'Intro.\n\nNew expanded paragraph.\n\nCaveats: none.');
+
+  const req = makeReq({
+    constraints: ['Between 1,300 and 1,500 words'],
+  });
+  let calls = 0;
+  const seenPrompts: string[] = [];
+  const res = await generateSingleFinalOutputPart({
+    projectName: 'Headingless Script',
+    orchestrator: makeOrchestrator(),
+    orchestratorModel: makeModel(),
+    orchestratorPrompt: 'System',
+    approvedReq: req,
+    ledger: [],
+    rounds: [makeRound()],
+    runState: makeRunState(),
+    testMode: false,
+    part: 'architecture',
+    mode: 'document',
+    deps: {
+      callAgentModelDeps: {
+        loadModels: async () => [makeModel()],
+        hasModelKey: () => true,
+        invokeModel: async (_modelId, messages) => {
+          calls += 1;
+          seenPrompts.push(messages.map((m) => m.content).join('\n'));
+          if (calls === 1) return makeCallResult(draft, 200, 200);
+          return makeCallResult(words(360, `exp${calls}`), 100, 200);
+        },
+      },
+    },
+  });
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  // 1 draft + 4 paragraph expansions (no whole-document retry).
+  assert.equal(calls, 5);
+  assert.equal(res.expandedSections?.length, 4);
+  assert.ok(seenPrompts[1].includes('Paragraph to expand:'));
+  assert.ok(!seenPrompts[1].includes('Section to expand:'));
+  assert.ok(res.text.includes('\n\n'));
+});
+
+// 14. Inferred provisional_id binds NEW-P2 same-batch updates and NEW-P1 auto-accept when omitted
+test('14. applyLedgerOperations infers missing provisional_id so NEW-P1/NEW-P2 bind deterministically', () => {
+  const baseAgent = makeOrchestrator();
+  const agentsById = new Map<string, AgentRecord>([
+    [
+      'agent-w',
+      { ...baseAgent, id: 'agent-w', kind: 'agent', name: 'Writer', position: 1 },
+    ],
+    [
+      'agent-e',
+      { ...baseAgent, id: 'agent-e', kind: 'agent', name: 'Editor', position: 2 },
+    ],
+  ]);
+  const roundOutputs = [
+    {
+      agent_id: 'agent-w',
+      agent_name: 'Writer',
+      primary_tag: null,
+      position: 1,
+      status: 'valid' as const,
+      attempts: 1,
+      validation_error: null,
+      raw_response: '',
+      raw_text: '',
+      created_at: 1,
+      output: {
+        agreements: [],
+        objections: [],
+        proposals: [
+          { text: 'Explicitly map the four-part sequence to requirement R1 for cultural and economic pressures.', rationale: 'Closes gap', revises: null },
+        ],
+        position_changes: [],
+      },
+      tokens_in: 10,
+      tokens_out: 10,
+      latency_ms: 1,
+      model_used: 'm1',
+    },
+    {
+      agent_id: 'agent-e',
+      agent_name: 'Editor',
+      primary_tag: null,
+      position: 2,
+      status: 'valid' as const,
+      attempts: 1,
+      validation_error: null,
+      raw_response: '',
+      raw_text: '',
+      created_at: 2,
+      output: {
+        agreements: [{ ref: 'NEW-P1', note: 'Agree with mapping to R1.' }],
+        objections: [],
+        proposals: [
+          { text: 'Adopt a strict word-count target of 1,300 to 1,500 words for the script.', rationale: 'Pacing', revises: null },
+        ],
+        position_changes: [],
+      },
+      tokens_in: 10,
+      tokens_out: 10,
+      latency_ms: 1,
+      model_used: 'm1',
+    },
+  ];
+
+  const applied = applyLedgerOperations(
+    'p-test',
+    1,
+    [],
+    [
+      {
+        op: 'create',
+        type: 'proposal',
+        text: 'Explicitly map the four-part sequence to requirement R1 for cultural and economic pressures.',
+        severity: null,
+        author: 'agent-w',
+        target: null,
+        evidence: null,
+        fix: null,
+        matches: null,
+      },
+      {
+        op: 'create',
+        type: 'proposal',
+        text: 'Adopt a strict word-count target of 1,300 to 1,500 words for the script.',
+        severity: null,
+        author: 'agent-e',
+        target: null,
+        evidence: null,
+        fix: null,
+        matches: null,
+      },
+      {
+        op: 'update',
+        id: 'NEW-P2',
+        status: 'withdrawn',
+        text: null,
+        note: 'Withdrawn in favor of range estimate.',
+      },
+    ],
+    agentsById,
+    roundOutputs,
+    1000
+  );
+  assert.equal(applied.rejectedOps.length, 0);
+  assert.equal(applied.provisionalIdMap?.['NEW-P1'], 'P-001');
+  assert.equal(applied.provisionalIdMap?.['NEW-P2'], 'P-002');
+  assert.equal(applied.nextLedger.find((i) => i.id === 'P-002')?.status, 'withdrawn');
+
+  const resolvedOutputs = roundOutputs.map((t) => ({
+    ...t,
+    output: t.output
+      ? {
+          ...t.output,
+          agreements: t.output.agreements.map((a) => ({
+            ...a,
+            ref: applied.provisionalIdMap?.[a.ref.toUpperCase()] ?? a.ref,
+          })),
+        }
+      : null,
+  }));
+  const auto = autoAcceptAgreedProposals(applied.nextLedger, 1, [], resolvedOutputs);
+  assert.equal(auto.nextLedger.find((i) => i.id === 'P-001')?.status, 'accepted');
 });

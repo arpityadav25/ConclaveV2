@@ -47,7 +47,7 @@ const MAX_COVERAGE_EVIDENCE_WORDS = 20;
 
 export const STANDARD_COVERAGE_GAP_NOTE = 'No relevant accepted plan item found';
 const AGENT_META_COVERAGE_NOTE_RE =
-  /evidence does not|keyword|does not match|must be|invalid|not a substring/i;
+  /evidence does not|keyword|\bkey\s+words?\b|does not match|must be|invalid|not a substring/i;
 const FOCUSED_TEXT_ALIAS_KEYS = [
   'description',
   'title',

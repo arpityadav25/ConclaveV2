@@ -1033,10 +1033,37 @@ export function applyLedgerOperations(
   }
 
   const provisionalToRealId = new Map<string, string>();
+  const inferredProvisionalItems = assignRoundProvisionalIds(roundAgentOutputs);
+  const matchedProvisionalIds = new Set<string>();
   const recordProvisionalBinding = (rawId: string | null | undefined, realId: string): void => {
     const key = rawId?.trim().toUpperCase();
     if (!key) return;
     provisionalToRealId.set(key, realId);
+    matchedProvisionalIds.add(key);
+  };
+  const inferProvisionalId = (
+    opType: LedgerItemType,
+    authorAgent: string,
+    opText: string
+  ): string | null => {
+    if (opType !== 'proposal' && opType !== 'objection') return null;
+    const candidates = inferredProvisionalItems.filter(
+      (item) =>
+        item.type === opType &&
+        item.agentId === authorAgent &&
+        !matchedProvisionalIds.has(item.provisionalId.toUpperCase())
+    );
+    if (candidates.length === 0) return null;
+    let best = candidates[0];
+    let bestScore = computeSuggestionSimilarity(opText, best.text);
+    for (let i = 1; i < candidates.length; i += 1) {
+      const score = computeSuggestionSimilarity(opText, candidates[i].text);
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidates[i];
+      }
+    }
+    return bestScore >= 0.35 ? best.provisionalId : null;
   };
   const resolveProvisionalRef = (rawRef: string | null | undefined): string | null => {
     if (!rawRef) return null;
@@ -1048,6 +1075,8 @@ export function applyLedgerOperations(
   for (const op of createOps) {
     // Create operation
     const { authorAgent, authorName } = resolveAuthorAgent(op.author, agentsById);
+    const effectiveProvisionalId =
+      op.provisional_id?.trim() || inferProvisionalId(op.type, authorAgent, op.text ?? '');
 
     if (op.type === 'objection' && op.matches) {
       const matchIdx = working.findIndex(
@@ -1084,7 +1113,7 @@ export function applyLedgerOperations(
               ],
             };
             mergedObjections.push(existingObj.id);
-            recordProvisionalBinding(op.provisional_id, existingObj.id);
+            recordProvisionalBinding(effectiveProvisionalId, existingObj.id);
             continue;
           }
         }
@@ -1155,7 +1184,7 @@ export function applyLedgerOperations(
           ],
         };
         mergedObjections.push(existingObj.id);
-        recordProvisionalBinding(op.provisional_id, existingObj.id);
+        recordProvisionalBinding(effectiveProvisionalId, existingObj.id);
         continue;
       }
     }
@@ -1190,7 +1219,7 @@ export function applyLedgerOperations(
               ],
             };
           }
-          recordProvisionalBinding(op.provisional_id, dupItem.id);
+          recordProvisionalBinding(effectiveProvisionalId, dupItem.id);
           continue;
         }
       }
@@ -1259,7 +1288,7 @@ export function applyLedgerOperations(
 
     working.push(record);
     appliedCreates.push(newId);
-    recordProvisionalBinding(op.provisional_id, newId);
+    recordProvisionalBinding(effectiveProvisionalId, newId);
     if (op.type === 'objection' && severity) {
       countedRaisesThisRound.add(`${newId}::${authorAgent}`);
       newObjections.push({ id: newId, severity });

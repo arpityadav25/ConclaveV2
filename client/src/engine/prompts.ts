@@ -40,8 +40,8 @@ export const AGENT_COLLAB_PROTOCOL = [
 ].join('\n');
 
 export const AGENT_FACTUAL_OBJECTION_PROTOCOL = [
-  '# Factual & Numeric Objections (Fixed Contract)',
-  '- When an objection questions a factual or numeric claim (cost, time, size, quantity), you must put forward a concrete estimate with its assumptions and its uncertainty in the same turn, as a proposal containing the numbers, instead of only proposing to check it later. Agents have no web access, so label all figures as estimates.',
+  '# Factual & Numeric Objections',
+  '- When questioning a factual or numeric claim (cost, time, size, quantity), include a rough concrete estimate (range or order of magnitude) with assumptions, labeled as an illustrative estimate, as a proposal in the same turn. With no web access, never invent cited stats or numeric uncertainty margins.',
 ].join('\n');
 
 export const AGENT_CROSS_REVIEW_PROTOCOL = [
@@ -55,13 +55,14 @@ export const AGENT_CROSS_REVIEW_PROTOCOL = [
 ].join('\n');
 
 export const AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER =
-  '- When responding to a factual or numeric objection (cost, time, size, quantity), include a concrete estimate labeled as an estimate with its assumptions and uncertainty as a proposal instead of deferring to check it later (no web access).';
+  '- When responding to a factual or numeric objection (cost, time, size, quantity), include a rough concrete estimate (order of magnitude or qualitative range) labeled as an illustrative estimate with stated assumptions — never invent cited stats or numeric uncertainty margins (no web access).';
 
 export const LEDGER_UPDATE_SCHEMA_HINT = `{
   "ledger_operations": [
     {
       "op": "create",
       "type": "decision|open_issue|proposal|objection",
+      "provisional_id": "NEW-P1 or NEW-O1 from Provisional IDs list, or null",
       "text": "clear single-statement entry",
       "severity": "low|medium|high|critical (required for objection/open_issue, null otherwise)",
       "author": "agent_id or orchestrator",
@@ -93,6 +94,7 @@ export const ORCHESTRATOR_LEDGER_PROTOCOL = [
   '  - open_issue: open | resolved',
   '  - decision: active | superseded',
   '- For EVERY objection raised this round, emit a "create" operation with "matches" set to an existing open objection ID (e.g. O-001) if it is the same objection repeated, or null if it is genuinely new. Set "target" to the exact ledger ID the objection critiques, or null for requirement-level concerns (never attach to an unrelated proposal or the author\'s own same-turn proposal).',
+  '- When creating a ledger item from a Phase 1 item listed under "Provisional IDs for Phase 1 Items This Round", copy its exact "provisional_id" (e.g. "NEW-P1", "NEW-O1"); otherwise set "provisional_id" to null.',
   '- Mark an objection "resolved" ONLY if its author withdrew/revised it OR a concrete accepted/revised proposal (P-xxx) or active decision (D-xxx) actually fixes it — always cite that exact ID in "note". Agreeing to "address it later in the final plan" is NOT a resolution; keep the objection "open" until a concrete proposal exists.',
   '- For each proposal listed under "Proposals awaiting disposition", either accept, reject, revise, or withdraw it, or keep it open with a one-line reason (never accept proposals requiring user approval).',
   '- For each listed objection, create a proposal that applies its suggested fix and begin its text with \'Resolves <objection id>:\'; use the REQUIREMENT CHANGE: prefix when the fix changes an approved requirement. The proposal then follows normal agreement rules.',
@@ -164,7 +166,7 @@ export const ORCHESTRATOR_STALL_RULING_PROTOCOL = [
 
 export const AGENT_SOURCE_POLICY = [
   '# Source Policy',
-  'Source policy: you cannot browse or open documents, so what you know comes from memory and can be wrong. Be specific: where you are reasonably sure, name the concrete platforms, programmes, agreements, institutions and places instead of writing vague generalities. Never invent figures, uncertainty margins, quotes, report titles or citations, and never attribute a statement to a named source as if you had consulted it. If you are unsure of a detail, say so once, in that item. Do not propose rules that need sources you cannot access, and do not propose disclaimers on individual sentences; propose one caveat instead. Do not propose basing the work on named institutions or publications as sources; propose topics and structure instead. If a claim looks wrong, flag it with the correction and your confidence.',
+  'You cannot browse or open documents; memory can be wrong. Be specific: name the concrete platforms, programmes, agreements, institutions and places where reasonably sure. Labeled illustrative planning estimates (with assumptions) are allowed; cited figures, uncertainty margins, quotes, report titles, and attributions to named sources as if consulted are not. Note uncertainty once in that item; propose one caveat rather than per-sentence disclaimers. Do not propose rules needing sources you cannot access. Do not propose basing the work on named institutions or publications as sources; propose topics and structure instead. Flag wrong claims with your correction and confidence.',
 ].join('\n');
 
 export const FINAL_OUTPUT_SOURCE_POLICY = [

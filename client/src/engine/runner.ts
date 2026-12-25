@@ -70,6 +70,7 @@ import {
 } from './depth';
 export { ENGINE_RULES_VERSION, getEngineRulesVersion };
 import {
+  MAX_EXTENDED_ROUNDS_LIMIT,
   evaluateExit,
   shouldSkipCrossReviewForLowChangeRound,
   type EvaluateExitOptions,
@@ -85,6 +86,7 @@ import {
   ensureCoverageGapProposals,
   ensureObjectionCoverage,
   ensureProposalCoverage,
+  isOpenProposalStatus,
   markUnresolvedItemsOnRunEnd,
 } from './ledger';
 import { computeRoundProgress, detectStall } from './progress';
@@ -1902,6 +1904,143 @@ export async function resumeCollaborationRun(
       await saveRunState(next);
       markTickerItemState(projectId, 'resume-req', 'done', 'Review resumed');
       await emitStoreUpdate(projectId, ['run_state', 'workspace'], callbacks);
+      return runCollaborationLoop(projectId, callbacks);
+    });
+
+    if (!locked.acquired) {
+      throw new Error('This project is already running in another tab.');
+    }
+    return locked.value;
+  } catch (err) {
+    updateProjectRunSnapshot(
+      projectId,
+      { starting: false, active: activeLoops.has(projectId), liveStatus: '' },
+      ['run_state']
+    );
+    throw err;
+  } finally {
+    startingProjects.delete(projectId);
+    if (!activeLoops.has(projectId)) {
+      updateProjectRunSnapshot(projectId, { starting: false, active: false }, []);
+    }
+  }
+}
+
+/**
+ * Extends a review that ended at `cap_reached` by adding extra rounds (up to
+ * MAX_EXTENDED_ROUNDS_LIMIT), clearing `unresolved` flags on still-open items,
+ * and resuming the loop without discarding prior rounds or ledger history.
+ */
+export async function extendCollaborationRun(
+  projectId: string,
+  extraRounds: number,
+  callbacks: RunnerCallbacks = {}
+): Promise<CollabRunRecord> {
+  if (startingProjects.has(projectId) || activeLoops.has(projectId)) {
+    throw new Error('A collaboration run is already active or starting for this project.');
+  }
+  const safeExtra = Math.max(
+    1,
+    Math.min(10, Math.round(Number.isFinite(extraRounds) ? extraRounds : 2))
+  );
+  startingProjects.add(projectId);
+  updateProjectRunSnapshot(
+    projectId,
+    {
+      starting: true,
+      active: true,
+      completionBanner: null,
+      liveStatus: 'Extending review...',
+      statusState: 'in_progress',
+      lastActivityAt: Date.now(),
+    },
+    []
+  );
+
+  try {
+    const locked = await withProjectRunLock(projectId, async () => {
+      const existing = await getRunState(projectId);
+      if (existing.status !== 'ended' || existing.end_reason !== 'cap_reached') {
+        throw new Error('Only a review that hit its round cap can be extended.');
+      }
+      const nextMax = Math.min(MAX_EXTENDED_ROUNDS_LIMIT, existing.max_rounds + safeExtra);
+      const actualAdded = nextMax - existing.max_rounds;
+      if (actualAdded <= 0) {
+        throw new Error(
+          `This review is already at the maximum limit of ${MAX_EXTENDED_ROUNDS_LIMIT} rounds.`
+        );
+      }
+
+      hydrateTickerFromRun(projectId, existing.ticker_events);
+      pauseRequests.delete(projectId);
+      stopRequests.delete(projectId);
+
+      await emitStatusAndTicker(
+        projectId,
+        `Extending review by +${actualAdded} round${actualAdded === 1 ? '' : 's'}...`,
+        `Extending review (+${actualAdded} round${actualAdded === 1 ? '' : 's'})`,
+        'in_progress',
+        callbacks,
+        { key: 'extend-req', setLiveStatus: true }
+      );
+
+      const now = Date.now();
+      const extendMsg = buildDiscussionEventMessage(
+        projectId,
+        existing.current_round > 0 ? existing.current_round : null,
+        null,
+        `Extended review by +${actualAdded} round${actualAdded === 1 ? '' : 's'} (new cap: ${nextMax} rounds).`
+      );
+      const next: CollabRunRecord = withPersistedTicker({
+        ...existing,
+        status: ENGINE_RUN_STATUS.RUNNING,
+        max_rounds: nextMax,
+        end_reason: null,
+        end_explanation: null,
+        ended_at: null,
+        interrupted: false,
+        pause_requested: false,
+        paused_error: null,
+        pending_thrash_swap: null,
+        token_budget_warned: false,
+        updated_at: now,
+      });
+
+      await db.transaction('rw', [db.settings, db.ledger_items, db.messages], async () => {
+        const ledger = await db.ledger_items
+          .where('project_id')
+          .equals(projectId)
+          .toArray();
+        const cleared = ledger
+          .filter(
+            (item) =>
+              item.unresolved === true &&
+              (item.status === 'open' ||
+                (item.type === 'proposal' && isOpenProposalStatus(item.status)))
+          )
+          .map((item) => ({ ...item, unresolved: false }));
+        if (cleared.length > 0) {
+          await db.ledger_items.bulkPut(cleared);
+        }
+        await db.settings.put({
+          key: collabRunSettingKey(projectId),
+          value: JSON.stringify(next),
+          updated_at: now,
+        });
+        await putDiscussionMessageInTx(projectId, extendMsg);
+      });
+
+      markTickerItemState(
+        projectId,
+        'extend-req',
+        'done',
+        `Extended by +${actualAdded} round${actualAdded === 1 ? '' : 's'} (cap: ${nextMax})`
+      );
+      await emitStoreUpdate(
+        projectId,
+        ['run_state', 'ledger', 'messages', 'workspace'],
+        callbacks
+      );
       return runCollaborationLoop(projectId, callbacks);
     });
 

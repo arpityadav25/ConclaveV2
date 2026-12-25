@@ -14,6 +14,7 @@ import type {
   RunEndReason,
   RunStatus,
 } from '../db/types';
+import { assessCapReachedStatus } from './exit';
 import { RUN_STATUS_BLOCK_HEADER, sanitizeModelOutput } from './untrusted';
 
 /**
@@ -497,6 +498,15 @@ export function formatRunStatusBlock(
       headerLines.push(
         `Deadlocked concerns: ${runState.deadlocked_objection_ids.join(', ')}`
       );
+    }
+    if (runState.end_reason === 'cap_reached') {
+      const cap = assessCapReachedStatus({ runState, ledger: ledgerItems, rounds });
+      if (cap.severity === 'needs_more_rounds' && cap.details.length > 0) {
+        const extendSuffix = cap.canExtend
+          ? ` Can continue with +${cap.recommendedExtraRounds} rounds.`
+          : '';
+        headerLines.push(`Capacity note: ${cap.details.join('; ')}.${extendSuffix}`);
+      }
     }
   } else if (
     displayStatus === COLLAB_DISPLAY_STATUS.FAILED ||

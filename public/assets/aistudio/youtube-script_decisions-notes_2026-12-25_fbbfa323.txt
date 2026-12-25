@@ -1,0 +1,101 @@
+YOUTUBE SCRIPT - DECISIONS & NOTES
+==================================
+
+Exported: 2026-12-25
+Items: 11
+Engine rules: v15
+
+DECISIONS (1)
+-------------
+
+D-001 | active | R3 | by Writer
+Adopt a flexible four-part thematic sequence (Introduction & Hook, Historical & Economic Roots, Societal & Corporate Pressures, Modern Counter-Trends & Conclusion) without rigid timestamps for the 10-minute script.
+  History:
+  - R3 created (active): Created by Writer in round 3
+
+CONCERNS (5)
+------------
+
+O-001 | resolved | priority: medium | R1->R2 | by Fact-checker
+The word count and pacing metrics assumed for the 10-minute script lack empirical backing and risk inaccuracy if unverified against standard voiceover production rates.
+  Target: NEW-P2
+  Why: A standard documentary reading speed can vary between 130 and 160 words per minute depending on dramatic pauses and tone.
+  Suggested fix: Frame the word count as an estimated range of 1,300 to 1,500 words with a +/- 100 word uncertainty margin.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R2 updated (resolved): Resolved by the acceptance of proposal P-003.
+
+O-002 | withdrawn | priority: medium | R1->R2 | by Skeptic
+The proposed 4-part beat outline is unnecessarily rigid for a standard 10-minute documentary script and introduces premature structural complexity.
+  Target: NEW-P1
+  Why: Locking in minute-by-minute allocations in Round 1 constrains editorial flexibility.
+  Suggested fix: Simplify the structure to a flexible three-part thematic arc without strict minute-by-minute timestamp targets.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 updated (withdrawn): Withdrawn by Skeptic as a duplicate of O-004.
+
+O-003 | resolved | priority: medium | R1->R2 | by Writer
+The objection to the 4-part beat outline misinterprets the structural needs of a 10-minute documentary, which requires explicit time-bumping to balance historical context, societal pressure, and modern shifts.
+  Target: NEW-O2
+  Why: Without minute-by-minute guideposts in a 10-minute script, documentary voiceovers frequently suffer from front-loading exposition.
+  Suggested fix: Retain the four-part structure but frame the timestamps as flexible pacing guideposts.
+  History:
+  - R1 created (open): Created by Writer in round 1
+  - R2 updated (resolved): Resolved by the revision of P-001 removing strict timestamps while retaining the 4-part thematic structure.
+
+O-004 | withdrawn | priority: medium | R1->R3 | by Skeptic
+The proposed 4-part beat outline is unnecessarily rigid for a standard 10-minute documentary script and introduces premature structural complexity before core narrative themes are established.
+  Target: P-001
+  Why: Locking in strict section-by-section time allocations (e.g., 0:00-1:30, 1:30-4:30) forces artificial pacing adjustments during the drafting phase before the actual narrative rhythm is tested.
+  Suggested fix: Remove the explicit timestamp allocations (0:00-1:30, etc.) from P-001 while keeping the four thematic sections as a loose sequence.
+  Times raised: 2
+  History:
+  - R1 created (open): Added automatically from Skeptic's output (missed by round 1 ledger update).
+  - R2 updated (open): Resolution rejected: author's latest stance is "maintained" (round 2)
+  - R2 merged raise (open): Re-raised by Skeptic (agent raise #2, total #2, position changed: yes)
+  - R3 updated (withdrawn): Withdrawn by Skeptic after P-001 successfully removed strict timestamp allocations.
+
+O-005 | withdrawn | priority: medium | R2->R3 | by Writer
+The objection that a 4-part beat outline introduces premature rigidity ignores the practical necessity of section-by-section time allocation in a 10-minute format.
+  Target: O-004
+  Why: Without explicit section breakdowns matching historical background, societal pressure, and modern changes as required by the approved functional requirements, documentary scripts routinely suffer from pacing imbalances.
+  Suggested fix: Retain the four-part structure in P-001 but explicitly designate timestamps as soft flexible pacing guideposts rather than rigid constraints.
+  History:
+  - R2 created (open): Created by Writer in round 2
+  - R3 updated (open): Interpreted as withdrawn from the note
+  - R3 updated (withdrawn): Withdrawn by Writer as the underlying debate over P-001's timestamp language has been resolved.
+
+SUGGESTIONS (5)
+---------------
+
+P-001 | accepted | R1->R3 | by Writer
+Establish a flexible four-part thematic sequence for the 10-minute script without rigid timestamp allocations: Introduction & Hook, Historical & Economic Roots, Societal & Corporate Pressures, and Modern Counter-Trends & Conclusion.
+  History:
+  - R1 created (open): Created by Writer in round 1
+  - R2 updated (revised): Revised by Writer to remove strict timestamp allocations and address O-004.
+  - R3 updated (accepted): Accepted after Writer revised to remove timestamps, satisfying Skeptic and Editor.
+
+P-002 | withdrawn | R1->R2 | by Editor
+Adopt a strict word-count target of 1,300 to 1,500 words for the 10-minute script to maintain an optimal documentary pacing speed of 130 to 150 words per minute.
+  History:
+  - R1 created (open): Created by Editor in round 1
+  - R2 updated (withdrawn): Withdrawn by Editor in favor of P-003.
+
+P-003 | accepted | R1->R2 | by Fact-checker
+Estimate the 10-minute script length at 1,300 to 1,500 words, assuming a documentary narration pace of 130 to 150 words per minute with an uncertainty margin of +/- 100 words to allow for pauses and dramatic effect.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R2 updated (accepted): Accepted by team consensus as the empirically grounded word-count range (1,300 to 1,500 words) with a +/- 100 word uncertainty margin.
+
+P-004 | accepted | R4->R5 | by Orchestrator
+Plan coverage gaps: the accepted plan does not yet explicitly address: R1 (To explore the cultural and economic pressures driving South Korea's plastic...)
+  History:
+  - R4 created (open): Added automatically from coverage check in round 4. Coverage gap part IDs: R1
+  - R5 updated (revised): Revised by Writer's new proposal.
+  - R5 updated (accepted): accepted: all agents agreed (round 5)
+
+P-005 | open (unresolved at end of run) | R5 | by Writer
+Explicitly map the accepted four-part thematic sequence (D-001) to requirement R1 by documenting how each part addresses the cultural and economic pressures driving South Korea's plastic surgery trend.
+  History:
+  - R5 created (open): Created by Writer in round 5
+  - R5 marked unresolved (open): Run ended with item still open (recorded as unresolved).

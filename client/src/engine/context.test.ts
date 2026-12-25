@@ -11,9 +11,11 @@ import {
   DEFAULT_CONTEXT_WINDOW,
   TEST_MODE_CONTEXT_WINDOW,
   buildAgentTurnContext,
+  buildLastRoundReceiptLines,
   buildOrchestratorUpdateContext,
   computeMinimumHandoffTokens,
   MAX_AWAITING_RESPONSE_ITEMS,
+  MAX_LAST_ROUND_RECEIPT_LINES,
   MAX_OWN_RAISED_ITEMS,
   computeRepairRawCharLimit,
   getAwaitingResponseItems,
@@ -30,6 +32,9 @@ import {
   AGENT_FACTUAL_OBJECTION_PROTOCOL,
   AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL,
   AGENT_REQUIREMENT_CHANGE_PROTOCOL,
+  AGENT_SOURCE_POLICY,
+  LEDGER_UPDATE_SCHEMA_HINT,
+  ORCHESTRATOR_LEDGER_PROTOCOL,
 } from './prompts';
 
 const baseAgent: AgentRecord = {
@@ -712,9 +717,18 @@ test('factual-objection protocol constants are appended without changing AGENT_C
   });
   assert.equal(cross.ok, true);
   if (cross.ok) {
-    assert.ok(cross.messages[0].content.includes(AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER));
+    assert.ok(cross.messages[0].content.includes(AGENT_FACTUAL_OBJECTION_PROTOCOL));
     assert.ok(cross.messages[0].content.includes(AGENT_REQUIREMENT_CHANGE_PROTOCOL));
-    assert.ok(cross.messages[0].content.includes(AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER));
+    assert.equal(
+      cross.messages[0].content.includes(AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER),
+      false,
+      'Consolidated cross-review prompt must not repeat the factual one-liner'
+    );
+    assert.equal(
+      cross.messages[0].content.includes(AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER),
+      false,
+      'Consolidated cross-review prompt must not repeat the requirement-change one-liner'
+    );
   }
   assert.equal(
     AGENT_COLLAB_PROTOCOL.includes('REQUIREMENT CHANGE:'),
@@ -1069,7 +1083,11 @@ test('no-restate/duplicate protocol constants are appended without changing exis
   assert.equal(cross.ok, true);
   if (cross.ok) {
     assert.ok(cross.messages[0].content.includes(AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL));
-    assert.ok(cross.messages[0].content.includes(AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER));
+    assert.equal(
+      cross.messages[0].content.includes(AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER),
+      false,
+      'Consolidated cross-review prompt must not repeat the no-restate one-liner'
+    );
   }
 });
 
@@ -1247,6 +1265,168 @@ test('Items You Raised lists only agent own open objections and proposals, respe
     assert.ok(tightOwn.messages[1].content.includes('- O-011:'));
   }
 });
+
+test('LEDGER_UPDATE_SCHEMA_HINT and ORCHESTRATOR_LEDGER_PROTOCOL document provisional_id', () => {
+  assert.ok(LEDGER_UPDATE_SCHEMA_HINT.includes('"provisional_id"'));
+  assert.ok(ORCHESTRATOR_LEDGER_PROTOCOL.includes('"provisional_id"'));
+  assert.ok(ORCHESTRATOR_LEDGER_PROTOCOL.includes('NEW-P1'));
+});
+
+test('factual objection protocol and source policy align on illustrative estimates vs cited figures', () => {
+  assert.ok(AGENT_FACTUAL_OBJECTION_PROTOCOL.includes('illustrative estimate'));
+  assert.ok(AGENT_FACTUAL_OBJECTION_PROTOCOL.includes('never invent cited stats'));
+  assert.ok(AGENT_SOURCE_POLICY.includes('illustrative planning estimates'));
+  assert.ok(AGENT_SOURCE_POLICY.includes('cited figures, uncertainty margins'));
+});
+
+test('buildLastRoundReceiptLines reports status changes, ignored non-author notes, and duplicate matches (Round 2+ only)', () => {
+  const tagsMap = new Map<string, TagRecord>([
+    [
+      'arch',
+      {
+        id: 'arch',
+        name: 'Architect',
+        category: 'Technical',
+        mission: 'Design cleanly.',
+        focus_areas: ['boundaries'],
+        challenges: ['over-engineering'],
+        out_of_scope: ['visual styling'],
+        output_format: 'Structured JSON.',
+        is_seeded: true,
+        updated_at: 1,
+      },
+    ],
+  ]);
+
+  const ledger: LedgerItemRecord[] = [
+    {
+      id: 'P-001',
+      project_id: 'p1',
+      type: 'proposal',
+      text: 'Cache API responses for ten minutes',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 1,
+      severity: null,
+      status: 'accepted',
+      created_at: 1,
+      updated_round: 1,
+    },
+    {
+      id: 'O-001',
+      project_id: 'p1',
+      type: 'objection',
+      text: 'Retries can storm the downstream service',
+      author_agent: 'a1',
+      author_name: 'Architect',
+      round: 1,
+      severity: 'high',
+      status: 'resolved',
+      created_at: 2,
+      updated_round: 1,
+    },
+    {
+      id: 'O-002',
+      project_id: 'p1',
+      type: 'objection',
+      text: 'Need explicit export file limit',
+      author_agent: 'a2',
+      author_name: 'Critic',
+      round: 1,
+      severity: 'medium',
+      status: 'open',
+      created_at: 3,
+      updated_round: 1,
+    },
+    {
+      id: 'P-002',
+      project_id: 'p1',
+      type: 'proposal',
+      text: 'Add automated daily database backups with retention checks',
+      author_agent: 'a2',
+      author_name: 'Critic',
+      round: 1,
+      severity: null,
+      status: 'open',
+      created_at: 4,
+      updated_round: 1,
+    },
+  ];
+
+  const prevOutputs: RoundAgentOutputRecord[] = [
+    {
+      agent_id: 'a1',
+      agent_name: 'Architect',
+      primary_tag: 'arch',
+      model_used: 'm1',
+      position: 0,
+      status: 'valid',
+      output: {
+        agreements: [],
+        objections: [],
+        proposals: [
+          {
+            text: 'Add automated daily database backups with retention checks',
+            rationale: 'Prevent data loss',
+            revises: null,
+          },
+        ],
+        position_changes: [{ ref: 'O-002', change: 'withdrawn', note: 'Handled' }],
+      },
+      validation_error: null,
+      raw_response: '{}',
+      tokens_in: 10,
+      tokens_out: 10,
+      latency_ms: 10,
+      created_at: 5,
+    },
+  ];
+
+  assert.deepEqual(
+    buildLastRoundReceiptLines({
+      agentId: 'a1',
+      agentName: 'Architect',
+      roundNumber: 1,
+      ledger,
+      previousRoundOutputs: prevOutputs,
+    }),
+    []
+  );
+
+  const lines = buildLastRoundReceiptLines({
+    agentId: 'a1',
+    agentName: 'Architect',
+    roundNumber: 2,
+    ledger,
+    previousRoundOutputs: prevOutputs,
+  });
+  assert.ok(lines.length <= MAX_LAST_ROUND_RECEIPT_LINES);
+  assert.ok(lines.some((l) => l.includes('P-001') && l.includes('accepted')));
+  assert.ok(lines.some((l) => l.includes('O-001') && l.includes('resolved')));
+  assert.ok(lines.some((l) => l.includes('O-002') && l.includes('ignored') && l.includes('author')));
+  assert.ok(lines.some((l) => l.includes('P-002') && l.includes('duplicate')));
+
+  const ctx = buildAgentTurnContext({
+    agent: baseAgent,
+    tagsById: tagsMap,
+    agentRules: 'Rule.',
+    approvedReq: req,
+    ledger,
+    latestSummary: '',
+    previousRoundOutputs: prevOutputs,
+    currentRoundOutputs: [],
+    roundNumber: 2,
+    maxRounds: 5,
+    contextWindow: 16_000,
+    phase: 'agent_turn',
+  });
+  assert.equal(ctx.ok, true);
+  if (ctx.ok) {
+    assert.ok(ctx.messages[1].content.includes('Last Round Update on Your Items'));
+    assert.ok(ctx.messages[1].content.includes('O-002'));
+  }
+});
+
 
 
 

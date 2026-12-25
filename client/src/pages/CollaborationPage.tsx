@@ -35,12 +35,14 @@ import {
   RUN_DISPLAY_STATUS_META,
   RUN_END_REASON_LABELS,
   applyUserDecision,
+  assessCapReachedStatus,
   buildRunFixture,
   clampDepthLimits,
   confirmThrashContinue,
   deriveRunDisplayStatus,
   dismissCompletionBanner,
   evaluateRunPrerequisites,
+  extendCollaborationRun,
   formatDepthSummary,
   getBelowPresetMinRoundsNote,
   getProjectRunSnapshot,
@@ -649,6 +651,28 @@ function CollaborationPageInner({
     }
   }
 
+  async function handleExtendRun(extraRounds: number) {
+    if (startingOrResuming || isLoopActiveHere || heldInOtherTab) return;
+    setFeedback(null);
+    setHeldInOtherTab(false);
+    setStartingOrResuming(true);
+    try {
+      await extendCollaborationRun(projectId, extraRounds);
+      if (!mountedRef.current) return;
+      await refreshStores(['run_state', 'rounds', 'ledger', 'messages', 'swaps', 'workspace']);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setFeedback({
+        tone: 'error',
+        kind: 'general',
+        text: humanizeErrorMessage(err, 'Could not extend the team review. Please try again.'),
+      });
+      await refreshStores(['run_state', 'workspace']);
+    } finally {
+      if (mountedRef.current) setStartingOrResuming(false);
+    }
+  }
+
   async function handlePause() {
     if (pausePending || runState?.pause_requested) return;
     setPausePending(true);
@@ -974,6 +998,16 @@ function CollaborationPageInner({
     Boolean(runState?.interrupted) ||
     runState?.paused_error?.error_type === 'interrupted';
   const isEnded = runState?.status === ENGINE_RUN_STATUS.ENDED && !isLoopActiveHere;
+  const capAssessment = useMemo(
+    () =>
+      assessCapReachedStatus({
+        runState,
+        ledger,
+        rounds,
+        approvedReq: prereq?.approvedReq ?? null,
+      }),
+    [runState, ledger, rounds, prereq?.approvedReq]
+  );
   const totalTokens = totalRunTokens(runState);
   const isPauseDisabled = pausePending || Boolean(runState?.pause_requested) || stopping;
 
@@ -1687,6 +1721,46 @@ function CollaborationPageInner({
             </span>
           </div>
 
+          {capAssessment.severity !== 'none' && (
+            <div
+              role="status"
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-sm ${
+                capAssessment.severity === 'needs_more_rounds' ? 'notice-warn' : 'notice-info'
+              }`}
+            >
+              <div className="min-w-0 space-y-1">
+                <p className="flex items-center gap-1.5 font-medium">
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{capAssessment.headline}</span>
+                </p>
+                {capAssessment.details.length > 0 && (
+                  <p className="text-xs opacity-90">{capAssessment.details.join(' · ')}</p>
+                )}
+              </div>
+              {capAssessment.canExtend && (
+                <button
+                  type="button"
+                  disabled={startingOrResuming || isLoopActiveHere || heldInOtherTab}
+                  aria-busy={startingOrResuming || undefined}
+                  title={
+                    heldInOtherTab
+                      ? 'Review is active in another tab'
+                      : `Extend round cap by +${capAssessment.recommendedExtraRounds} rounds and continue`
+                  }
+                  onClick={() => void handleExtendRun(capAssessment.recommendedExtraRounds)}
+                  className={`${
+                    capAssessment.severity === 'needs_more_rounds'
+                      ? 'btn-primary'
+                      : 'btn-secondary'
+                  } inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50`}
+                >
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Continue +{capAssessment.recommendedExtraRounds} rounds</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {unresolvedGrouped.total === 0 ? (
             <p className="ui-text-secondary text-sm">
               Everyone resolved their open concerns before wrapping up.
@@ -1908,6 +1982,8 @@ function CollaborationPageInner({
               return orch ? isAgentModelReady(orch, models, Date.now()).ready : false;
             })()}
             onRefresh={() => refreshStores(['final_outputs'])}
+            onExtendRun={handleExtendRun}
+            extendingRun={startingOrResuming || isLoopActiveHere || heldInOtherTab}
           />
         )}
       </div>

@@ -1,10 +1,19 @@
 import type {
+  CollabRunRecord,
+  FocusedPassLens,
   LedgerItemRecord,
+  RequirementRecord,
+  RequirementsContent,
   RoundAgentOutputRecord,
   RoundRecord,
   RunEndReason,
 } from '@/db/types';
 import { MIN_ROUNDS_HARD_LIMIT } from './depth';
+import {
+  formatFocusedPassLensLabel,
+  hasSatisfiedLensGate,
+  shouldSkipCoveragePass,
+} from './focusedPass';
 import {
   getOpenAuthorObjectionIdsForRound,
   getRaisesByAgent,
@@ -14,6 +23,8 @@ import {
   isObjectionOpenAtEndOfRound,
   isOpenProposalStatus,
 } from './ledger';
+
+export const MAX_EXTENDED_ROUNDS_LIMIT = 20;
 
 export const DEADLOCK_REPEAT_THRESHOLD = 2;
 
@@ -446,4 +457,165 @@ export function shouldSkipCrossReviewForLowChangeRound(input: {
 
   return { skip: false, reason: null };
 }
+
+export type CapReachedSeverity = 'none' | 'housekeeping' | 'needs_more_rounds';
+
+export interface CapReachedAssessment {
+  severity: CapReachedSeverity;
+  openObjectionCount: number;
+  openHighObjectionCount: number;
+  openIssueCount: number;
+  openProposalCount: number;
+  missingRequiredLenses: FocusedPassLens[];
+  recommendedExtraRounds: number;
+  canExtend: boolean;
+  headline: string;
+  details: string[];
+}
+
+export interface AssessCapReachedInput {
+  runState:
+    | Pick<CollabRunRecord, 'end_reason' | 'max_rounds' | 'required_lenses' | 'coverage_gate_enabled'>
+    | null
+    | undefined;
+  ledger: readonly LedgerItemRecord[];
+  rounds: readonly RoundRecord[];
+  approvedReq?: RequirementRecord | RequirementsContent | null;
+  requiredLenses?: readonly FocusedPassLens[];
+}
+
+/**
+ * Classifies a `cap_reached` run based on remaining non-escalated open items
+ * (excluding proposals awaiting user approval) and unsatisfied required lenses.
+ */
+export function assessCapReachedStatus(input: AssessCapReachedInput): CapReachedAssessment {
+  const { runState, ledger, rounds, approvedReq } = input;
+  if (!runState || runState.end_reason !== 'cap_reached') {
+    return {
+      severity: 'none',
+      openObjectionCount: 0,
+      openHighObjectionCount: 0,
+      openIssueCount: 0,
+      openProposalCount: 0,
+      missingRequiredLenses: [],
+      recommendedExtraRounds: 0,
+      canExtend: false,
+      headline: '',
+      details: [],
+    };
+  }
+
+  let openObjectionCount = 0;
+  let openHighObjectionCount = 0;
+  let openIssueCount = 0;
+  let openProposalCount = 0;
+
+  for (const item of ledger) {
+    if (isEscalatedActiveItem(item)) continue;
+    if (item.type === 'objection' && item.status === 'open') {
+      openObjectionCount += 1;
+      if (item.severity === 'high' || item.severity === 'critical') {
+        openHighObjectionCount += 1;
+      }
+    } else if (item.type === 'open_issue' && item.status === 'open') {
+      openIssueCount += 1;
+    } else if (
+      item.type === 'proposal' &&
+      isOpenProposalStatus(item.status) &&
+      !item.requires_user_approval
+    ) {
+      openProposalCount += 1;
+    }
+  }
+
+  const baseRequiredLenses: readonly FocusedPassLens[] =
+    input.requiredLenses ??
+    (Array.isArray(runState.required_lenses)
+      ? runState.required_lenses
+      : runState.coverage_gate_enabled === true
+        ? ['coverage']
+        : []);
+
+  const reqContent =
+    approvedReq && 'content' in approvedReq ? approvedReq.content : approvedReq ?? null;
+  const skipCoverage = reqContent ? shouldSkipCoveragePass(reqContent) : false;
+  const effectiveRequiredLenses = skipCoverage
+    ? baseRequiredLenses.filter((lens) => lens !== 'coverage')
+    : [...baseRequiredLenses];
+
+  const missingRequiredLenses = effectiveRequiredLenses.filter(
+    (lens) => !hasSatisfiedLensGate(rounds as RoundRecord[], lens)
+  );
+
+  let severity: CapReachedSeverity = 'none';
+  if (
+    openObjectionCount > 0 ||
+    openIssueCount > 0 ||
+    missingRequiredLenses.length > 0 ||
+    openProposalCount >= 2
+  ) {
+    severity = 'needs_more_rounds';
+  } else if (openProposalCount === 1) {
+    severity = 'housekeeping';
+  }
+
+  const remainingRoom = Math.max(0, MAX_EXTENDED_ROUNDS_LIMIT - (runState.max_rounds ?? 0));
+  const rawRecommended =
+    severity === 'none'
+      ? 0
+      : severity === 'housekeeping'
+        ? 2
+        : Math.min(
+            4,
+            Math.max(2, missingRequiredLenses.length + (openHighObjectionCount > 0 ? 2 : 1))
+          );
+  const recommendedExtraRounds = Math.min(remainingRoom, rawRecommended);
+  const canExtend = severity !== 'none' && remainingRoom > 0;
+
+  const details: string[] = [];
+  if (openObjectionCount > 0) {
+    const highNote =
+      openHighObjectionCount > 0 ? ` (${openHighObjectionCount} high priority)` : '';
+    details.push(
+      `${openObjectionCount} open concern${openObjectionCount === 1 ? '' : 's'}${highNote}`
+    );
+  }
+  if (openIssueCount > 0) {
+    details.push(`${openIssueCount} open question${openIssueCount === 1 ? '' : 's'}`);
+  }
+  if (openProposalCount > 0) {
+    details.push(
+      `${openProposalCount} open suggestion${openProposalCount === 1 ? '' : 's'} awaiting consensus`
+    );
+  }
+  if (missingRequiredLenses.length > 0) {
+    const labels = missingRequiredLenses.map((lens) => formatFocusedPassLensLabel(lens)).join(', ');
+    details.push(
+      `${missingRequiredLenses.length} missing focused review${missingRequiredLenses.length === 1 ? '' : 's'} (${labels})`
+    );
+  }
+
+  const headline =
+    severity === 'none'
+      ? ''
+      : severity === 'housekeeping'
+        ? 'Almost finished — one suggestion is still awaiting sign-off.'
+        : canExtend
+          ? 'This topic needed more rounds than the current cap to wrap up cleanly.'
+          : `Reached the extended limit of ${MAX_EXTENDED_ROUNDS_LIMIT} rounds with items still open.`;
+
+  return {
+    severity,
+    openObjectionCount,
+    openHighObjectionCount,
+    openIssueCount,
+    openProposalCount,
+    missingRequiredLenses,
+    recommendedExtraRounds,
+    canExtend,
+    headline,
+    details,
+  };
+}
+
 

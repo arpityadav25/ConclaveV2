@@ -22,15 +22,13 @@ import {
   computeProposalDuplicateMetrics,
   formatLedgerForContext,
   formatRoundProvisionalIdsText,
+  isAuthorOfItem,
   isEscalatedActiveItem,
   isOpenProposalStatus,
 } from './ledger';
 import {
   AGENT_COLLAB_PROTOCOL,
-  AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER,
-  AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER,
   AGENT_CROSS_REVIEW_PROTOCOL,
-  AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER,
   AGENT_FACTUAL_OBJECTION_PROTOCOL,
   AGENT_FOCUSED_PASS_PROTOCOL,
   AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL,
@@ -329,6 +327,110 @@ export function getAwaitingResponseItems(
  * Never trims role prompt, approved requirements, open objections/open issues,
  * or the agent's own most recent structured output.
  */
+export const MAX_LAST_ROUND_RECEIPT_LINES = 6;
+
+/**
+ * Builds a compact per-agent receipt summarizing what happened to this agent's
+ * items and position changes in the previous round (Round 2+ only).
+ */
+export function buildLastRoundReceiptLines(input: {
+  agentId: string;
+  agentName: string;
+  roundNumber: number;
+  ledger: readonly LedgerItemRecord[];
+  previousRoundOutputs: readonly RoundAgentOutputRecord[];
+  previousRoundCrossReviewOutputs?: readonly RoundAgentOutputRecord[];
+}): string[] {
+  if (input.roundNumber < 2) return [];
+  const prevRound = input.roundNumber - 1;
+  const lines: string[] = [];
+  const seenRefs = new Set<string>();
+  const ledgerById = new Map<string, LedgerItemRecord>();
+  for (const item of input.ledger) {
+    ledgerById.set(item.id, item);
+  }
+
+  // 1. Authored items that changed status during the previous round.
+  for (const item of input.ledger) {
+    if (lines.length >= MAX_LAST_ROUND_RECEIPT_LINES) break;
+    if (item.updated_round !== prevRound) continue;
+    if (item.status === 'open') continue;
+    if (!isAuthorOfItem(item, input.agentId, undefined, input.agentName)) continue;
+
+    if (item.type === 'proposal') {
+      if (item.status === 'accepted') {
+        lines.push(`- ${item.id} (your proposal): accepted into the plan.`);
+      } else if (item.status === 'rejected') {
+        lines.push(`- ${item.id} (your proposal): rejected.`);
+      } else if (item.status === 'withdrawn') {
+        lines.push(`- ${item.id} (your proposal): marked withdrawn.`);
+      } else if (item.status === 'revised') {
+        lines.push(`- ${item.id} (your proposal): revised and awaiting agreement.`);
+      }
+    } else if (item.type === 'objection') {
+      if (item.status === 'resolved') {
+        lines.push(`- ${item.id} (your objection): resolved.`);
+      } else if (item.status === 'accepted_risk') {
+        lines.push(`- ${item.id} (your objection): closed as accepted risk.`);
+      } else if (item.status === 'withdrawn') {
+        lines.push(`- ${item.id} (your objection): marked withdrawn.`);
+      }
+    } else if (item.type === 'open_issue' && item.status === 'resolved') {
+      lines.push(`- ${item.id} (your open question): resolved.`);
+    }
+  }
+
+  // 2. Non-author withdraw/revise notes from last round that were ignored by rule.
+  const ownPrevTurns = [
+    ...input.previousRoundOutputs,
+    ...(input.previousRoundCrossReviewOutputs ?? []),
+  ].filter((t) => t.status === 'valid' && t.output && t.agent_id === input.agentId);
+
+  for (const turn of ownPrevTurns) {
+    if (!turn.output) continue;
+    for (const pc of turn.output.position_changes ?? []) {
+      if (lines.length >= MAX_LAST_ROUND_RECEIPT_LINES) break;
+      if (pc.change !== 'withdrawn' && pc.change !== 'revised') continue;
+      const ref = pc.ref?.trim();
+      if (!ref || seenRefs.has(`pc:${ref}:${pc.change}`)) continue;
+      const item = ledgerById.get(ref);
+      if (!item) continue;
+      const stillOpen =
+        item.type === 'proposal' ? isOpenProposalStatus(item.status) : item.status === 'open';
+      if (!stillOpen) continue;
+      if (isAuthorOfItem(item, input.agentId, undefined, input.agentName)) continue;
+      seenRefs.add(`pc:${ref}:${pc.change}`);
+      const verb = pc.change === 'withdrawn' ? 'withdraw' : 'revise';
+      lines.push(
+        `- ${item.id} (your "${pc.change}" note): ignored because only the item's author can ${verb} it.`
+      );
+    }
+  }
+
+  // 3. Last-round proposals that matched an existing earlier or other-author proposal.
+  for (const turn of ownPrevTurns) {
+    if (!turn.output) continue;
+    for (const prop of turn.output.proposals ?? []) {
+      if (lines.length >= MAX_LAST_ROUND_RECEIPT_LINES) break;
+      if (!prop.text?.trim()) continue;
+      const match = input.ledger.find((item) => {
+        if (item.type !== 'proposal') return false;
+        const isEarlierOrOther =
+          item.round < prevRound || !isAuthorOfItem(item, input.agentId, undefined, input.agentName);
+        if (!isEarlierOrOther) return false;
+        return computeProposalDuplicateMetrics(prop.text, item.text).isDuplicate;
+      });
+      if (!match || seenRefs.has(`dup:${match.id}`)) continue;
+      seenRefs.add(`dup:${match.id}`);
+      lines.push(
+        `- Your proposal "${getOneLineSnippet(prop.text)}" matched existing ${match.id} instead of opening a duplicate.`
+      );
+    }
+  }
+
+  return lines.slice(0, MAX_LAST_ROUND_RECEIPT_LINES);
+}
+
 export function buildAgentTurnContext(
   input: BuildAgentTurnContextInput
 ): BuildCollabContextResult {
@@ -340,9 +442,15 @@ export function buildAgentTurnContext(
 
   const isCrossReview = input.phase === 'cross_review';
   const baseSystem = buildSystemPrompt(input.agent, input.tagsById, input.agentRules);
+  const sharedProtocolBlocks = [
+    AGENT_COLLAB_PROTOCOL,
+    AGENT_FACTUAL_OBJECTION_PROTOCOL,
+    AGENT_REQUIREMENT_CHANGE_PROTOCOL,
+    AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL,
+  ];
   const systemPrompt = isCrossReview
-    ? `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}\n\n${AGENT_REQUIREMENT_CHANGE_PROTOCOL}\n\n${AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL}\n\n${AGENT_CROSS_REVIEW_PROTOCOL}\n${AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER}\n${AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER}\n${AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER}\n\n${AGENT_SOURCE_POLICY}`
-    : `${baseSystem}\n\n${AGENT_COLLAB_PROTOCOL}\n\n${AGENT_FACTUAL_OBJECTION_PROTOCOL}\n\n${AGENT_REQUIREMENT_CHANGE_PROTOCOL}\n\n${AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL}\n\n${AGENT_SOURCE_POLICY}`;
+    ? [baseSystem, ...sharedProtocolBlocks, AGENT_CROSS_REVIEW_PROTOCOL, AGENT_SOURCE_POLICY].join('\n\n')
+    : [baseSystem, ...sharedProtocolBlocks, AGENT_SOURCE_POLICY].join('\n\n');
 
   const handoff = input.handoff ?? null;
   const primaryTagName = input.agent.primary_tag
@@ -458,6 +566,19 @@ export function buildAgentTurnContext(
         )
       : null;
 
+  const receiptLines = buildLastRoundReceiptLines({
+    agentId: input.agent.id,
+    agentName: input.agent.name,
+    roundNumber: input.roundNumber,
+    ledger: input.ledger,
+    previousRoundOutputs: input.previousRoundOutputs,
+    previousRoundCrossReviewOutputs: input.previousRoundCrossReviewOutputs,
+  });
+  const receiptBlock =
+    receiptLines.length > 0
+      ? wrapUntrustedData('Last Round Update on Your Items', receiptLines.join('\n'))
+      : null;
+
   const round2Line =
     input.roundNumber >= 2
       ? ` ${awaitingInstruction}`
@@ -471,6 +592,7 @@ export function buildAgentTurnContext(
   let includeResolvedLedger = true;
   let summaryMode: 'full' | 'short' | 'none' = 'full';
   let includeOlderOwnOutputs = true;
+  let includeReceiptBlock = true;
 
   const assembleUser = (): string => {
     const ledgerBlock = wrapUntrustedData(
@@ -496,6 +618,9 @@ export function buildAgentTurnContext(
     }
     if (ownRaisedBlock) {
       sections.push(ownRaisedBlock);
+    }
+    if (receiptBlock && includeReceiptBlock) {
+      sections.push(receiptBlock);
     }
     sections.push(reqBlock, ledgerBlock, summaryBlock);
     if (isCrossReview) {
@@ -577,7 +702,13 @@ export function buildAgentTurnContext(
       estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
   }
 
-  // Step 4 trim: agent's own older outputs (never trims most recent own output)
+  // Step 4 trim: last-round receipt block & agent's own older outputs (never trims most recent own output)
+  if (estimated > budgetTokens && receiptBlock && includeReceiptBlock) {
+    includeReceiptBlock = false;
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
   if (estimated > budgetTokens && handoff && olderOwnOutputs.length > 0) {
     includeOlderOwnOutputs = false;
     userContent = assembleUser();

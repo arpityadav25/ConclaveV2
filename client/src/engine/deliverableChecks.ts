@@ -485,6 +485,57 @@ function parseLengthFromLedgerItem(item: LedgerSourceItem): LengthTarget | null 
 
   const pmMatch = PLUS_MINUS_RE.exec(source);
   const plainMatch = PLAIN_WORDS_RE.exec(source);
+  const structured = parseLengthFromText(source);
+  if (structured) {
+    if (pmMatch) {
+      const margin = parsePositiveInt(pmMatch[1]);
+      if (margin !== null) {
+        if (
+          structured.target.kind === 'range' &&
+          structured.target.min !== undefined &&
+          structured.target.max !== undefined
+        ) {
+          const rawRangeMatch =
+            structured.matchText.match(RANGE_BETWEEN_RE) ??
+            structured.matchText.match(RANGE_TO_RE);
+          const rawLow = rawRangeMatch ? parsePositiveInt(rawRangeMatch[1]) : null;
+          const rawHigh = rawRangeMatch ? parsePositiveInt(rawRangeMatch[2]) : null;
+          if (rawLow !== null && rawHigh !== null && rawHigh >= rawLow && margin < rawHigh) {
+            return {
+              ...structured.target,
+              target: Math.round((rawLow + rawHigh) / 2),
+              min: Math.max(1, rawLow - margin),
+              max: rawHigh + margin,
+              source_label: `ledger ${item.id}`,
+            };
+          }
+          if (margin < structured.target.max) {
+            const midpoint = Math.round((structured.target.min + structured.target.max) / 2);
+            return {
+              ...structured.target,
+              target: midpoint,
+              min: Math.max(1, structured.target.min - margin),
+              max: structured.target.max + margin,
+              source_label: `ledger ${item.id}`,
+            };
+          }
+        }
+        if (structured.target.target !== undefined && margin < structured.target.target) {
+          return {
+            ...structured.target,
+            min: Math.max(1, structured.target.target - margin),
+            max: structured.target.target + margin,
+            source_label: `ledger ${item.id}`,
+          };
+        }
+      }
+    }
+    return {
+      ...structured.target,
+      source_label: `ledger ${item.id}`,
+    };
+  }
+
   if (plainMatch && pmMatch) {
     const target = parsePositiveInt(plainMatch[1]);
     const margin = parsePositiveInt(pmMatch[1]);
@@ -498,25 +549,6 @@ function parseLengthFromLedgerItem(item: LedgerSourceItem): LengthTarget | null 
         source_label: `ledger ${item.id}`,
       };
     }
-  }
-
-  const structured = parseLengthFromText(source);
-  if (structured) {
-    if (pmMatch && structured.target.target !== undefined) {
-      const margin = parsePositiveInt(pmMatch[1]);
-      if (margin !== null && margin < structured.target.target) {
-        return {
-          ...structured.target,
-          min: Math.max(1, structured.target.target - margin),
-          max: structured.target.target + margin,
-          source_label: `ledger ${item.id}`,
-        };
-      }
-    }
-    return {
-      ...structured.target,
-      source_label: `ledger ${item.id}`,
-    };
   }
 
   if (plainMatch) {
@@ -1126,6 +1158,77 @@ export function replaceSectionBodySpan(
   const bodyEndOffset = lastBodyLine.end - lastBodyLine.eol.length;
 
   return `${fullText.slice(0, bodyStartOffset)}${normalizedBody}${fullText.slice(bodyEndOffset)}`;
+}
+
+/**
+ * When a short deliverable has no matching section headings/budgets but consists of
+ * >= 3 substantial prose paragraphs (>= 50 words each), returns proportional expansion
+ * targets (heading: '', label: 'Paragraph N') sorted by largest deficit.
+ */
+export function findShortDeliverableParagraphs(
+  bodyText: string,
+  targetTotalWords: number
+): MatchedShortSection[] {
+  if (!bodyText.trim() || targetTotalWords < 100) return [];
+  const rawParagraphs = bodyText.replace(/\r\n/g, '\n').split(/\n[ \t]*\n+/);
+  const eligible: Array<{ index: number; text: string; words: number }> = [];
+  for (let i = 0; i < rawParagraphs.length; i += 1) {
+    const text = rawParagraphs[i].trim();
+    if (!text) continue;
+    if (
+      HORIZONTAL_RULE_RE.test(text) ||
+      CAVEATS_HEADING_RE.test(text) ||
+      CAVEATS_INLINE_LABEL_RE.test(text) ||
+      text.startsWith('```') ||
+      text.startsWith('|') ||
+      isSectionHeadingLine(text.split('\n')[0] ?? '')
+    ) {
+      continue;
+    }
+    const words = countPlainWords(text);
+    if (words >= 50) {
+      eligible.push({ index: eligible.length + 1, text, words });
+    }
+  }
+  if (eligible.length < 3) return [];
+  const currentTotal = eligible.reduce((sum, p) => sum + p.words, 0);
+  if (currentTotal >= targetTotalWords * 0.95) return [];
+
+  return eligible
+    .map((p) => ({
+      label: `Paragraph ${p.index}`,
+      heading: '',
+      sectionIndex: p.index - 1,
+      budget: Math.max(p.words + 20, Math.round((p.words / currentTotal) * targetTotalWords)),
+      actual: p.words,
+      text: p.text,
+    }))
+    .filter((p) => p.budget > p.actual)
+    .sort((a, b) => (b.budget - b.actual) - (a.budget - a.actual));
+}
+
+/**
+ * Replaces an exact prose paragraph span inside fullText while preserving surrounding
+ * blank lines, line endings, and everything outside that paragraph byte-for-byte.
+ */
+export function replaceParagraphSpan(
+  fullText: string,
+  originalParagraph: string,
+  newParagraph: string
+): string {
+  const cleanedNew = newParagraph.trim();
+  const target = originalParagraph.trim();
+  if (!cleanedNew || !target) return fullText;
+  const usesCrLf = fullText.includes('\r\n');
+  const normFull = fullText.replace(/\r\n/g, '\n');
+  const normTarget = target.replace(/\r\n/g, '\n');
+  const start = normFull.indexOf(normTarget);
+  if (start === -1) return fullText;
+  const replaced =
+    normFull.slice(0, start) +
+    cleanedNew.replace(/\r\n/g, '\n') +
+    normFull.slice(start + normTarget.length);
+  return usesCrLf ? replaced.replace(/\n/g, '\r\n') : replaced;
 }
 
 /**

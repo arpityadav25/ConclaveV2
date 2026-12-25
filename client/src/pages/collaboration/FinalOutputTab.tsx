@@ -27,6 +27,7 @@ import {
   CLAIMS_AUDIT_DISCLAIMER,
   FINAL_OUTPUT_MODE_LABELS,
   FINAL_OUTPUT_PART_KEYS,
+  assessCapReachedStatus,
   buildExportFilename,
   buildStructuredExportJson,
   buildUnresolvedLedgerList,
@@ -78,6 +79,8 @@ interface FinalOutputTabProps {
   collabTestMode: boolean;
   hasOrchestratorModel: boolean;
   onRefresh: () => Promise<void>;
+  onExtendRun?: (extraRounds: number) => void | Promise<void>;
+  extendingRun?: boolean;
 }
 
 export function getFinalPlanFailureBannerText(
@@ -125,7 +128,13 @@ export function FinalOutputTab({
   collabTestMode,
   hasOrchestratorModel,
   onRefresh,
+  onExtendRun,
+  extendingRun = false,
 }: FinalOutputTabProps) {
+  const capAssessment = useMemo(
+    () => assessCapReachedStatus({ runState, ledger, rounds, approvedReq }),
+    [runState, ledger, rounds, approvedReq]
+  );
   const inferredMode = useMemo(
     () => inferFinalOutputMode(approvedReq?.content, projectName),
     [approvedReq?.content, projectName]
@@ -820,6 +829,35 @@ export function FinalOutputTab({
             </button>
           </div>
         </div>
+
+        {capAssessment.severity === 'needs_more_rounds' && (
+          <div
+            role="status"
+            className="notice-warn flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <p className="flex items-center gap-1.5 font-medium">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{capAssessment.headline}</span>
+              </p>
+              {capAssessment.details.length > 0 && (
+                <p className="opacity-90">{capAssessment.details.join(' · ')}</p>
+              )}
+            </div>
+            {onExtendRun && capAssessment.canExtend && (
+              <button
+                type="button"
+                disabled={extendingRun || generating}
+                aria-busy={extendingRun || undefined}
+                onClick={() => void onExtendRun(capAssessment.recommendedExtraRounds)}
+                className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Continue +{capAssessment.recommendedExtraRounds} rounds</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {liveStatus && (
           <div
