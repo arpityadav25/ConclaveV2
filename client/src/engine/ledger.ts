@@ -336,12 +336,45 @@ function extractGapPartIds(item: LedgerItemRecord): Set<string> {
   return ids;
 }
 
-export function isExplicitWithdrawalNote(note: string | undefined): boolean {
+export function isExplicitWithdrawalNote(note: string | undefined, refId?: string): boolean {
   if (!note) return false;
-  return (
-    /\bwithdraw(?:n|ing|s)?\b|\bretract(?:ed|ing|s)?\b/i.test(note) &&
-    !/\b(not|n't|never)\b.{0,20}\b(withdraw|retract)/i.test(note)
-  );
+  if (!/\bwithdraw(?:n|ing|s)?\b|\bretract(?:ed|ing|s)?\b/i.test(note)) return false;
+  if (/\b(not|n't|never)\b.{0,20}\b(withdraw|retract)/i.test(note)) return false;
+  if (refId) {
+    const normalizedRef = refId.trim().toUpperCase();
+    const otherIds = Array.from(note.matchAll(/\b([DIPO]-\d{3,})\b/gi))
+      .map((m) => m[1].toUpperCase())
+      .filter((id) => id !== normalizedRef);
+    if (otherIds.length > 0) {
+      const escRef = normalizedRef.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const targetsSelf =
+        new RegExp(
+          `\\b(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\\s+(?:my|this|the|it\\b|${escRef}\\b)`,
+          'i'
+        ).test(note) ||
+        new RegExp(
+          `\\b${escRef}\\b\\s+(?:is|was|has been|had been|got|will be|should be)?\\s*(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\\b`,
+          'i'
+        ).test(note);
+      if (!targetsSelf) {
+        const targetsOther = otherIds.some((oid) => {
+          const escOther = oid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return (
+            new RegExp(
+              `\\b${escOther}\\b\\s+(?:is|was|has been|had been|got|were|will be)?\\s*(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\\b`,
+              'i'
+            ).test(note) ||
+            new RegExp(
+              `(?:now that|after|once|since|because|given that|following)[^.;]*\\b${escOther}\\b[^.;]*\\b(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\\b`,
+              'i'
+            ).test(note)
+          );
+        });
+        if (targetsOther) return false;
+      }
+    }
+  }
+  return true;
 }
 
 const LEDGER_REF_ID_RE = /\b([DIPO]-\d{3,})\b/g;
@@ -619,7 +652,7 @@ export function applyLedgerOperations(
             targetItem &&
             (targetItem.type === 'objection' || targetItem.type === 'proposal') &&
             checkIsAuthorOfItem(targetItem, turn.agent_id) &&
-            isExplicitWithdrawalNote(pc.note)
+            isExplicitWithdrawalNote(pc.note, ref)
           ) {
             effectiveStance = 'withdrawn';
           }
@@ -679,7 +712,7 @@ export function applyLedgerOperations(
         (pc.change === 'maintained' || pc.change === 'revised') &&
         targetItem &&
         (targetItem.type === 'objection' || targetItem.type === 'proposal') &&
-        isExplicitWithdrawalNote(pc.note)
+        isExplicitWithdrawalNote(pc.note, refId)
       ) {
         if (isAuthor) {
           effectiveChange = 'withdrawn';
@@ -1264,7 +1297,7 @@ export function applyLedgerOperations(
             const isAuthor = checkIsAuthorOfItem(createdItem, turn.agent_id);
             const eff =
               (pc.change === 'maintained' || pc.change === 'revised') &&
-              isExplicitWithdrawalNote(pc.note)
+              isExplicitWithdrawalNote(pc.note, createdItem.id)
                 ? 'withdrawn'
                 : pc.change;
             if (eff === 'withdrawn') {

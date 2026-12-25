@@ -1,0 +1,60 @@
+YOUTUBE SCRIPT - DECISIONS & NOTES
+==================================
+
+Exported: 2026-12-25
+Items: 6
+Engine rules: v15
+
+CONCERNS (2)
+------------
+
+O-001 | withdrawn | priority: medium | R1->R2 | by Skeptic
+The proposal to require explicit labeling of statistical claims lacks a concrete mechanism for verification and invites scope creep into external research sourcing.
+  Target: NEW-P3
+  Why: Without a defined cutoff or acceptable repository of reference statistics, checking every market size claim delays script generation.
+  Suggested fix: Limit the fact-checking scope to citing ISAPS global surveys directly as the sole benchmark for cosmetic surgery statistics in the script.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 updated (open): Interpreted as withdrawn from the note
+  - R2 updated (withdrawn): Withdrawn by Skeptic as the Fact-checker's clarification on domestic labor data resolves the scope concern.
+
+O-002 | resolved | priority: medium | R2->R4 | by Fact-checker
+The objection's proposed fix to restrict all statistics exclusively to ISAPS surveys is too narrow and fails to account for domestic economic data used in Act III.
+  Target: O-001
+  Why: Relying solely on ISAPS global surveys excludes crucial domestic South Korean labor and corporate recruitment statistics regarding appearance-based screening.
+  Suggested fix: Accept ISAPS as the primary global benchmark while allowing secondary citations from established domestic market reports provided they are explicitly labeled as industry estimates.
+  History:
+  - R2 created (open): Created by Fact-checker in round 2
+  - R3 updated (open): Resolution rejected: author's latest stance is "maintained" (round 3)
+  - R4 updated (open): revision ignored: not raised by Editor
+  - R4 updated (open): revision ignored: not raised by Skeptic
+  - R4 updated (open): revision ignored: not raised by Writer
+  - R4 updated (resolved): Resolved by accepted proposal P-004.
+
+SUGGESTIONS (4)
+---------------
+
+P-001 | accepted | R1->R2 | by Writer
+Structure the 10-minute voiceover script into four distinct narrative blocks: Act I (Introduction & Scale, 0:00-2:00) establishing the visual prevalence and economic stakes; Act II (Historical & Cultural Roots, 2:00-5:00) covering post-war modernization and Confucian appearance-ism; Act III (Societal Pressures & Employment, 5:00-8:00) examining corporate recruitment practices and social filtering; and Act IV (Modern Backlash & Changing Attitudes, 8:00-10:00) focusing on the 'Escape the Corset' movement and legislative pushes against discriminatory job applications.
+  History:
+  - R1 created (open): Created by Writer in round 1
+  - R2 updated (accepted): Unanimously agreed upon by the agent team as the baseline script structure.
+
+P-002 | accepted | R1->R2 | by Editor
+Adopt a standardized word-count target of 1,300 to 1,400 words for the four-act script to strictly meet the 10-minute runtime requirement at a standard documentary pacing of 130-140 words per minute.
+  History:
+  - R1 created (open): Created by Editor in round 1
+  - R2 updated (accepted): Unanimously agreed upon by the agent team to secure the 10-minute runtime pacing.
+
+P-003 | accepted | R1->R2 | by Fact-checker
+Incorporate a fact-checking constraint requiring any statistical claims regarding South Korea's cosmetic surgery market size or per-capita ranking to be explicitly labeled as industry estimates, noting that exact global market share percentages vary widely across sources like ISAPS (International Society of Aesthetic Plastic Surgery) and domestic market reports.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R2 updated (open): Interpreted as withdrawn from the note
+  - R2 updated (accepted): Unanimously agreed upon by the agent team following the resolution of sourcing scope concerns.
+
+P-004 | accepted | R3->R4 | by Fact-checker
+Resolves O-002: Accept ISAPS as the primary global benchmark while allowing secondary citations from established domestic market reports and labor statistics provided they are explicitly labeled as industry estimates.
+  History:
+  - R3 created (open): Created by Fact-checker in round 3
+  - R4 updated (accepted): Accepted by unanimous team consensus in Round 4.

@@ -53,8 +53,11 @@ const {
   checkLength,
   computeFinalOutputAutoChecks,
   formatAutoChecksLines,
+  matchSectionBudgets,
+  parseSectionBudgets,
   replaceSectionBodySpan,
 } = await import('./deliverableChecks');
+const { isExplicitWithdrawalNote } = await import('./ledger');
 const { generateSingleFinalOutputPart } = await import('./finalOutputPipeline');
 
 function words(n: number, token = 'detail'): string {
@@ -730,4 +733,143 @@ test('7. A section already within 70% of budget is never expanded; replaceSectio
 // 8. ENGINE_RULES_VERSION is 15
 test('8. ENGINE_RULES_VERSION is 15', () => {
   assert.equal(ENGINE_RULES_VERSION, 15);
+});
+
+// 9. Time-range section budgets (e.g. "Act I (Intro, 0:00-2:00)") convert proportionally to word budgets
+test('9. parseSectionBudgets derives proportional word budgets from time-range sections', () => {
+  const ledger: LedgerItemRecord[] = [
+    {
+      id: 'P-001',
+      project_id: 'p-test',
+      type: 'proposal',
+      status: 'accepted',
+      round: 1,
+      updated_round: 2,
+      created_at: 1,
+      author_agent: 'agent-1',
+      author_name: 'Writer',
+      severity: null,
+      text: 'Structure the 10-minute script into four blocks: Act I (Introduction & Scale, 0:00-2:00); Act II (Historical & Cultural Roots, 2:00-5:00); Act III (Societal Pressures & Employment, 5:00-8:00); and Act IV (Modern Backlash, 8:00-10:00).',
+      history: [],
+    },
+    {
+      id: 'P-002',
+      project_id: 'p-test',
+      type: 'proposal',
+      status: 'accepted',
+      round: 1,
+      updated_round: 2,
+      created_at: 2,
+      author_agent: 'agent-2',
+      author_name: 'Editor',
+      severity: null,
+      text: 'Target 1,300 to 1,400 words total at 130-140 words per minute.',
+      history: [],
+    },
+  ];
+  const budgets = parseSectionBudgets(ledger);
+  assert.equal(budgets.length, 4);
+  assert.deepEqual(
+    budgets.map((b) => b.label),
+    [
+      'Act I: Introduction & Scale',
+      'Act II: Historical & Cultural Roots',
+      'Act III: Societal Pressures & Employment',
+      'Act IV: Modern Backlash',
+    ]
+  );
+  // 2/10, 3/10, 3/10, 2/10 of midpoint 1350 (~270 / 405 / 405 / 270)
+  assert.ok(budgets[0].words >= 265 && budgets[0].words <= 275);
+  assert.ok(budgets[1].words >= 400 && budgets[1].words <= 410);
+  const body = [
+    'ACT I: INTRODUCTION AND SCALE (0:00 - 2:00)',
+    words(240, 'act1'),
+    '',
+    'ACT II: HISTORICAL AND CULTURAL ROOTS (2:00 - 5:00)',
+    words(225, 'act2'),
+    '',
+    'ACT III: SOCIETAL PRESSURES AND EMPLOYMENT (5:00 - 8:00)',
+    words(240, 'act3'),
+    '',
+    'ACT IV: MODERN BACKLASH (8:00 - 10:00)',
+    words(230, 'act4'),
+  ].join('\n');
+  const matched = matchSectionBudgets(budgets, body);
+  assert.equal(matched.matchedCount, 4);
+  assert.deepEqual(
+    matched.short.map((s) => s.label),
+    ['Act II: Historical & Cultural Roots', 'Act III: Societal Pressures & Employment']
+  );
+});
+
+// 10. Withdrawal detection ignores other-ID withdrawal notes and bare "resolved" notes
+test('10. isExplicitWithdrawalNote and mislabel warnings ignore other-ID withdrawals and bare resolved notes', () => {
+  assert.equal(
+    isExplicitWithdrawalNote(
+      'Maintaining P-003 as our standard now that O-001 has been withdrawn/revised by the Skeptic.',
+      'P-003'
+    ),
+    false
+  );
+  assert.equal(
+    isExplicitWithdrawalNote('Withdrawing O-001 since P-003 addresses it.', 'O-001'),
+    true
+  );
+  const noWarnOther = parseAndValidateAgentTurn(
+    JSON.stringify({
+      agreements: [],
+      objections: [],
+      proposals: [],
+      position_changes: [
+        {
+          ref: 'P-003',
+          change: 'maintained',
+          note: 'Maintaining P-003 now that O-001 has been withdrawn by the Skeptic.',
+        },
+        {
+          ref: 'O-002',
+          change: 'revised',
+          note: 'Marking O-002 as resolved via P-004 following full team consensus.',
+        },
+      ],
+    })
+  );
+  assert.equal(noWarnOther.ok, true);
+  if (noWarnOther.ok) {
+    assert.equal(noWarnOther.output.warnings, undefined);
+  }
+});
+
+// 11. Coverage no_findings rejection includes exact failing part_id reasons
+test('11. coverage no_findings error reports specific failing part_ids and reasons', () => {
+  const res = parseAndValidateAgentTurn(
+    JSON.stringify({
+      agreements: [],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+      no_findings: true,
+      coverage_check: [
+        { part_id: 'R1', status: 'covered', ledger_ids: ['P-001'], evidence: 'four narrative blocks' },
+        { part_id: 'R2', status: 'covered', ledger_ids: ['P-002'], evidence: 'timing markers for each block' },
+      ],
+    }),
+    {
+      isFocusedPass: true,
+      focusedLens: 'coverage',
+      requirementParts: ['Include four narrative blocks.', 'Set a word-count target.'],
+      validLedgerIds: ['P-001', 'P-002'],
+      ledgerTextById: new Map([
+        ['P-001', 'Structure into four narrative blocks.'],
+        ['P-002', 'Adopt a word-count target of 1,300 to 1,400 words.'],
+      ]),
+    }
+  );
+  assert.equal(res.ok, false);
+  if (!res.ok) {
+    assert.ok(
+      res.errors.some((e) => e.includes('R2: evidence not found verbatim in cited item(s) P-002')),
+      `Expected R2 diagnostic, got: ${res.errors.join(' | ')}`
+    );
+  }
 });

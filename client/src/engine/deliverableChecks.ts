@@ -385,9 +385,86 @@ function parseSectionBudgetsFromText(rawText: string): SectionBudget[] {
   return results;
 }
 
+const TIME_RANGE_SECTION_RE =
+  /([^,;:.()\n]+?)\s*\(\s*([^()\n]*?)(\d{1,2}:\d{2}(?::\d{2})?)\s*[-–—]\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*\)/g;
+
+function parseClockSeconds(raw: string): number | null {
+  const parts = raw.trim().split(':').map((p) => Number.parseInt(p, 10));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) {
+    return parts[0] * 60 + parts[1];
+  }
+  if (parts.length === 3) {
+    return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  }
+  return null;
+}
+
+function parseTimeRangeSectionBudgets(
+  eligible: readonly LedgerSourceItem[]
+): SectionBudget[] {
+  const totalTarget = parseLengthTarget(null, eligible);
+  const totalWords =
+    totalTarget?.target ??
+    (totalTarget?.min !== undefined && totalTarget?.max !== undefined
+      ? Math.round((totalTarget.min + totalTarget.max) / 2)
+      : (totalTarget?.min ?? totalTarget?.max ?? null));
+  let wpm = 140;
+  for (const item of eligible) {
+    const m = WPM_RE.exec(item.text);
+    if (m) {
+      const parsedWpm = Number.parseInt(m[1], 10);
+      if (Number.isFinite(parsedWpm) && parsedWpm >= 60 && parsedWpm <= 300) {
+        wpm = parsedWpm;
+        break;
+      }
+    }
+  }
+
+  for (const item of eligible) {
+    const text = item.text.trim().replace(/\s+/g, ' ');
+    if (!text) continue;
+    const rawSections: Array<{ label: string; seconds: number }> = [];
+    const seen = new Set<string>();
+    TIME_RANGE_SECTION_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = TIME_RANGE_SECTION_RE.exec(text)) !== null) {
+      let head = match[1].trim();
+      const colonIdx = head.lastIndexOf(':');
+      if (colonIdx >= 0) head = head.slice(colonIdx + 1).trim();
+      head = head.replace(/^(?:and|or)\s+/i, '').replace(/[\s\-–—]+$/, '').trim();
+      const sub = match[2].replace(/[,;:\s\-–—]+$/, '').trim();
+      const startSec = parseClockSeconds(match[3]);
+      const endSec = parseClockSeconds(match[4]);
+      if (startSec === null || endSec === null || endSec <= startSec) continue;
+      const label = sub && /[a-zA-Z]/.test(sub) ? `${head}: ${sub}` : head;
+      if (!label || label.length < 2 || !/[a-zA-Z]/.test(label)) continue;
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rawSections.push({ label, seconds: endSec - startSec });
+    }
+    if (rawSections.length < 2) continue;
+    const totalSeconds = rawSections.reduce((sum, s) => sum + s.seconds, 0);
+    if (totalSeconds <= 0) continue;
+    const effectiveTotalWords =
+      totalWords && totalWords >= 100
+        ? totalWords
+        : Math.round((totalSeconds / 60) * wpm);
+    if (effectiveTotalWords < 100) continue;
+    return rawSections.map((s) => ({
+      label: s.label,
+      words: Math.max(20, Math.round((s.seconds / totalSeconds) * effectiveTotalWords)),
+    }));
+  }
+  return [];
+}
+
 /**
  * Extracts section word budgets (e.g. "Introduction & Hook (~200 words)") from active
- * decisions and accepted proposals (latest first).
+ * decisions and accepted proposals (latest first). Falls back to proportional word
+ * budgets derived from time-range sections (e.g. "Act I (Intro, 0:00-2:00)") when no
+ * explicit word budgets are present.
  */
 export function parseSectionBudgets(
   ledger: readonly LedgerSourceItem[] | null | undefined
@@ -397,7 +474,7 @@ export function parseSectionBudgets(
     const parsed = parseSectionBudgetsFromText(item.text);
     if (parsed.length > 0) return parsed;
   }
-  return [];
+  return parseTimeRangeSectionBudgets(eligible);
 }
 
 function parseLengthFromLedgerItem(item: LedgerSourceItem): LengthTarget | null {

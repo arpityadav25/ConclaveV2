@@ -20,6 +20,7 @@ import { computeDiscriminatingTokensByPart, tokenizeContentWords } from './deliv
 import { formatCoverageCheckLine, MAX_COVERAGE_LISTED_PARTS } from './focusedPass';
 import {
   computeSuggestionSimilarity,
+  isExplicitWithdrawalNote,
   isValidStatusForType,
   type LedgerOperation,
 } from './ledger';
@@ -39,7 +40,8 @@ const VALID_LEDGER_TYPES = new Set<LedgerItemType>([
   'objection',
 ]);
 
-const WITHDRAWAL_NOTE_RE = /withdraw|retract|resolved|no longer|drop/i;
+const WITHDRAWAL_NOTE_RE =
+  /\bwithdraw(?:n|ing|s)?\b|\bretract(?:ed|ing|s)?\b|\bno longer\b|\bdrop(?:ped|ping|s)?\b/i;
 const AGREEMENT_NOTE_RE = /\bagree/i;
 const MAX_COVERAGE_EVIDENCE_WORDS = 20;
 
@@ -358,7 +360,11 @@ export function parseAndValidateAgentTurn(
     if (ref && VALID_POS_CHANGES.has(change)) {
       const note = typeof pc.note === 'string' ? sanitizeModelOutput(pc.note) : '';
       const typedChange = change as AgentPositionChangeOutput['change'];
-      if ((typedChange === 'revised' || typedChange === 'maintained') && WITHDRAWAL_NOTE_RE.test(note)) {
+      const describesWithdrawal =
+        WITHDRAWAL_NOTE_RE.test(note) &&
+        (!/\bwithdraw(?:n|ing|s)?\b|\bretract(?:ed|ing|s)?\b/i.test(note) ||
+          isExplicitWithdrawalNote(note, ref));
+      if ((typedChange === 'revised' || typedChange === 'maintained') && describesWithdrawal) {
         warnings.push(
           `Possible mislabel: note describes a withdrawal but the stance is '${typedChange}'`
         );
@@ -492,6 +498,7 @@ export function parseAndValidateAgentTurn(
         const seenPartIds = new Set<string>();
         let allEntriesCoveredWithValidIds = true;
         let downgradedCount = 0;
+        const noFindingsFailureReasons: string[] = [];
 
         for (let i = 0; i < obj.coverage_check.length; i += 1) {
           const rawEntry = obj.coverage_check[i];
@@ -562,14 +569,18 @@ export function parseAndValidateAgentTurn(
               allEntriesCoveredWithValidIds = false;
             } else {
               let evidenceFailed = false;
+              let evidenceFailureReason = '';
               if (!evidence) {
                 evidenceFailed = true;
+                evidenceFailureReason = `${partId}: missing verbatim evidence quote`;
               } else if (countWords(evidence) > MAX_COVERAGE_EVIDENCE_WORDS) {
                 evidenceFailed = true;
+                evidenceFailureReason = `${partId}: evidence exceeds ${MAX_COVERAGE_EVIDENCE_WORDS} words`;
               } else {
                 const normalizedEvidence = normalizeForCoverageMatch(evidence);
                 if (!normalizedEvidence) {
                   evidenceFailed = true;
+                  evidenceFailureReason = `${partId}: evidence quote is empty after normalization`;
                 } else {
                   if (options.ledgerTextById) {
                     const matchesCitedItem = validCited.some((id) => {
@@ -579,6 +590,7 @@ export function parseAndValidateAgentTurn(
                     });
                     if (!matchesCitedItem) {
                       evidenceFailed = true;
+                      evidenceFailureReason = `${partId}: evidence not found verbatim in cited item(s) ${validCited.join(', ')}`;
                     }
                   }
                   if (!evidenceFailed && discriminatingByPart !== null) {
@@ -595,6 +607,7 @@ export function parseAndValidateAgentTurn(
                       }
                       if (!sharesDiscToken) {
                         evidenceFailed = true;
+                        evidenceFailureReason = `${partId}: evidence shares no key word with ${partId}`;
                       }
                     }
                   }
@@ -606,10 +619,14 @@ export function parseAndValidateAgentTurn(
                 entryNote = STANDARD_COVERAGE_GAP_NOTE;
                 downgradedCount += 1;
                 allEntriesCoveredWithValidIds = false;
+                if (evidenceFailureReason) {
+                  noFindingsFailureReasons.push(evidenceFailureReason);
+                }
               }
             }
           } else {
             allEntriesCoveredWithValidIds = false;
+            noFindingsFailureReasons.push(`${partId}: status is "${effectiveStatus}"`);
           }
 
           parsedEntries.push({
@@ -642,8 +659,12 @@ export function parseAndValidateAgentTurn(
         }
 
         if (no_findings === true && !allEntriesCoveredWithValidIds) {
+          const detail =
+            noFindingsFailureReasons.length > 0
+              ? ` Failing entries: ${noFindingsFailureReasons.join('; ')}.`
+              : '';
           errors.push(
-            '"no_findings": true on a coverage pass is only valid when every coverage_check entry has status "covered" with valid existing ledger IDs and valid evidence.'
+            `"no_findings": true on a coverage pass is only valid when every coverage_check entry has status "covered" with valid existing ledger IDs and valid evidence.${detail}`
           );
         }
 
