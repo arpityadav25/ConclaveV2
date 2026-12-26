@@ -110,3 +110,53 @@ export async function deleteModelKey(modelId: string): Promise<void> {
   await db.vault_entries.delete(id);
   cache.delete(id);
 }
+
+export function researchKeyVaultEntryId(provider: string): string {
+  return `research_key:${provider}`;
+}
+
+export const RESEARCH_CSE_ID_ENTRY_ID = 'research_cse_id';
+
+export function getResearchApiKey(provider: string): string | null {
+  if (!provider || provider === 'auto' || provider === 'wikipedia' || provider === 'duckduckgo') {
+    return null;
+  }
+  return cache.get(researchKeyVaultEntryId(provider)) ?? null;
+}
+
+export async function setResearchApiKey(provider: string, apiKey: string): Promise<string> {
+  const id = researchKeyVaultEntryId(provider);
+  const trimmed = apiKey.trim();
+  if (!trimmed) {
+    await db.vault_entries.delete(id);
+    cache.delete(id);
+    return '';
+  }
+  await db.vault_entries.put({
+    id,
+    value: trimmed,
+    updated_at: Date.now(),
+  });
+  cache.set(id, trimmed);
+  return trimmed.slice(-4);
+}
+
+export function getResearchCseId(): string | null {
+  return cache.get(RESEARCH_CSE_ID_ENTRY_ID) ?? null;
+}
+
+export async function setResearchCseId(cseId: string): Promise<void> {
+  const trimmed = cseId.trim();
+  if (!trimmed) {
+    await db.vault_entries.delete(RESEARCH_CSE_ID_ENTRY_ID);
+    cache.delete(RESEARCH_CSE_ID_ENTRY_ID);
+    return;
+  }
+  await db.vault_entries.put({
+    id: RESEARCH_CSE_ID_ENTRY_ID,
+    value: trimmed,
+    updated_at: Date.now(),
+  });
+  cache.set(RESEARCH_CSE_ID_ENTRY_ID, trimmed);
+}
+

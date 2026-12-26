@@ -211,11 +211,11 @@ export function AgentDiscussionTab({
                 onClick={() => toggleGroup(group.key, isGroupOpen)}
                 className="section-label-heading ui-text-muted hover:ui-text flex w-full items-center gap-1.5 text-left text-xs font-semibold uppercase tracking-wider"
               >
-                {isGroupOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                )}
+                <ChevronRight
+                  className="chevron-rotate h-3.5 w-3.5 shrink-0"
+                  data-open={isGroupOpen}
+                  aria-hidden="true"
+                />
                 <span className="truncate">{group.label}</span>
                 <span className="shrink-0 font-normal normal-case tabular-nums opacity-75">
                   ({group.items.length})
@@ -245,7 +245,7 @@ export function AgentDiscussionTab({
                         ? 'glass-inset ui-text'
                         : 'notice-info';
                   return (
-                    <article key={msg.id} className={`rounded-2xl px-4 py-3 text-sm ${eventTone}`}>
+                    <article key={msg.id} className={`animate-notice-in rounded-2xl px-4 py-3 text-sm ${eventTone}`}>
                       <div className="mb-1 flex flex-wrap items-center gap-x-2 text-xs font-medium opacity-85">
                         <span>Orchestrator</span>
                         {msg.turn_phase === 'stall_ruling' && (
@@ -369,7 +369,7 @@ export function AgentDiscussionTab({
                 return (
                   <article
                     key={msg.id}
-                    className={`glass-panel space-y-3 rounded-2xl p-4 ${
+                    className={`glass-panel interactive-panel animate-notice-in space-y-3 rounded-2xl p-4 ${
                       msg.invalid_turn ? 'border-[var(--danger-soft-border)]' : ''
                     }`}
                   >

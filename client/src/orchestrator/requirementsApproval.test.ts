@@ -419,12 +419,12 @@ test('RequirementsPage disables Start new draft when locked, passes actor "user"
     /disabled=\{requirementsLocked\}[\s\S]*?title=\{requirementsLocked \? LOCKED_ACTION_TITLE : undefined\}[\s\S]*?Approve version/
   );
 
-  // Guard the stage5 invariant explicitly as well
+  // Guard the stage5 invariant explicitly as well (includes activateRequirementsVersion)
   const reqSrc = fs.readFileSync(
     path.resolve('client/src/orchestrator/requirements.ts'),
     'utf8'
   );
-  assert.equal((reqSrc.match(/await assertRequirementsNotLocked\(/g) ?? []).length, 3);
+  assert.equal((reqSrc.match(/await assertRequirementsNotLocked\(/g) ?? []).length, 4);
 });
 
 test('chat reply guard detects false approval/lock claims, skips normal guidance, and preserves model text in DB and return value', async () => {

@@ -3,6 +3,7 @@ import type {
   AgentStructuredOutput,
   CollabTestScenario,
   LedgerItemRecord,
+  ResearchSourceRecord,
   RoundAgentOutputRecord,
 } from '@/db/types';
 import type { LedgerOperation } from './ledger';
@@ -36,6 +37,9 @@ export function generateTestAgentResponse(input: {
   agentIndex: number;
   ledger: LedgerItemRecord[];
   phase?: 'agent_turn' | 'cross_review';
+  researchEnabled?: boolean;
+  canResearch?: boolean;
+  hasResearchSources?: boolean;
 }): { rawText: string; tokensIn: number; tokensOut: number; latencyMs: number } {
   const { scenario, roundNumber, agentIndex, ledger, phase = 'agent_turn' } = input;
   const openProposals = ledger.filter((i) => i.type === 'proposal' && i.status === 'open');
@@ -153,11 +157,37 @@ export function generateTestAgentResponse(input: {
     };
   }
 
+  if (
+    !isFailoverTestScenario(scenario) &&
+    input.researchEnabled &&
+    input.canResearch &&
+    !input.hasResearchSources &&
+    roundNumber === 1 &&
+    agentIndex === 0 &&
+    phase === 'agent_turn'
+  ) {
+    output.research_requests = [
+      {
+        action: 'search_web',
+        query: 'checkpoint idempotent recovery reliability benchmarks',
+        reason: 'Verify baseline reliability practices before finalizing Round 1 proposal.',
+      },
+    ];
+    return {
+      rawText: JSON.stringify(output, null, 2),
+      tokensIn: 170,
+      tokensOut: 65,
+      latencyMs: 25,
+    };
+  }
+
   if (behaviorScenario === 'early_exit') {
     if (roundNumber === 1) {
       if (agentIndex === 0) {
         output.proposals.push({
-          text: 'Adopt a modular domain boundary separating ingestion, policy checks, and reporting.',
+          text: input.hasResearchSources
+            ? 'Adopt a modular domain boundary separating ingestion, policy checks, and reporting (grounded in [S-001]).'
+            : 'Adopt a modular domain boundary separating ingestion, policy checks, and reporting.',
           rationale: 'Keeps responsibilities testable and easier to evolve across stages.',
           revises: null,
         });
@@ -740,34 +770,53 @@ function listRequirementPartsForStandIn(
  */
 export function generateTestClaimsAuditResponse(input: {
   deliverableText: string;
+  verifiedSources?: readonly ResearchSourceRecord[];
+  researchUsed?: boolean;
 }): { rawText: string; tokensIn: number; tokensOut: number; latencyMs: number } {
-  const candidates = scanClaimCandidates(input.deliverableText, { max: 2 });
+  const candidates = scanClaimCandidates(input.deliverableText, { max: 4 });
   const truncateWords = (text: string, maxWords: number) => {
     const words = text.trim().split(/\s+/).filter(Boolean);
     return words.length <= maxWords ? text.trim() : words.slice(0, maxWords).join(' ');
   };
 
-  const items = candidates.map((c, idx) => ({
+  const sources = input.verifiedSources ?? [];
+  const shouldEmitVerified = Boolean(input.researchUsed && sources.length > 0 && candidates.length > 0);
+  const verified_claims = shouldEmitVerified
+    ? [
+        {
+          quote: truncateWords(candidates[0].sentence, 25),
+          explanation: `Practice stand-in verified this statement against retrieved source [${sources[0].id}].`,
+          source_title: sources[0].title,
+          source_url: sources[0].url,
+        },
+      ]
+    : [];
+
+  const remainingCandidates = shouldEmitVerified ? candidates.slice(1, 3) : candidates.slice(0, 2);
+  const items = remainingCandidates.map((c, idx) => ({
     quote: truncateWords(c.sentence, 25),
     kind: c.kind,
     issue: idx === 0 ? 'unverifiable' : 'overstated',
     explanation: `Test stand-in flagged this ${c.kind.replace(/_/g, ' ')} statement for user verification.`,
     suggested_fix: 'Verify against a primary source, soften, or label as approximate.',
     confidence: idx === 0 ? 'medium' : 'low',
+    ...(input.researchUsed ? { verification: 'unsourced' as const, source_url: null } : {}),
   }));
 
   const payload = {
     items,
-    summary:
-      items.length > 0
+    ...(verified_claims.length > 0 ? { verified_claims } : {}),
+    summary: shouldEmitVerified
+      ? `Test stand-in verified ${verified_claims.length} statement against web sources and flagged ${items.length} statement${items.length === 1 ? '' : 's'} to double-check.`
+      : items.length > 0
         ? `Test stand-in flagged ${items.length} statement${items.length === 1 ? '' : 's'} to verify.`
         : 'Test stand-in found no numeric or attributed statements to flag.',
   };
 
   return {
     rawText: JSON.stringify(payload, null, 2),
-    tokensIn: 140,
-    tokensOut: items.length > 0 ? 110 : 40,
+    tokensIn: 140 + verified_claims.length * 20,
+    tokensOut: items.length > 0 || verified_claims.length > 0 ? 120 : 40,
     latencyMs: 15,
   };
 }

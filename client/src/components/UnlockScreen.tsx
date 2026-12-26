@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { AlertTriangle, Eye, EyeOff, KeyRound, Lock } from 'lucide-react';
 import { unlockWithToken, type AuthSessionState } from '@/auth';
+import { AmbientCursorGlow } from '@/components/AmbientCursorGlow';
 import { LoadingButton } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 
 interface UnlockScreenProps {
   tokenConfigured: boolean;
@@ -46,16 +48,24 @@ export function UnlockScreen({
   }
 
   return (
-    <div className="app-canvas flex min-h-screen flex-col items-center justify-center px-4 py-8">
-      <div className="w-full max-w-md space-y-6">
-        <div className="text-center">
+    <div className="app-canvas relative flex min-h-dvh flex-col items-center justify-center overflow-x-clip px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-[calc(1.5rem+env(safe-area-inset-top))]">
+      <AmbientCursorGlow />
+      <div className="relative z-10 w-full max-w-md space-y-6">
+        <div className="flex flex-col items-center text-center">
           <span className="brand-wordmark text-3xl">Conclave</span>
           <p className="ui-text-muted mt-2 text-sm">
             Enter your server access token once to unlock AI requests on this device.
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="glass-panel space-y-4 rounded-2xl p-6">
+        <TiltCard
+          maxTilt={6.5}
+          liftPx={6}
+          scaleOnHover={1.018}
+          flattenOnFocus
+          className="glass-panel rounded-2xl"
+        >
+          <form onSubmit={handleSubmit} className="space-y-4 p-5 sm:p-6">
           <div className="flex items-center gap-2">
             <Lock className="ui-text-accent h-4 w-4 shrink-0" aria-hidden="true" />
             <h1 className="ui-text text-base font-semibold">Unlock workspace</h1>
@@ -90,13 +100,13 @@ export function UnlockScreen({
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 placeholder="Paste your access token"
-                className="glass-input w-full rounded-xl py-2.5 pl-3 pr-10 font-mono text-sm placeholder:font-sans"
+                className="glass-input w-full rounded-xl py-3 pl-3 pr-12 font-mono text-base placeholder:font-sans sm:py-2.5 sm:pr-11 sm:text-sm"
               />
               <button
                 type="button"
                 aria-label={showToken ? 'Hide access token' : 'Show access token'}
                 onClick={() => setShowToken((v) => !v)}
-                className="ui-text-muted hover:ui-text absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1"
+                className="ui-text-muted hover:ui-text absolute right-1 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-lg"
               >
                 {showToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
@@ -129,7 +139,8 @@ export function UnlockScreen({
           >
             Unlock
           </LoadingButton>
-        </form>
+          </form>
+        </TiltCard>
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Eye,
+  Globe,
   Pause,
   Play,
   RotateCcw,
@@ -23,28 +24,38 @@ import type {
   ModelRecord,
   ModelSwapRecord,
   ProjectRecord,
+  ProjectMemoryRecord,
+  RequirementRecord,
+  ResearchRoleMode,
+  ResearchSourceRecord,
   RoundRecord,
 } from '@/db/types';
+import { listRequirementsVersions } from '@/orchestrator';
 import { changeAgentModel } from '@/agents';
 import {
   COLLAB_DISPLAY_STATUS,
   DEFAULT_DEPTH,
+  DEFAULT_RESEARCH_MAX_PER_RUN,
   DEPTH_PRESETS,
   DEPTH_PRESET_ORDER,
   ENGINE_RUN_STATUS,
+  MAX_RESEARCH_MAX_PER_RUN,
   RUN_DISPLAY_STATUS_META,
   RUN_END_REASON_LABELS,
   applyUserDecision,
   assessCapReachedStatus,
   buildRunFixture,
   clampDepthLimits,
+  clampResearchConfig,
   confirmThrashContinue,
+  deduplicateAndAssignSourceIds,
   deriveRunDisplayStatus,
   dismissCompletionBanner,
   evaluateRunPrerequisites,
   extendCollaborationRun,
   formatDepthSummary,
   getBelowPresetMinRoundsNote,
+  getProjectMemory,
   getProjectRunSnapshot,
   getRunState,
   getSavedCollabDepth,
@@ -87,10 +98,13 @@ import {
   isModelNonChat,
 } from '@/providers';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { Modal } from '@/components/Modal';
+import { ProjectMemoryCard } from '@/components/ProjectMemoryCard';
 import { LoadingButton, Spinner } from '@/components/Loading';
 import { AgentDiscussionTab } from './collaboration/AgentDiscussionTab';
 import { LedgerTab } from './collaboration/LedgerTab';
 import { RollingSummaryTab } from './collaboration/RollingSummaryTab';
+import { SourcesTab } from './collaboration/SourcesTab';
 import { ModelSwapsTab } from './collaboration/ModelSwapsTab';
 import { FinalOutputTab } from './collaboration/FinalOutputTab';
 import { PreviewNextTurnModal } from './collaboration/PreviewNextTurnModal';
@@ -110,7 +124,7 @@ interface CollaborationPageProps {
   onRefreshWorkspace: () => Promise<void>;
 }
 
-type CollabTab = 'discussion' | 'ledger' | 'summary' | 'swaps' | 'final_output';
+type CollabTab = 'discussion' | 'ledger' | 'summary' | 'sources' | 'swaps' | 'final_output';
 
 const DELETE_COLLAB_DETAILS = [
   'Discussion transcript and coordinator updates',
@@ -166,6 +180,11 @@ function CollaborationPageInner({
   );
   const [heldInOtherTab, setHeldInOtherTab] = useState(false);
   const [prereq, setPrereq] = useState<RunPrerequisiteReport | null>(null);
+  const [requirementsVersions, setRequirementsVersions] = useState<RequirementRecord[]>([]);
+  const [selectedReqId, setSelectedReqId] = useState<string | null>(null);
+  const [projectMemory, setProjectMemory] = useState<ProjectMemoryRecord | null>(null);
+  const [usePriorMemory, setUsePriorMemory] = useState(true);
+  const hadProjectMemoryRef = useRef(false);
   const [rounds, setRounds] = useState<RoundRecord[]>([]);
   const [ledger, setLedger] = useState<LedgerItemRecord[]>([]);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
@@ -185,6 +204,12 @@ function CollaborationPageInner({
   const [tokenBudgetDraft, setTokenBudgetDraft] = useState(String(defaultPreset.tokenBudget));
   const [claimsLensOverride, setClaimsLensOverride] = useState<boolean | null>(null);
   const [consistencyLensOverride, setConsistencyLensOverride] = useState<boolean | null>(null);
+  const [researchEnabled, setResearchEnabled] = useState(false);
+  const [researchMaxPerRun, setResearchMaxPerRun] = useState(DEFAULT_RESEARCH_MAX_PER_RUN);
+  const [researchMaxPerRunDraft, setResearchMaxPerRunDraft] = useState(
+    String(DEFAULT_RESEARCH_MAX_PER_RUN)
+  );
+  const [researchRoleMode, setResearchRoleMode] = useState<ResearchRoleMode>('tagged');
   const [testScenario, setTestScenario] = useState<CollabTestScenario>('early_exit');
   const [activeTab, setActiveTab] = useState<CollabTab>('discussion');
   const mainTabRefs = useRef<Partial<Record<CollabTab, HTMLButtonElement | null>>>({});
@@ -198,6 +223,8 @@ function CollaborationPageInner({
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
   const [confirmDiscardStartOpen, setConfirmDiscardStartOpen] = useState(false);
+  const [confirmApproveDraftStartOpen, setConfirmApproveDraftStartOpen] = useState(false);
+  const pendingDiscardForDraftStartRef = useRef(false);
   const [startingOrResuming, setStartingOrResuming] = useState(false);
   const [pausePending, setPausePending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -267,6 +294,16 @@ function CollaborationPageInner({
                   setClaimsLensOverride(st.required_lenses.includes('claims'));
                   setConsistencyLensOverride(st.required_lenses.includes('consistency'));
                 }
+                const rCfg = clampResearchConfig({
+                  enabled: st.research_enabled,
+                  maxPerRun: st.research_max_per_run,
+                  maxPerRound: st.research_max_per_round,
+                  roleMode: st.research_role_mode,
+                });
+                setResearchEnabled(rCfg.enabled);
+                setResearchMaxPerRun(rCfg.maxPerRun);
+                setResearchMaxPerRunDraft(String(rCfg.maxPerRun));
+                setResearchRoleMode(rCfg.roleMode);
               }
               hydrateTickerFromRun(projectId, st.ticker_events, {
                 isActive:
@@ -315,6 +352,27 @@ function CollaborationPageInner({
           );
         }
         if (storeSet.has('workspace')) {
+          tasks.push(
+            listRequirementsVersions(projectId).then((vers) => {
+              if (!mountedRef.current) return;
+              setRequirementsVersions(vers);
+              setSelectedReqId((prev) => {
+                if (prev && vers.some((v) => v.id === prev)) return prev;
+                return vers.find((v) => v.status === 'approved')?.id ?? vers[0]?.id ?? null;
+              });
+            })
+          );
+          tasks.push(
+            getProjectMemory(projectId).then((mem) => {
+              if (!mountedRef.current) return;
+              const hasMem = Boolean(mem?.brief.trim());
+              if (!hadProjectMemoryRef.current && hasMem) {
+                setUsePriorMemory(true);
+              }
+              hadProjectMemoryRef.current = hasMem;
+              setProjectMemory(mem);
+            })
+          );
           tasks.push(onRefreshWorkspace());
         }
         await Promise.all(tasks);
@@ -354,16 +412,24 @@ function CollaborationPageInner({
       if (!mountedRef.current) return;
       setHeldInOtherTab(recovery.heldElsewhere);
 
-      const [state, savedDepth, p, rds, led, msgs, swaps, outputs] = await Promise.all([
+      const [state, savedDepth, reqVersions, mem, rds, led, msgs, swaps, outputs] = await Promise.all([
         getRunState(projectId),
         getSavedCollabDepth(),
-        evaluateRunPrerequisites(projectId, collabTestMode),
+        listRequirementsVersions(projectId),
+        getProjectMemory(projectId),
         listRounds(projectId),
         listLedgerItems(projectId),
         listDiscussionMessages(projectId),
         listModelSwaps(projectId),
         listFinalOutputs(projectId),
       ]);
+      const defaultReqId =
+        reqVersions.find((v) => v.status === 'approved')?.id ?? reqVersions[0]?.id ?? null;
+      const p = await evaluateRunPrerequisites(
+        projectId,
+        collabTestMode,
+        defaultReqId ?? undefined
+      );
       if (!mountedRef.current) return;
 
       hydrateTickerFromRun(projectId, state.ticker_events, {
@@ -374,6 +440,11 @@ function CollaborationPageInner({
       });
       setRunState(state);
       setRunSnapshot(getProjectRunSnapshot(projectId));
+      setRequirementsVersions(reqVersions);
+      setSelectedReqId(defaultReqId);
+      setProjectMemory(mem);
+      hadProjectMemoryRef.current = Boolean(mem?.brief.trim());
+      setUsePriorMemory(true);
       setPrereq(p);
       setRounds(rds);
       setLedger(led);
@@ -389,6 +460,10 @@ function CollaborationPageInner({
         setMaxRoundsDraft(String(preset.maxRounds));
         setTokenBudget(preset.tokenBudget);
         setTokenBudgetDraft(String(preset.tokenBudget));
+        setResearchEnabled(false);
+        setResearchMaxPerRun(DEFAULT_RESEARCH_MAX_PER_RUN);
+        setResearchMaxPerRunDraft(String(DEFAULT_RESEARCH_MAX_PER_RUN));
+        setResearchRoleMode('tagged');
       } else {
         const stDepth = isCollabDepth(state.depth) ? state.depth : savedDepth;
         const limits = clampDepthLimits({
@@ -408,6 +483,16 @@ function CollaborationPageInner({
           setClaimsLensOverride(state.required_lenses.includes('claims'));
           setConsistencyLensOverride(state.required_lenses.includes('consistency'));
         }
+        const rCfg = clampResearchConfig({
+          enabled: state.research_enabled,
+          maxPerRun: state.research_max_per_run,
+          maxPerRound: state.research_max_per_round,
+          roleMode: state.research_role_mode,
+        });
+        setResearchEnabled(rCfg.enabled);
+        setResearchMaxPerRun(rCfg.maxPerRun);
+        setResearchMaxPerRunDraft(String(rCfg.maxPerRun));
+        setResearchRoleMode(rCfg.roleMode);
       }
       if (state.status !== 'running') {
         setPausePending(false);
@@ -428,6 +513,12 @@ function CollaborationPageInner({
     setLoading(true);
     setRunState(null);
     setPrereq(null);
+    setRequirementsVersions([]);
+    setSelectedReqId(null);
+    setProjectMemory(null);
+    hadProjectMemoryRef.current = false;
+    setUsePriorMemory(true);
+    setConfirmApproveDraftStartOpen(false);
     setRounds([]);
     setLedger([]);
     setMessages([]);
@@ -435,6 +526,10 @@ function CollaborationPageInner({
     setFinalOutputs([]);
     setClaimsLensOverride(null);
     setConsistencyLensOverride(null);
+    setResearchEnabled(false);
+    setResearchMaxPerRun(DEFAULT_RESEARCH_MAX_PER_RUN);
+    setResearchMaxPerRunDraft(String(DEFAULT_RESEARCH_MAX_PER_RUN));
+    setResearchRoleMode('tagged');
     initialLoadDoneRef.current = false;
 
     void loadFullData().finally(() => {
@@ -460,11 +555,11 @@ function CollaborationPageInner({
     });
   }, [projectId, scheduleStoreRefresh]);
 
-  // Re-evaluate prerequisites ONLY when agents/models change AFTER initial load (M-11)
+  // Re-evaluate prerequisites when agents, models, test mode, or selected requirements version change AFTER initial load (M-11)
   useEffect(() => {
     if (!initialLoadDoneRef.current) return;
     let cancelled = false;
-    evaluateRunPrerequisites(projectId, collabTestMode)
+    evaluateRunPrerequisites(projectId, collabTestMode, selectedReqId ?? undefined)
       .then((p) => {
         if (!cancelled && mountedRef.current) setPrereq(p);
       })
@@ -480,7 +575,7 @@ function CollaborationPageInner({
     return () => {
       cancelled = true;
     };
-  }, [projectId, agents, models, collabTestMode]);
+  }, [projectId, agents, models, collabTestMode, selectedReqId]);
 
   // Clear "Pausing after the current step finishes." once run is no longer running (M-02)
   useEffect(() => {
@@ -534,12 +629,26 @@ function CollaborationPageInner({
     return clamped;
   }
 
+  function commitResearchMaxDraft(): number {
+    const parsed = Number.parseInt(researchMaxPerRunDraft.trim(), 10);
+    const clamped = Number.isFinite(parsed)
+      ? Math.min(MAX_RESEARCH_MAX_PER_RUN, Math.max(1, parsed))
+      : researchMaxPerRun;
+    setResearchMaxPerRun(clamped);
+    setResearchMaxPerRunDraft(String(clamped));
+    return clamped;
+  }
+
   function computeSelectedLenses(): {
     lenses: FocusedPassLens[];
     autoAdded: FocusedPassLens[];
   } {
     const preset = DEPTH_PRESETS[depth];
-    const briefContent = prereq?.approvedReq?.content;
+    const chosenReq =
+      (selectedReqId ? requirementsVersions.find((v) => v.id === selectedReqId) : undefined) ??
+      prereq?.approvedReq ??
+      null;
+    const briefContent = chosenReq?.content;
     const briefText = briefContent
       ? [
           briefContent.project_overview?.project_name,
@@ -583,11 +692,21 @@ function CollaborationPageInner({
     };
   }
 
-  async function handleStart(discardExisting = false) {
+  async function handleStart(discardExisting = false, approveDraftOnStart = false) {
     if (startingOrResuming) return;
+    const chosenReq =
+      (selectedReqId ? requirementsVersions.find((v) => v.id === selectedReqId) : undefined) ??
+      prereq?.approvedReq ??
+      null;
+    if (chosenReq?.status === 'draft' && !approveDraftOnStart) {
+      pendingDiscardForDraftStartRef.current = discardExisting;
+      setConfirmApproveDraftStartOpen(true);
+      return;
+    }
     const effectiveMaxRounds = commitMaxRoundsDraft();
     const effectiveMinRounds = commitMinRoundsDraft(effectiveMaxRounds);
     const effectiveTokenBudget = commitTokenBudgetDraft();
+    const effectiveResearchMax = commitResearchMaxDraft();
     setFeedback(null);
     setStartingOrResuming(true);
     try {
@@ -601,6 +720,13 @@ function CollaborationPageInner({
         requiredLenses: selectedLenses.lenses,
         testScenario,
         discardExisting,
+        requirementsId: selectedReqId ?? undefined,
+        approveDraftOnStart,
+        usePriorMemory: Boolean(projectMemory?.brief.trim()) && usePriorMemory,
+        researchEnabled,
+        researchMaxPerRun: effectiveResearchMax,
+        researchMaxPerRound: Math.min(3, effectiveResearchMax),
+        researchRoleMode,
       });
       if (!mountedRef.current) return;
       await refreshStores([
@@ -612,6 +738,12 @@ function CollaborationPageInner({
         'final_outputs',
         'workspace',
       ]);
+      const updatedPrereq = await evaluateRunPrerequisites(
+        projectId,
+        collabTestMode,
+        selectedReqId ?? undefined
+      );
+      if (mountedRef.current) setPrereq(updatedPrereq);
     } catch (err) {
       if (!mountedRef.current) return;
       setFeedback({
@@ -628,6 +760,12 @@ function CollaborationPageInner({
   async function handleDiscardAndStartConfirm() {
     setConfirmDiscardStartOpen(false);
     await handleStart(true);
+  }
+
+  async function handleApproveDraftAndStartConfirm() {
+    const discard = pendingDiscardForDraftStartRef.current;
+    setConfirmApproveDraftStartOpen(false);
+    await handleStart(discard, true);
   }
 
   async function handleResume() {
@@ -724,11 +862,11 @@ function CollaborationPageInner({
     }
   }
 
-  async function handleResetConfirm() {
+  async function handleResetConfirm(clearMemory = false) {
     if (resetting) return;
     setResetting(true);
     try {
-      await resetCollaboration(projectId);
+      await resetCollaboration(projectId, { clearMemory });
       if (!mountedRef.current) return;
       setConfirmResetOpen(false);
       setSelectedLedgerId(null);
@@ -746,7 +884,9 @@ function CollaborationPageInner({
       setFeedback({
         tone: 'ok',
         kind: 'general',
-        text: 'Cleared this project’s review history, decisions, swaps, and final plans.',
+        text: clearMemory
+          ? 'Cleared this project’s review history, decisions, swaps, final plans, and project memory.'
+          : 'Cleared this project’s review history, decisions, swaps, and final plans. Project memory was kept.',
       });
     } catch (err) {
       if (!mountedRef.current) return;
@@ -765,7 +905,14 @@ function CollaborationPageInner({
     if (previewing) return;
     setPreviewing(true);
     try {
-      const res = await previewNextTurn(projectId);
+      const effectiveResearchMax = commitResearchMaxDraft();
+      const res = await previewNextTurn(projectId, {
+        requirementsId: selectedReqId,
+        usePriorMemory: Boolean(projectMemory?.brief.trim()) && usePriorMemory,
+        researchEnabled,
+        researchRoleMode,
+        researchMaxPerRun: effectiveResearchMax,
+      });
       if (mountedRef.current) setPreviewData(res);
     } catch (err) {
       if (!mountedRef.current) return;
@@ -836,7 +983,11 @@ function CollaborationPageInner({
     try {
       const res = await setupFailoverTestModels(projectId);
       await onRefreshWorkspace();
-      const p = await evaluateRunPrerequisites(projectId, collabTestMode);
+      const p = await evaluateRunPrerequisites(
+        projectId,
+        collabTestMode,
+        selectedReqId ?? undefined
+      );
       if (!mountedRef.current) return;
       setPrereq(p);
       setFeedback({
@@ -987,6 +1138,16 @@ function CollaborationPageInner({
     [rounds]
   );
 
+  const collectedSources = useMemo<ResearchSourceRecord[]>(() => {
+    if (runState?.research_sources && runState.research_sources.length > 0) {
+      return runState.research_sources;
+    }
+    return deduplicateAndAssignSourceIds(
+      [],
+      rounds.flatMap((r) => r.research_sources ?? [])
+    );
+  }, [runState?.research_sources, rounds]);
+
   const displayStatus = deriveRunDisplayStatus(runState, runSnapshot);
   const statusMeta = displayStatusMeta(displayStatus);
   const isLoopActiveHere = runSnapshot.active || runSnapshot.starting;
@@ -997,15 +1158,30 @@ function CollaborationPageInner({
     Boolean(runState?.interrupted) ||
     runState?.paused_error?.error_type === 'interrupted';
   const isEnded = runState?.status === ENGINE_RUN_STATUS.ENDED && !isLoopActiveHere;
+  const selectedReq = useMemo(
+    () =>
+      (selectedReqId ? requirementsVersions.find((v) => v.id === selectedReqId) : undefined) ??
+      prereq?.approvedReq ??
+      null,
+    [requirementsVersions, selectedReqId, prereq?.approvedReq]
+  );
+  const lockedRunReq = useMemo(() => {
+    if (!runState?.approved_requirements_id) return null;
+    return requirementsVersions.find((v) => v.id === runState.approved_requirements_id) ?? null;
+  }, [requirementsVersions, runState?.approved_requirements_id]);
+  const effectiveRunReq =
+    (isRunning || isPaused || isEnded) && lockedRunReq
+      ? lockedRunReq
+      : (prereq?.approvedReq ?? null);
   const capAssessment = useMemo(
     () =>
       assessCapReachedStatus({
         runState,
         ledger,
         rounds,
-        approvedReq: prereq?.approvedReq ?? null,
+        approvedReq: effectiveRunReq,
       }),
-    [runState, ledger, rounds, prereq?.approvedReq]
+    [runState, ledger, rounds, effectiveRunReq]
   );
   const totalTokens = totalRunTokens(runState);
   const isPauseDisabled = pausePending || Boolean(runState?.pause_requested) || stopping;
@@ -1047,16 +1223,27 @@ function CollaborationPageInner({
     }
 
     const soonest = Math.min(...activeCooldowns);
-    const delayMs = Math.max(250, Math.min(soonest - now + 100, 1000));
-    const timer = window.setTimeout(() => {
-      const tickNow = Date.now();
-      if (tickNow >= soonest) {
-        void clearExpiredCooldowns(tickNow).then((changed) => {
-          if (changed > 0) void onRefreshWorkspace();
+    const MAX_TIMEOUT_MS = 2_147_483_647;
+    let cancelled = false;
+    let timer: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const remaining = soonest - Date.now() + 100;
+      if (remaining <= 0) {
+        void clearExpiredCooldowns(Date.now()).then((changed) => {
+          if (!cancelled && changed > 0) void onRefreshWorkspace();
         });
+        return;
       }
-    }, delayMs);
-    return () => window.clearTimeout(timer);
+      timer = window.setTimeout(scheduleNext, Math.max(250, Math.min(remaining, MAX_TIMEOUT_MS)));
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [models, onRefreshWorkspace]);
 
   return (
@@ -1082,11 +1269,26 @@ function CollaborationPageInner({
             {runState?.current_agent_name && isRunning && (
               <>
                 <span className="mx-2 opacity-60">·</span>
-                <span>{runState.current_agent_name}</span>
+                <span className="inline-flex items-center gap-1.5 ui-text-accent font-medium">
+                  <span className="live-dot" aria-hidden="true" />
+                  <span>{runState.current_agent_name}</span>
+                </span>
               </>
             )}
             <span className="mx-2 opacity-60">·</span>
             <span className="tabular-nums">{totalTokens.toLocaleString('en-US')} tokens used</span>
+            {runState?.research_enabled && (
+              <>
+                <span className="mx-2 opacity-60">·</span>
+                <span className="inline-flex items-center gap-1 tabular-nums">
+                  <Globe className="h-3.5 w-3.5 ui-text-accent" aria-hidden="true" />
+                  <span>
+                    {runState.research_searches_used ?? 0} /{' '}
+                    {runState.research_max_per_run ?? DEFAULT_RESEARCH_MAX_PER_RUN} searches
+                  </span>
+                </span>
+              </>
+            )}
           </p>
           {projectTokenTotals && (
             <p className="ui-text-muted mt-0.5 text-xs tabular-nums">
@@ -1150,15 +1352,15 @@ function CollaborationPageInner({
         <div
           role="status"
           aria-live="polite"
-          className={`flex items-start justify-between gap-3 rounded-xl px-4 py-3 text-sm ${
+          className={`animate-notice-in flex items-start justify-between gap-3 rounded-xl px-4 py-3 text-sm ${
             runSnapshot.completionBanner.tone === 'warn' ? 'notice-warn' : 'notice-ok'
           }`}
         >
           <span className="flex min-w-0 items-start gap-2 font-medium">
             {runSnapshot.completionBanner.tone === 'warn' ? (
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <AlertTriangle className="animate-warn-nudge mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             ) : (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <CheckCircle2 className="animate-check-pop mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             )}
             <span className="min-w-0 break-words">{runSnapshot.completionBanner.text}</span>
           </span>
@@ -1177,7 +1379,7 @@ function CollaborationPageInner({
       {feedback && (
         <div
           role={feedback.tone === 'error' ? 'alert' : 'status'}
-          className={`flex items-start justify-between gap-3 rounded-xl px-4 py-3 text-sm ${
+          className={`animate-notice-in flex items-start justify-between gap-3 rounded-xl px-4 py-3 text-sm ${
             feedback.tone === 'error' ? 'notice-error' : 'notice-ok'
           }`}
         >
@@ -1197,6 +1399,8 @@ function CollaborationPageInner({
       <ProgressTicker
         displayStatus={displayStatus}
         snapshot={runSnapshot}
+        currentRound={runState?.current_round}
+        maxRounds={runState?.max_rounds}
         fallbackSummary={
           heldInOtherTab
             ? 'Active in another browser tab'
@@ -1480,9 +1684,163 @@ function CollaborationPageInner({
                 )}
               </div>
             )}
+
+            <label
+              className={`flex items-start gap-2 pt-1 text-xs ${
+                projectMemory?.brief.trim() && !isRunning && !isPaused && !heldInOtherTab
+                  ? 'ui-text-secondary cursor-pointer'
+                  : 'ui-text-muted cursor-not-allowed opacity-75'
+              }`}
+            >
+              <input
+                type="checkbox"
+                aria-label="Include prior run memory"
+                checked={
+                  isRunning || isPaused
+                    ? Boolean(runState?.use_prior_memory)
+                    : Boolean(projectMemory?.brief.trim()) && usePriorMemory
+                }
+                disabled={
+                  !projectMemory?.brief.trim() || isRunning || isPaused || heldInOtherTab
+                }
+                onChange={(e) => setUsePriorMemory(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 rounded accent-[var(--accent)]"
+              />
+              <span>
+                <span className="ui-text font-medium">Include prior run memory</span>
+                <span className="block text-[11px] ui-text-muted">
+                  {isRunning || isPaused
+                    ? runState?.use_prior_memory
+                      ? 'Active (non-binding snapshot locked for this review)'
+                      : 'Off for this review (clean-slate run)'
+                    : projectMemory?.brief.trim()
+                      ? 'Passes non-binding notes from earlier runs. Uncheck for a clean-slate run.'
+                      : 'No rolling brief saved yet — created automatically after a completed review.'}
+                </span>
+              </span>
+            </label>
+
+            <div className="space-y-2 pt-1">
+              <label
+                className={`flex items-start gap-2 text-xs ${
+                  !isRunning && !isPaused && !heldInOtherTab
+                    ? 'ui-text-secondary cursor-pointer'
+                    : 'ui-text-muted cursor-not-allowed opacity-75'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  aria-label="Enable live web research"
+                  checked={
+                    isRunning || isPaused
+                      ? Boolean(runState?.research_enabled)
+                      : researchEnabled
+                  }
+                  disabled={isRunning || isPaused || heldInOtherTab}
+                  onChange={(e) => setResearchEnabled(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                />
+                <span>
+                  <span className="ui-text font-medium">Web research</span>
+                  <span className="block text-[11px] ui-text-muted">
+                    {isRunning || isPaused
+                      ? runState?.research_enabled
+                        ? `On for this review (${runState.research_searches_used ?? 0} / ${runState.research_max_per_run ?? DEFAULT_RESEARCH_MAX_PER_RUN} searches used)`
+                        : 'Off for this review'
+                      : 'Lets permitted specialists search & inspect live web sources within a run budget.'}
+                  </span>
+                </span>
+              </label>
+
+              {(isRunning || isPaused ? Boolean(runState?.research_enabled) : researchEnabled) && (
+                <div className="glass-inset flex flex-wrap items-end gap-3 rounded-xl px-3 py-2">
+                  <label className="ui-text-secondary flex flex-col gap-1 text-[11px] font-medium">
+                    <span>Max searches</span>
+                    <input
+                      type="number"
+                      aria-label="Maximum web searches per run"
+                      min={1}
+                      max={MAX_RESEARCH_MAX_PER_RUN}
+                      value={researchMaxPerRunDraft}
+                      disabled={isRunning || isPaused || heldInOtherTab}
+                      onChange={(e) => setResearchMaxPerRunDraft(e.target.value)}
+                      onBlur={() => commitResearchMaxDraft()}
+                      className="glass-input w-20 rounded-lg px-2 py-1 text-xs tabular-nums disabled:opacity-50"
+                    />
+                  </label>
+                  <label className="ui-text-secondary flex flex-col gap-1 text-[11px] font-medium">
+                    <span>Who can search</span>
+                    <select
+                      aria-label="Who can perform web research"
+                      value={
+                        isRunning || isPaused
+                          ? (runState?.research_role_mode ?? 'tagged')
+                          : researchRoleMode
+                      }
+                      disabled={isRunning || isPaused || heldInOtherTab}
+                      onChange={(e) => setResearchRoleMode(e.target.value as ResearchRoleMode)}
+                      className="glass-input rounded-lg px-2.5 py-1 text-xs disabled:opacity-50"
+                    >
+                      <option value="tagged">Research &amp; fact-check roles</option>
+                      <option value="all">All specialists</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-end gap-3">
+            {requirementsVersions.length > 0 && (
+              <div className="flex flex-col gap-1">
+                <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
+                  <span>Requirements version</span>
+                  <select
+                    aria-label="Requirements version for review"
+                    value={
+                      (isRunning || isPaused) && lockedRunReq
+                        ? lockedRunReq.id
+                        : (selectedReqId ?? '')
+                    }
+                    disabled={isRunning || isPaused || heldInOtherTab}
+                    onChange={(e) => setSelectedReqId(e.target.value || null)}
+                    className="glass-input max-w-[230px] rounded-xl px-2.5 py-2 text-sm disabled:opacity-50"
+                  >
+                    {requirementsVersions.map((ver) => (
+                      <option key={ver.id} value={ver.id}>
+                        {`v${ver.version} — ${
+                          ver.status === 'approved'
+                            ? 'Active'
+                            : ver.status === 'superseded'
+                              ? 'Earlier (superseded)'
+                              : 'Draft'
+                        }`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {isRunning || isPaused ? (
+                  <span className="ui-text-muted text-[11px]">
+                    {runState?.approved_requirements_version
+                      ? `Locked to v${runState.approved_requirements_version} for this review`
+                      : 'Locked for this review'}
+                  </span>
+                ) : selectedReq?.status === 'superseded' ? (
+                  <span className="ui-text-muted text-[11px]">
+                    Earlier version — starting reactivates it.
+                  </span>
+                ) : selectedReq?.status === 'draft' ? (
+                  <span className="text-[11px] text-[var(--warn-text)]">
+                    Draft — you’ll approve it before starting.
+                  </span>
+                ) : (
+                  <span className="ui-text-muted text-[11px]">
+                    Locked onto the run when you start.
+                  </span>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-col gap-1">
               <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
                 <span>Depth</span>
@@ -1695,6 +2053,25 @@ function CollaborationPageInner({
         </div>
       </section>
 
+      <ProjectMemoryCard
+        projectId={projectId}
+        projectName={project.name}
+        memory={projectMemory}
+        collabTestMode={collabTestMode}
+        canRefresh={!isRunning && !heldInOtherTab}
+        disabled={isRunning || heldInOtherTab}
+        collapsible
+        defaultExpanded={false}
+        onMemoryChange={(next) => {
+          const hasMem = Boolean(next?.brief.trim());
+          if (!hadProjectMemoryRef.current && hasMem) {
+            setUsePriorMemory(true);
+          }
+          hadProjectMemoryRef.current = hasMem;
+          setProjectMemory(next);
+        }}
+      />
+
       {/* Run Result Panel */}
       {isEnded && runState && (
         <section className="glass-panel space-y-4 rounded-2xl p-5">
@@ -1814,6 +2191,7 @@ function CollaborationPageInner({
           { id: 'discussion', label: `Discussion (${messages.length})` },
           { id: 'ledger', label: `Decisions & notes (${ledger.length})` },
           { id: 'summary', label: 'Summary' },
+          { id: 'sources', label: `Sources (${collectedSources.length})` },
           { id: 'swaps', label: `Model swaps (${modelSwaps.length})` },
           { id: 'final_output', label: `Final plan (${finalOutputs.length})` },
         ];
@@ -1821,7 +2199,7 @@ function CollaborationPageInner({
           <div
             role="tablist"
             aria-label="Team review sections"
-            className="glass-divider flex max-w-full items-center gap-1 overflow-x-auto border-b"
+            className="glass-divider mobile-scroll-tabs flex max-w-full items-center gap-1 overflow-x-auto border-b"
           >
             {tabs.map((tab, idx) => {
               const active = activeTab === tab.id;
@@ -1851,10 +2229,10 @@ function CollaborationPageInner({
                       mainTabRefs.current[nextTab]?.focus();
                     }
                   }}
-                  className={`shrink-0 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
+                  className={`tab-underline shrink-0 whitespace-nowrap px-3 py-2.5 text-sm font-medium transition-colors duration-150 active:scale-[0.98] sm:px-4 ${
                     active
-                      ? 'border-[var(--accent)] ui-text-accent'
-                      : 'border-transparent ui-text-muted hover:ui-text'
+                      ? 'ui-text-accent'
+                      : 'ui-text-muted hover:ui-text'
                   }`}
                 >
                   {tab.label}
@@ -1866,10 +2244,11 @@ function CollaborationPageInner({
       })()}
 
       <div
+        key={activeTab}
         id={`collab-panel-${activeTab}`}
         role="tabpanel"
         aria-labelledby={`collab-tab-${activeTab}`}
-        className="min-w-0"
+        className="animate-view-in min-w-0"
       >
         {activeTab === 'discussion' && (
           <AgentDiscussionTab
@@ -1924,12 +2303,12 @@ function CollaborationPageInner({
             onDownloadFixture={
               runState &&
               (runState.status === 'ended' || runState.status === 'paused') &&
-              prereq?.approvedReq
+              effectiveRunReq
                 ? () => {
                     const fixture = buildRunFixture({
                       projectName: project.name,
                       runState,
-                      requirements: prereq.approvedReq!,
+                      requirements: effectiveRunReq,
                       agents,
                       rounds,
                       messages,
@@ -1960,6 +2339,16 @@ function CollaborationPageInner({
           />
         )}
 
+        {activeTab === 'sources' && (
+          <SourcesTab
+            sources={collectedSources}
+            researchEnabled={Boolean(runState?.research_enabled)}
+            searchesUsed={runState?.research_searches_used ?? 0}
+            maxSearches={runState?.research_max_per_run ?? DEFAULT_RESEARCH_MAX_PER_RUN}
+            loading={loading}
+          />
+        )}
+
         {activeTab === 'swaps' && (
           <ModelSwapsTab key={projectId} swaps={modelSwaps} loading={loading} />
         )}
@@ -1974,7 +2363,7 @@ function CollaborationPageInner({
             rounds={rounds}
             modelSwaps={modelSwaps}
             outputs={finalOutputs}
-            approvedReq={prereq?.approvedReq ?? null}
+            approvedReq={effectiveRunReq}
             collabTestMode={collabTestMode}
             hasOrchestratorModel={(() => {
               const orch = agents.find((a) => a.kind === 'orchestrator');
@@ -2000,28 +2389,101 @@ function CollaborationPageInner({
         onCancel={() => setConfirmStopOpen(false)}
       />
 
-      <ConfirmDialog
+      <Modal
         open={confirmResetOpen}
-        title="Start fresh?"
-        description={`This permanently deletes the following collaboration data for "${project.name}". Your Orchestrator chat, requirements, team, models, and uploaded files are kept.`}
-        details={DELETE_COLLAB_DETAILS}
-        confirmLabel="Start fresh"
-        tone="danger"
+        onClose={() => setConfirmResetOpen(false)}
+        labelledBy="reset-collab-dialog-title"
         busy={resetting}
-        onConfirm={() => void handleResetConfirm()}
-        onCancel={() => setConfirmResetOpen(false)}
-      />
+        closeOnBackdrop={!resetting}
+        backdropClassName="glass-backdrop fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] sm:p-4"
+        panelClassName="glass-modal max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-5 sm:max-h-[calc(100dvh-2rem)] sm:p-6"
+      >
+        <div className="flex items-start justify-between gap-4">
+          <h2 id="reset-collab-dialog-title" className="ui-text text-base font-semibold">
+            Start fresh?
+          </h2>
+          <button
+            type="button"
+            onClick={() => setConfirmResetOpen(false)}
+            disabled={resetting}
+            aria-label="Close dialog"
+            className="btn-ghost rounded-lg p-1 disabled:opacity-50"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <p className="ui-text-secondary mt-2 text-sm leading-relaxed">
+          This permanently deletes the following collaboration data for &ldquo;{project.name}&rdquo;.
+          Your Orchestrator chat, requirements, team, models, and uploaded files are kept.
+        </p>
+
+        <ul className="glass-inset ui-text-secondary mt-3 max-h-40 space-y-1 overflow-y-auto rounded-xl px-3 py-2 text-xs">
+          {DELETE_COLLAB_DETAILS.map((item, idx) => (
+            <li key={`${item}-${idx}`} className="break-words">
+              {item}
+            </li>
+          ))}
+        </ul>
+
+        <div className="mt-5 flex flex-col gap-2">
+          <LoadingButton
+            type="button"
+            data-modal-autofocus
+            onClick={() => void handleResetConfirm(false)}
+            loading={resetting}
+            loadingLabel="Resetting..."
+            className="btn-primary inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-medium disabled:opacity-50"
+          >
+            Keep project memory
+          </LoadingButton>
+          <button
+            type="button"
+            onClick={() => void handleResetConfirm(true)}
+            disabled={resetting}
+            className="btn-danger-outline w-full rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
+          >
+            Clear everything (including memory)
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmResetOpen(false)}
+            disabled={resetting}
+            className="btn-secondary w-full rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
+          >
+            Cancel
+          </button>
+        </div>
+      </Modal>
 
       <ConfirmDialog
         open={confirmDiscardStartOpen}
         title="Discard paused review and restart?"
-        description={`This permanently deletes the following paused collaboration data for "${project.name}" before starting a new review. Your Orchestrator chat, requirements, team, models, and uploaded files are kept.`}
+        description={`This permanently deletes the following paused collaboration data for "${project.name}" before starting a new review. Your Orchestrator chat, requirements, team, models, uploaded files, and saved project memory are kept.`}
         details={DELETE_COLLAB_DETAILS}
         confirmLabel="Discard & restart"
         tone="danger"
         busy={startingOrResuming}
         onConfirm={() => void handleDiscardAndStartConfirm()}
         onCancel={() => setConfirmDiscardStartOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmApproveDraftStartOpen}
+        title={
+          selectedReq
+            ? `Approve Draft v${selectedReq.version} and start review?`
+            : 'Approve draft and start review?'
+        }
+        description={
+          selectedReq
+            ? `Version v${selectedReq.version} is still an unapproved draft. Confirming will approve it as the active requirements brief (keeping earlier versions in history) and lock it onto this review run.`
+            : 'Confirming will approve this draft and lock it onto the review run.'
+        }
+        confirmLabel="Approve & start"
+        busy={startingOrResuming}
+        onConfirm={() => void handleApproveDraftAndStartConfirm()}
+        onCancel={() => setConfirmApproveDraftStartOpen(false)}
       />
     </div>
   );

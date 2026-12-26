@@ -5,6 +5,7 @@ import {
   Download,
   MessageSquarePlus,
   Pencil,
+  RotateCcw,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -16,6 +17,7 @@ import type {
 } from '@/db/types';
 import {
   BOILERPLATE_OVERLAP_THRESHOLD,
+  activateRequirementsVersion,
   approveRequirementsVersion,
   buildApproveDialogDescription,
   checkDraftThinness,
@@ -285,6 +287,7 @@ export function RequirementsPage({
   const [sendingThinnessPrompt, setSendingThinnessPrompt] = useState(false);
   const [creatingRevision, setCreatingRevision] = useState(false);
   const [approving, setApproving] = useState(false);
+  const [activatingId, setActivatingId] = useState<string | null>(null);
   const [confirmApproveOpen, setConfirmApproveOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; message: string } | null>(null);
   const mountedRef = useRef(true);
@@ -366,6 +369,8 @@ export function RequirementsPage({
     setSavingDraft(false);
     setSendingThinnessPrompt(false);
     setCreatingRevision(false);
+    setActivatingId(null);
+    setConfirmApproveOpen(false);
     setEditing(false);
     setFeedback(null);
     if (!project) {
@@ -724,6 +729,47 @@ export function RequirementsPage({
     }
   }
 
+  async function handleActivateVersion(ver: RequirementRecord) {
+    if (!project || activatingId || requirementsLocked) return;
+    if (ver.status === 'approved') return;
+    if (ver.status === 'draft') {
+      setSelectedId(ver.id);
+      setEditing(false);
+      setFeedback(null);
+      setConfirmApproveOpen(true);
+      return;
+    }
+    const projectId = project.id;
+    setActivatingId(ver.id);
+    setFeedback(null);
+    try {
+      const activated = await activateRequirementsVersion(ver.id, 'user');
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return;
+      await loadVersions(projectId, activated.id);
+      await onRefreshWorkspace();
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'ok',
+          message: `Version v${activated.version} is now active for review. All version history was kept.`,
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'error',
+          message: humanizeErrorMessage(
+            err,
+            'Could not switch the active requirements version. Please try again.'
+          ),
+        });
+      }
+    } finally {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setActivatingId(null);
+      }
+    }
+  }
+
   async function handleCreateRevision() {
     if (!project || !selected || creatingRevision) return;
     const projectId = project.id;
@@ -891,8 +937,16 @@ export function RequirementsPage({
               {versions.map((ver) => {
                 const active = ver.id === selectedId;
                 const st = statusLabel(ver.status);
+                const isActivating = activatingId === ver.id;
                 return (
-                  <li key={ver.id}>
+                  <li
+                    key={ver.id}
+                    className={`rounded-xl transition-colors ${
+                      active
+                        ? 'bg-[var(--glass-active-bg)]'
+                        : 'hover:bg-[var(--glass-hover-bg)]'
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => {
@@ -901,9 +955,7 @@ export function RequirementsPage({
                         setFeedback(null);
                       }}
                       className={`w-full rounded-xl px-3 py-2 text-left transition-colors ${
-                        active
-                          ? 'bg-[var(--glass-active-bg)] ui-text font-medium'
-                          : 'ui-text-secondary hover:bg-[var(--glass-hover-bg)]'
+                        active ? 'ui-text font-medium' : 'ui-text-secondary'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 text-sm font-medium">
@@ -919,6 +971,36 @@ export function RequirementsPage({
                         </p>
                       )}
                     </button>
+                    {(ver.status === 'superseded' || ver.status === 'draft') && (
+                      <div className="flex items-center justify-end px-2.5 pb-2">
+                        <button
+                          type="button"
+                          disabled={
+                            requirementsLocked ||
+                            activatingId !== null ||
+                            (ver.status === 'draft' && approving)
+                          }
+                          title={
+                            requirementsLocked
+                              ? LOCKED_ACTION_TITLE
+                              : ver.status === 'superseded'
+                                ? `Make v${ver.version} the active requirements brief for the next review`
+                                : `Approve Draft v${ver.version} to use it for review`
+                          }
+                          onClick={() => void handleActivateVersion(ver)}
+                          className="ui-text-accent inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--glass-hover-bg)] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>
+                            {ver.status === 'superseded'
+                              ? isActivating
+                                ? 'Activating...'
+                                : 'Reactivate'
+                              : 'Use for review'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -978,6 +1060,25 @@ export function RequirementsPage({
                         <span>Approve version</span>
                       </button>
                     </>
+                  )}
+                  {selected.status === 'superseded' && (
+                    <LoadingButton
+                      type="button"
+                      loading={activatingId === selected.id}
+                      loadingLabel="Activating..."
+                      idleIcon={<RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                      aria-label={`Use version ${selected.version} for review`}
+                      disabled={requirementsLocked || activatingId !== null}
+                      title={
+                        requirementsLocked
+                          ? LOCKED_ACTION_TITLE
+                          : `Switch active requirements back to v${selected.version} without losing version history.`
+                      }
+                      onClick={() => void handleActivateVersion(selected)}
+                      className="btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                    >
+                      Use for review
+                    </LoadingButton>
                   )}
                   {selected.status !== 'draft' && (
                     <LoadingButton

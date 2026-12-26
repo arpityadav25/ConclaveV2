@@ -28,6 +28,7 @@ import {
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Modal } from '@/components/Modal';
 import { LoadingBlock, LoadingButton, Spinner } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 
 interface ModelsPageProps {
   models: ModelRecord[];
@@ -890,8 +891,12 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
             const fallbackCount = fallbackUsage.get(model.id) ?? 0;
             const { label: statusText, className: statusClass } = getModelStatusDisplay(model, nowMs);
             return (
-              <div
+              <TiltCard
                 key={model.id}
+                maxTilt={4.5}
+                liftPx={4}
+                scaleOnHover={1.01}
+                flattenOnFocus
                 className={`glass-panel rounded-2xl p-4 sm:p-5 ${model.disabled ? 'opacity-80' : ''}`}
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -1104,7 +1109,7 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
                     </LoadingButton>
                   </div>
                 </div>
-              </div>
+              </TiltCard>
             );
           })}
         </div>

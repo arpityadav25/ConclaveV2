@@ -1,7 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
   Check,
-  ChevronDown,
   ChevronRight,
   Download,
   Edit3,
@@ -28,6 +27,7 @@ import { humanizeErrorMessage } from '@/providers';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Modal } from '@/components/Modal';
 import { LoadingButton } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 
 interface TeamPresetsSectionProps {
   projectId: string;
@@ -259,7 +259,11 @@ export function TeamPresetsSection({
           onClick={() => setOpen((v) => !v)}
           className="section-label-heading ui-text hover:ui-text-accent flex items-center gap-2 text-sm font-semibold transition-colors"
         >
-          {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+          <ChevronRight
+            className="chevron-rotate h-4 w-4 shrink-0"
+            data-open={open}
+            aria-hidden="true"
+          />
           <Users className="ui-text-muted h-4 w-4" />
           <span>Saved teams ({presets.length})</span>
         </button>
@@ -317,7 +321,7 @@ export function TeamPresetsSection({
       {feedback && (
         <div
           role={feedback.tone === 'error' ? 'alert' : 'status'}
-          className={`mx-4 mb-3 rounded-xl px-3 py-2 text-xs ${
+          className={`animate-notice-in mx-4 mb-3 rounded-xl px-3 py-2 text-xs ${
             feedback.tone === 'error' ? 'notice-error' : 'notice-ok'
           }`}
         >
@@ -325,22 +329,26 @@ export function TeamPresetsSection({
         </div>
       )}
 
-      {open && (
-        <div className="glass-divider border-t p-4">
-          <p className="ui-text-muted mb-3 text-xs">
-            Saved teams store member names and roles only (up to 6 members, up to 2 extra roles
-            each). Applying a preset never changes your assigned models or backups.
-          </p>
+      <div className="collapse-region" data-open={open} aria-hidden={!open}>
+        <div className="collapse-inner">
+          <div className="glass-divider border-t p-4">
+            <p className="ui-text-muted mb-3 text-xs">
+              Saved teams store member names and roles only (up to 6 members, up to 2 extra roles
+              each). Applying a preset never changes your assigned models or backups.
+            </p>
 
-          {presets.length === 0 ? (
-            <p className="ui-text-muted py-4 text-center text-xs">No saved teams yet.</p>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {presets.map((preset) => (
-                <div
-                  key={preset.id}
-                  className="glass-inset flex flex-col justify-between gap-3 rounded-xl p-3"
-                >
+            {presets.length === 0 ? (
+              <p className="ui-text-muted py-4 text-center text-xs">No saved teams yet.</p>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {presets.map((preset) => (
+                  <TiltCard
+                    key={preset.id}
+                    maxTilt={7}
+                    liftPx={5}
+                    scaleOnHover={1.02}
+                    className="glass-inset flex flex-col justify-between gap-3 rounded-xl p-3"
+                  >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="ui-text text-xs font-semibold">{preset.name}</h3>
@@ -402,12 +410,13 @@ export function TeamPresetsSection({
                       <span>Delete</span>
                     </button>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
+                  </TiltCard>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
-      )}
+      </div>
 
       {/* Save preset modal */}
       <Modal

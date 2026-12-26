@@ -11,6 +11,7 @@ import type {
   LedgerItemRecord,
   LedgerItemType,
   LedgerSeverity,
+  ResearchRequestItem,
   StallRulingDecision,
   StallRulingEntry,
   StallRulingOutput,
@@ -24,6 +25,7 @@ import {
   isValidStatusForType,
   type LedgerOperation,
 } from './ledger';
+import { sanitizeResearchUrl } from './research';
 import { sanitizeModelOutput } from './untrusted';
 
 const SIGN_OFF_OBJECT_MIN_NON_WS = 12;
@@ -133,6 +135,7 @@ export function parseAndValidateAgentTurn(
     expectedPartIds?: readonly string[];
     validLedgerIds?: readonly string[] | ReadonlySet<string>;
     ledgerTextById?: Readonly<Record<string, string>> | ReadonlyMap<string, string>;
+    allowResearchRequests?: boolean;
   } = {}
 ): { ok: true; output: AgentStructuredOutput } | { ok: false; errors: string[] } {
   const jsonBlock = extractJsonBlock(rawText);
@@ -705,14 +708,45 @@ export function parseAndValidateAgentTurn(
         `Ignored "coverage_check" because it is only used on coverage passes (current lens: ${options.focusedLens}).`
       );
     }
+  }
+
+  const research_requests: ResearchRequestItem[] = [];
+  if (
+    options.allowResearchRequests !== false &&
+    Object.prototype.hasOwnProperty.call(obj, 'research_requests') &&
+    Array.isArray(obj.research_requests)
+  ) {
+    for (const rawReq of (obj.research_requests as unknown[]).slice(0, 3)) {
+      if (!rawReq || typeof rawReq !== 'object' || Array.isArray(rawReq)) continue;
+      const r = rawReq as Record<string, unknown>;
+      const action =
+        r.action === 'fetch_page' ? 'fetch_page' : r.action === 'search_web' ? 'search_web' : null;
+      if (!action) continue;
+      const reason =
+        typeof r.reason === 'string' ? sanitizeModelOutput(r.reason).trim().slice(0, 240) : undefined;
+      if (action === 'search_web') {
+        const query = typeof r.query === 'string' ? sanitizeModelOutput(r.query).trim().slice(0, 400) : '';
+        if (!query) continue;
+        research_requests.push({ action: 'search_web', query, ...(reason ? { reason } : {}) });
+      } else {
+        const url = sanitizeResearchUrl(r.url);
+        if (!url) continue;
+        research_requests.push({ action: 'fetch_page', url, ...(reason ? { reason } : {}) });
+      }
+    }
+  }
+
+  if (options.isFocusedPass) {
     const coverageSatisfied =
       options.focusedLens === 'coverage' && coverage_check !== undefined;
+    const researchRequestOnly = research_requests.length > 0 && options.allowResearchRequests === true;
     if (
       errors.length === 0 &&
       !coverageSatisfied &&
       objections.length === 0 &&
       proposals.length === 0 &&
-      no_findings !== true
+      no_findings !== true &&
+      !researchRequestOnly
     ) {
       const dropHint = warnings.length > 0 ? ` (${warnings.join('; ')})` : '';
       errors.push(
@@ -742,6 +776,7 @@ export function parseAndValidateAgentTurn(
       ...(no_findings !== undefined ? { no_findings } : {}),
       ...(no_findings_note ? { no_findings_note } : {}),
       ...(coverage_check !== undefined ? { coverage_check } : {}),
+      ...(research_requests.length > 0 ? { research_requests } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
     },
   };
@@ -1127,7 +1162,17 @@ export function isIdenticalCrossReviewCopy(
  * (every array empty: agreements, objections, proposals, position_changes —
  * and no sign_off verdict on cross-review turns).
  */
-export function isEmptyAgentTurn(output: AgentStructuredOutput): boolean {
+export function isEmptyAgentTurn(
+  output: AgentStructuredOutput,
+  options: { allowResearchRequestOnly?: boolean } = {}
+): boolean {
+  if (
+    options.allowResearchRequestOnly &&
+    Array.isArray(output.research_requests) &&
+    output.research_requests.length > 0
+  ) {
+    return false;
+  }
   return (
     output.agreements.length === 0 &&
     output.objections.length === 0 &&

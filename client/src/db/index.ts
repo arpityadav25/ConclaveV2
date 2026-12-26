@@ -269,18 +269,21 @@ export const SETTING_KEYS = {
   THEME: 'theme',
   CHAT_RETENTION: 'chat_retention',
   COLLAB_TEST_MODE: 'collab_test_mode',
+  RESEARCH_PROVIDER: 'research_provider',
 } as const;
 
 export const PROJECT_SCOPED_SETTING_PREFIXES = {
   COLLAB_RUN: 'collab_run_',
   TAG_SUGGESTIONS: 'tag_suggestions_',
   REQ_DRAFT_PERMISSION: 'req_draft_permission_',
+  PROJECT_MEMORY: 'project_memory_',
 } as const;
 
 export const PROJECT_SCOPED_SETTING_PREFIX_LIST = [
   PROJECT_SCOPED_SETTING_PREFIXES.COLLAB_RUN,
   PROJECT_SCOPED_SETTING_PREFIXES.TAG_SUGGESTIONS,
   PROJECT_SCOPED_SETTING_PREFIXES.REQ_DRAFT_PERMISSION,
+  PROJECT_SCOPED_SETTING_PREFIXES.PROJECT_MEMORY,
 ] as const;
 
 export function collabRunSettingKey(projectId: string): string {
@@ -295,6 +298,10 @@ export function reqDraftPermissionSettingKey(projectId: string): string {
   return `${PROJECT_SCOPED_SETTING_PREFIXES.REQ_DRAFT_PERMISSION}${projectId}`;
 }
 
+export function projectMemorySettingKey(projectId: string): string {
+  return `${PROJECT_SCOPED_SETTING_PREFIXES.PROJECT_MEMORY}${projectId}`;
+}
+
 export function interviewGateFiredKey(projectId: string): string {
   return `interview_gate_fired_${projectId}`;
 }
@@ -304,6 +311,7 @@ export function projectScopedSettingKeysForProject(projectId: string): string[] 
     collabRunSettingKey(projectId),
     tagSuggestionsSettingKey(projectId),
     reqDraftPermissionSettingKey(projectId),
+    projectMemorySettingKey(projectId),
   ];
 }
 

@@ -5,30 +5,40 @@ import {
   Download,
   Eye,
   EyeOff,
+  Globe,
   LogOut,
   RotateCcw,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { DEFAULT_AGENT_RULES, DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
-import { SETTING_KEYS, setSetting } from '@/db';
+import { SETTING_KEYS, getSetting, setSetting } from '@/db';
 import {
   exportBackup,
   importBackup,
   inspectBackupSections,
   validateBackupJson,
 } from '@/db/backup';
-import type { BackupPayload, ChatRetentionPolicy } from '@/db/types';
+import type { BackupPayload, ChatRetentionPolicy, ResearchProviderId } from '@/db/types';
 import {
   clearAllChatHistory,
   clearProjectChatHistory,
   formatBytes,
   setChatRetentionSetting,
 } from '@/orchestrator';
+import { fetchResearchStatus, type ResearchBackendStatus } from '@/engine';
 import { humanizeErrorMessage } from '@/providers';
 import { applyManualAccessTokenFallback, type AuthSessionState } from '@/auth';
+import {
+  getResearchApiKey,
+  getResearchCseId,
+  isVaultUnlocked,
+  setResearchApiKey,
+  setResearchCseId,
+} from '@/vault';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadingButton } from '@/components/Loading';
+import { ProjectMemoryCard } from '@/components/ProjectMemoryCard';
 
 interface SettingsPageProps {
   activeProjectId: string | null;
@@ -89,6 +99,13 @@ export function SettingsPage({
   const [clearing, setClearing] = useState(false);
   const [retentionDraft, setRetentionDraft] = useState<ChatRetentionPolicy>(chatRetention);
   const [testModeDraft, setTestModeDraft] = useState(collabTestMode);
+  const [researchStatus, setResearchStatus] = useState<ResearchBackendStatus | null>(null);
+  const [researchProvider, setResearchProvider] = useState<ResearchProviderId>('auto');
+  const [researchKeyDraft, setResearchKeyDraft] = useState('');
+  const [showResearchKey, setShowResearchKey] = useState(false);
+  const [researchCseDraft, setResearchCseDraft] = useState('');
+  const [savingResearch, setSavingResearch] = useState(false);
+  const [savedResearchKeyLast4, setSavedResearchKeyLast4] = useState<string>('');
   const [excludedReport, setExcludedReport] = useState<Array<{ filename: string; reason: string }>>(
     []
   );
@@ -110,12 +127,126 @@ export function SettingsPage({
     setRulesDraft(agentRules);
   }, [agentRules]);
 
+  function syncResearchSettingsFromStorage() {
+    void fetchResearchStatus().then((st) => {
+      setResearchStatus(st);
+    });
+    void getSetting(SETTING_KEYS.RESEARCH_PROVIDER).then((saved) => {
+      const p: ResearchProviderId =
+        saved === 'tavily' ||
+        saved === 'brave' ||
+        saved === 'serper' ||
+        saved === 'google_cse' ||
+        saved === 'wikipedia' ||
+        saved === 'duckduckgo'
+          ? saved
+          : 'auto';
+      setResearchProvider(p);
+      const existingKey = getResearchApiKey(p);
+      setSavedResearchKeyLast4(existingKey ? existingKey.slice(-4) : '');
+      setResearchCseDraft(getResearchCseId() ?? '');
+    });
+  }
+
+  useEffect(() => {
+    syncResearchSettingsFromStorage();
+  }, []);
+
   const sessionDetail =
     authState.via === 'bearer'
       ? 'Manual token active in memory for this tab'
       : authState.remembered
         ? 'Remembered on this device (30-day HTTP-only session)'
         : 'Unlocked for this browser session';
+
+  const keyConfigurableProvider =
+    researchProvider === 'tavily' ||
+    researchProvider === 'brave' ||
+    researchProvider === 'serper' ||
+    researchProvider === 'google_cse';
+
+  async function handleResearchProviderChange(next: ResearchProviderId) {
+    setResearchProvider(next);
+    setResearchKeyDraft('');
+    const existing = getResearchApiKey(next);
+    setSavedResearchKeyLast4(existing ? existing.slice(-4) : '');
+    try {
+      await setSetting(SETTING_KEYS.RESEARCH_PROVIDER, next);
+      await onRefresh();
+      setFeedback({
+        tone: 'ok',
+        message: `Web search backend preference updated to "${next === 'auto' ? 'Auto' : next}".`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: humanizeErrorMessage(err, 'Could not update search backend preference.'),
+      });
+    }
+  }
+
+  async function handleSaveResearchCredentials(e: React.FormEvent) {
+    e.preventDefault();
+    if (!keyConfigurableProvider || savingResearch) return;
+    if (!isVaultUnlocked()) {
+      setFeedback({
+        tone: 'error',
+        message: 'Unlock the Vault before saving a search API key.',
+      });
+      return;
+    }
+    setSavingResearch(true);
+    setFeedback(null);
+    try {
+      if (researchKeyDraft.trim()) {
+        const last4 = await setResearchApiKey(researchProvider, researchKeyDraft);
+        setSavedResearchKeyLast4(last4);
+        setResearchKeyDraft('');
+      }
+      if (researchProvider === 'google_cse') {
+        await setResearchCseId(researchCseDraft);
+      }
+      await onRefresh();
+      setFeedback({
+        tone: 'ok',
+        message: `Saved ${researchProvider} credentials in your local encrypted Vault.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: humanizeErrorMessage(err, 'Could not save search credentials.'),
+      });
+    } finally {
+      setSavingResearch(false);
+    }
+  }
+
+  async function handleClearResearchKey() {
+    if (!keyConfigurableProvider || savingResearch) return;
+    setSavingResearch(true);
+    setFeedback(null);
+    try {
+      await setResearchApiKey(researchProvider, '');
+      if (researchProvider === 'google_cse') {
+        await setResearchCseId('');
+        setResearchCseDraft('');
+      }
+      setSavedResearchKeyLast4('');
+      setResearchKeyDraft('');
+      await onRefresh();
+      setFeedback({
+        tone: 'ok',
+        message: `Removed saved ${researchProvider} key from Vault.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: humanizeErrorMessage(err, 'Could not clear saved search key.'),
+      });
+    } finally {
+      setSavingResearch(false);
+    }
+  }
 
   async function saveOrchPrompt() {
     if (savingOrch || resettingOrch) return;
@@ -347,6 +478,7 @@ export function SettingsPage({
     try {
       const res = await importBackup(pendingBackup.payload);
       setPendingBackup(null);
+      syncResearchSettingsFromStorage();
       await onRefresh();
       const notes = [
         'Backup restored.',
@@ -693,6 +825,150 @@ export function SettingsPage({
           </label>
         </div>
       </section>
+
+      {/* Web Research & Search Backend */}
+      <section className="glass-panel space-y-4 rounded-2xl p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="ui-text inline-flex items-center gap-2 text-base font-semibold">
+              <Globe className="h-4 w-4 ui-text-accent" aria-hidden="true" />
+              <span>Web research &amp; search backend</span>
+            </h2>
+            <p className="ui-text-muted mt-1 text-xs">
+              Configure which search engine serves live web lookups when Web research is enabled for a team review or claims audit. All outbound lookups run through Conclave&apos;s SSRF-protected proxy.
+            </p>
+          </div>
+          {researchStatus && (
+            <span
+              className={`rounded-md px-2 py-1 text-[11px] font-medium ${
+                researchStatus.serverSearchConfigured ? 'notice-ok' : 'notice-info'
+              }`}
+            >
+              {researchStatus.serverSearchConfigured
+                ? `Server keys active: ${researchStatus.configuredProviders.join(', ')}`
+                : 'Wikipedia & DuckDuckGo public fallback ready'}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <label htmlFor="research-provider-select" className="ui-text-secondary text-sm font-medium">
+            Preferred search backend
+          </label>
+          <select
+            id="research-provider-select"
+            value={researchProvider}
+            onChange={(e) => void handleResearchProviderChange(e.target.value as ResearchProviderId)}
+            className="glass-input rounded-xl px-3 py-2 text-sm"
+          >
+            <option value="auto">Auto (Server key / Vault key / Public fallback)</option>
+            <option value="tavily">Tavily Search API</option>
+            <option value="brave">Brave Search API</option>
+            <option value="serper">Serper.dev (Google SERP)</option>
+            <option value="google_cse">Google Programmable Search (CSE)</option>
+            <option value="wikipedia">Wikipedia API (no key required)</option>
+            <option value="duckduckgo">DuckDuckGo Instant Answer (no key required)</option>
+          </select>
+        </div>
+
+        {keyConfigurableProvider && (
+          <form
+            onSubmit={handleSaveResearchCredentials}
+            className="glass-inset space-y-3 rounded-xl p-3.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="ui-text font-medium">
+                Optional personal {researchProvider} API key (stored in local Vault)
+              </span>
+              <span className="ui-text-muted tabular-nums">
+                {savedResearchKeyLast4
+                  ? `Saved in Vault (••••${savedResearchKeyLast4})`
+                  : 'Using server key if configured'}
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="relative flex-1">
+                <input
+                  id="research-api-key-input"
+                  type={showResearchKey ? 'text' : 'password'}
+                  autoComplete="off"
+                  value={researchKeyDraft}
+                  onChange={(e) => setResearchKeyDraft(e.target.value)}
+                  placeholder={
+                    savedResearchKeyLast4
+                      ? 'Enter a new key to replace the saved key'
+                      : `Enter ${researchProvider} API key`
+                  }
+                  aria-label="Personal search API key"
+                  className="glass-input w-full rounded-xl py-2 pl-3 pr-10 font-mono text-xs placeholder:font-sans"
+                />
+                <button
+                  type="button"
+                  aria-label={showResearchKey ? 'Hide search API key' : 'Show search API key'}
+                  onClick={() => setShowResearchKey((v) => !v)}
+                  className="ui-text-muted hover:ui-text absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1"
+                >
+                  {showResearchKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+              <LoadingButton
+                type="submit"
+                loading={savingResearch}
+                loadingLabel="Saving..."
+                disabled={
+                  !researchKeyDraft.trim() &&
+                  !(
+                    researchProvider === 'google_cse' &&
+                    researchCseDraft.trim() !== (getResearchCseId() ?? '')
+                  )
+                }
+                className="btn-primary inline-flex shrink-0 items-center justify-center rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
+              >
+                Save in Vault
+              </LoadingButton>
+              {savedResearchKeyLast4 && (
+                <button
+                  type="button"
+                  disabled={savingResearch}
+                  onClick={() => void handleClearResearchKey()}
+                  className="btn-danger-outline shrink-0 rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50"
+                >
+                  Clear key
+                </button>
+              )}
+            </div>
+
+            {researchProvider === 'google_cse' && (
+              <div>
+                <label
+                  htmlFor="research-cse-id-input"
+                  className="ui-text-secondary mb-1 block text-xs font-medium"
+                >
+                  Google Programmable Search Engine ID (cx)
+                </label>
+                <input
+                  id="research-cse-id-input"
+                  type="text"
+                  autoComplete="off"
+                  value={researchCseDraft}
+                  onChange={(e) => setResearchCseDraft(e.target.value)}
+                  placeholder="e.g. 0123456789abcdef0:ghijklm"
+                  className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs placeholder:font-sans"
+                />
+              </div>
+            )}
+          </form>
+        )}
+      </section>
+
+      {activeProjectId && (
+        <ProjectMemoryCard
+          projectId={activeProjectId}
+          projectName={activeProjectName}
+          collabTestMode={collabTestMode}
+        />
+      )}
 
       {/* Backup & Restore */}
       <section className="glass-panel space-y-4 rounded-2xl p-5">

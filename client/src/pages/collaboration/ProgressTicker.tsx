@@ -20,6 +20,9 @@ interface ProgressTickerProps {
   snapshot: ProjectRunSnapshot;
   /** Latest fallback message when run is paused/failed/interrupted and ticker is empty */
   fallbackSummary?: string | null;
+  /** Optional real round progress for the animated progress bar */
+  currentRound?: number;
+  maxRounds?: number;
 }
 
 const DEFAULT_VISIBLE_COUNT = 5;
@@ -40,17 +43,30 @@ const STATUS_BADGE: Record<
 function TickerIcon({ state, isBusy }: { state: CollabTickerState; isBusy: boolean }) {
   switch (state) {
     case 'done':
-      return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok-text)]" aria-hidden="true" />;
+      return (
+        <CheckCircle2
+          className="animate-check-pop h-3.5 w-3.5 shrink-0 text-[var(--ok-text)]"
+          aria-hidden="true"
+        />
+      );
     case 'in_progress':
       return isBusy ? (
         <Spinner size="sm" className="ui-text-accent" />
       ) : (
-        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--warn-text)]" aria-hidden="true" />
+        <AlertTriangle
+          className="animate-warn-nudge h-3.5 w-3.5 shrink-0 text-[var(--warn-text)]"
+          aria-hidden="true"
+        />
       );
     case 'waiting':
       return <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--warn-text)]" aria-hidden="true" />;
     case 'problem':
-      return <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--danger-text)]" aria-hidden="true" />;
+      return (
+        <AlertTriangle
+          className="animate-warn-nudge h-3.5 w-3.5 shrink-0 text-[var(--danger-text)]"
+          aria-hidden="true"
+        />
+      );
   }
 }
 
@@ -58,6 +74,8 @@ export function ProgressTicker({
   displayStatus,
   snapshot,
   fallbackSummary,
+  currentRound,
+  maxRounds,
 }: ProgressTickerProps) {
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -91,10 +109,21 @@ export function ProgressTicker({
     return null;
   }
 
+  const hasRoundProgress =
+    typeof currentRound === 'number' &&
+    typeof maxRounds === 'number' &&
+    maxRounds > 0 &&
+    currentRound > 0;
+  const roundPct = hasRoundProgress
+    ? Math.min(100, Math.max(4, Math.round((currentRound / maxRounds) * 100)))
+    : 0;
+
   return (
     <section
       aria-label="Review progress"
-      className="glass-panel rounded-2xl px-4 py-3 text-xs"
+      className={`glass-panel interactive-panel rounded-2xl px-4 py-3 text-xs ${
+        isBusy ? 'agent-active-ring' : ''
+      }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <div
@@ -103,16 +132,27 @@ export function ProgressTicker({
           className="flex min-w-0 flex-1 items-center gap-2"
         >
           {isBusy ? (
-            <Spinner size="sm" className="ui-text-accent" />
+            <span className="conclave-orbit-3d ui-text-accent" aria-hidden="true">
+              <span />
+              <span />
+            </span>
           ) : displayStatus === 'finished' ? (
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok-text)]" aria-hidden="true" />
+            <CheckCircle2
+              key="ticker-done"
+              className="animate-check-pop h-3.5 w-3.5 shrink-0 text-[var(--ok-text)]"
+              aria-hidden="true"
+            />
           ) : displayStatus === 'failed' || displayStatus === 'interrupted' || displayStatus === 'stopped' ? (
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--warn-text)]" aria-hidden="true" />
+            <AlertTriangle
+              key={`ticker-${displayStatus}`}
+              className="animate-warn-nudge h-3.5 w-3.5 shrink-0 text-[var(--warn-text)]"
+              aria-hidden="true"
+            />
           ) : (
             <Clock className="h-3.5 w-3.5 shrink-0 ui-text-muted" aria-hidden="true" />
           )}
 
-          <span className={`shrink-0 font-semibold ${badge.toneClass}`}>
+          <span className={`shrink-0 font-semibold transition-colors duration-150 ${badge.toneClass}`}>
             {snapshot.finalOutputActive ? 'Final plan' : badge.label}
           </span>
           <span aria-hidden="true" className="ui-text-muted shrink-0">·</span>
@@ -158,12 +198,28 @@ export function ProgressTicker({
         </div>
       </div>
 
+      {hasRoundProgress && (
+        <div
+          role="progressbar"
+          aria-label="Review round progress"
+          aria-valuenow={currentRound}
+          aria-valuemin={0}
+          aria-valuemax={maxRounds}
+          className="progress-track mt-2.5"
+        >
+          <div
+            className={`progress-fill ${isBusy ? 'progress-fill-active' : ''}`}
+            style={{ width: `${roundPct}%` }}
+          />
+        </div>
+      )}
+
       {visibleItems.length > 0 && (
         <ul className="glass-divider mt-2.5 space-y-1.5 border-t pt-2.5">
           {visibleItems.map((item) => (
             <li
               key={item.id}
-              className={`flex min-w-0 items-start gap-2 ${
+              className={`animate-notice-in flex min-w-0 items-start gap-2 transition-colors duration-200 ${
                 item.state === 'done'
                   ? 'ui-text-muted'
                   : item.state === 'problem'

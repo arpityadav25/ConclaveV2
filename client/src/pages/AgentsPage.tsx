@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Send, Trash2, X } from 'lucide-react';
 import type {
   AgentRecord,
+  AgentResearchPermission,
   ModelRecord,
   ProjectRecord,
   TagRecord,
@@ -16,6 +17,7 @@ import {
   removeAgent,
   updateAgent,
 } from '@/agents';
+import { isAgentResearchAllowed } from '@/engine';
 import {
   callModel,
   formatLocalResetTime,
@@ -28,6 +30,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { TeamPresetsSection } from '@/components/TeamPresetsSection';
 import { SuggestTeamPanel } from '@/components/SuggestTeamPanel';
 import { LoadingBlock, LoadingButton } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 
 interface AgentsPageProps {
   project: ProjectRecord | null;
@@ -58,6 +61,7 @@ interface SlotCardProps {
       model_id?: string | null;
       fallback_model_ids?: string[];
       fallback_mode?: 'manual' | 'all_models';
+      research_permission?: AgentResearchPermission;
     }
   ) => Promise<void>;
   onChangePrimaryModel: (agentId: string, modelId: string | null) => Promise<void>;
@@ -292,7 +296,12 @@ function SlotCard({
     : 'No model';
 
   return (
-    <section
+    <TiltCard
+      maxTilt={collapsed ? 5 : 2.2}
+      liftPx={collapsed ? 4 : 2}
+      scaleOnHover={collapsed ? 1.012 : 1.004}
+      flattenOnFocus={!collapsed}
+      role="region"
       aria-label={isOrchestrator ? 'Orchestrator slot' : `Agent slot: ${agent.name}`}
       className={`rounded-2xl ${collapsed ? 'px-5 py-3.5 sm:px-6' : 'p-5 sm:p-6'} ${
         isOrchestrator ? 'glass-panel-orchestrator' : 'glass-panel'
@@ -309,11 +318,11 @@ function SlotCard({
                 onClick={onToggleCollapse}
                 className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-[var(--text-primary)]"
               >
-                {collapsed ? (
-                  <ChevronRight className="h-4 w-4 shrink-0 ui-text-muted" aria-hidden="true" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 shrink-0 ui-text-muted" aria-hidden="true" />
-                )}
+                <ChevronRight
+                  className="chevron-rotate h-4 w-4 shrink-0 ui-text-muted"
+                  data-open={!collapsed}
+                  aria-hidden="true"
+                />
                 <span className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span className="text-xs font-medium ui-text-muted">
                     {slotTitleLabel}
@@ -532,6 +541,38 @@ function SlotCard({
                     {tagError}
                   </p>
                 )}
+              </div>
+
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor={`research-perm-${agent.id}`}
+                  className="mb-1 block text-xs font-medium ui-text-muted"
+                >
+                  Web research access
+                </label>
+                <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+                  <select
+                    id={`research-perm-${agent.id}`}
+                    value={agent.research_permission ?? 'role_default'}
+                    onChange={(e) =>
+                      void onUpdate(agent.id, {
+                        research_permission: e.target.value as AgentResearchPermission,
+                      })
+                    }
+                    className="glass-input w-full rounded-xl px-3 py-1.5 text-xs sm:w-auto"
+                  >
+                    <option value="role_default">Role default (research &amp; fact-check roles)</option>
+                    <option value="allow">Always allow searches</option>
+                    <option value="deny">Never allow searches</option>
+                  </select>
+                  <span className="text-[11px] ui-text-muted">
+                    {agent.research_permission === 'deny'
+                      ? 'Never allowed to run web searches, even when "All specialists" is selected.'
+                      : isAgentResearchAllowed(agent, 'tagged')
+                        ? 'Active when Web research is enabled for a review.'
+                        : 'Excluded in role-filtered runs unless switched to Always allow or All specialists.'}
+                  </span>
+                </div>
               </div>
             </div>
           )}
@@ -765,7 +806,7 @@ function SlotCard({
           )}
         </div>
       </div>
-    </section>
+    </TiltCard>
   );
 }
 
@@ -869,6 +910,7 @@ export function AgentsPage({
       model_id?: string | null;
       fallback_model_ids?: string[];
       fallback_mode?: 'manual' | 'all_models';
+      research_permission?: AgentResearchPermission;
     }
   ) {
     setPageError(null);

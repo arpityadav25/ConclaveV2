@@ -129,7 +129,11 @@ export function mergeSettingsForImportPure(
   const incomingKeysToKeep = incomingSettings.filter((s) => {
     if (!hasStage3 && s.key.startsWith(PROJECT_SCOPED_SETTING_PREFIXES.COLLAB_RUN)) return false;
     if (!hasTagSuggestions && s.key.startsWith(PROJECT_SCOPED_SETTING_PREFIXES.TAG_SUGGESTIONS)) return false;
-    if (s.key.startsWith(PROJECT_SCOPED_SETTING_PREFIXES.REQ_DRAFT_PERMISSION) && validProjectIds) {
+    if (
+      (s.key.startsWith(PROJECT_SCOPED_SETTING_PREFIXES.REQ_DRAFT_PERMISSION) ||
+        s.key.startsWith(PROJECT_SCOPED_SETTING_PREFIXES.PROJECT_MEMORY)) &&
+      validProjectIds
+    ) {
       const pid = extractProjectIdFromSettingKey(s.key);
       return pid !== null && validProjectIds.has(pid);
     }

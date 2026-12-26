@@ -19,13 +19,21 @@ import type {
   ModelTokenBreakdownEntry,
   RepairRetryInfo,
   RequirementRecord,
+  ResearchRequestItem,
+  ResearchRoleMode,
+  ResearchSourceRecord,
   RoundAgentOutputRecord,
   RoundRecord,
   RunEndReason,
   TagRecord,
 } from '@/db/types';
 import { changeAgentModel, listModelSwaps } from '@/agents';
-import { getLatestApprovedRequirements } from '@/orchestrator/requirements';
+import { activateRequirementsVersion, getLatestApprovedRequirements } from '@/orchestrator/requirements';
+import {
+  getProjectMemory,
+  refreshProjectMemoryFromRun,
+} from './projectMemory';
+import { projectMemorySettingKey } from '@/db';
 import { callModel, computeCooldownMs, isModelUsable } from '@/providers';
 import type { ProviderMessage } from '@/providers/types';
 import { getModelKey, isVaultUnlocked } from '@/vault';
@@ -138,6 +146,17 @@ import {
   renderAgentTurnTranscript,
 } from './validation';
 import { isProjectOperationLocked } from './locks';
+import {
+  DEFAULT_RESEARCH_MAX_PER_ROUND,
+  DEFAULT_RESEARCH_MAX_PER_RUN,
+  MAX_RESEARCH_REQUESTS_PER_TURN,
+  clampResearchConfig,
+  deduplicateAndAssignSourceIds,
+  executeResearchRequest,
+  generateTestResearchSources,
+  getRemainingResearchBudget,
+  isAgentResearchAllowed,
+} from './research';
 import {
   appendTickerEvent,
   clearProjectRunSnapshot,
@@ -622,14 +641,20 @@ async function recordFailedModelInRun(
 
 export async function evaluateRunPrerequisites(
   projectId: string,
-  testModeOverride?: boolean
+  testModeOverride?: boolean,
+  selectedRequirementsId?: string | null
 ): Promise<RunPrerequisiteReport> {
   const testMode = testModeOverride ?? (await getCollabTestMode());
-  const [approvedReq, agents, models] = await Promise.all([
-    getLatestApprovedRequirements(projectId),
+  const [selectedReq, agents, models] = await Promise.all([
+    selectedRequirementsId
+      ? db.requirements.get(selectedRequirementsId).then((rec) =>
+          rec && rec.project_id === projectId ? rec : undefined
+        )
+      : getLatestApprovedRequirements(projectId),
     db.agents.where('project_id').equals(projectId).toArray(),
     db.models.toArray(),
   ]);
+  const approvedReq = selectedReq;
 
   const orchestrator = agents.find((a) => a.kind === 'orchestrator') ?? null;
   const specialistAgents = agents
@@ -677,11 +702,15 @@ export async function evaluateRunPrerequisites(
   const checks: RunPrerequisiteReport['checks'] = [
     {
       id: 'approved_req',
-      label: 'Approved requirements',
+      label: 'Requirements brief',
       ok: reqOk,
       detail: approvedReq
-        ? `Version v${approvedReq.version} approved`
-        : 'Approve a requirements version on the Requirements page first.',
+        ? approvedReq.status === 'approved'
+          ? `Version v${approvedReq.version} active`
+          : approvedReq.status === 'superseded'
+            ? `Version v${approvedReq.version} selected (earlier version — will reactivate on start)`
+            : `Version v${approvedReq.version} selected (draft — approval required to start)`
+        : 'Approve or select a requirements version on the Requirements page first.',
     },
     {
       id: 'orchestrator_model',
@@ -730,31 +759,61 @@ export interface PreviewNextTurnResult {
   trim?: CollabContextTrimInfo;
 }
 
+export interface PreviewNextTurnOptions {
+  requirementsId?: string | null;
+  usePriorMemory?: boolean;
+  researchEnabled?: boolean;
+  researchRoleMode?: ResearchRoleMode;
+  researchMaxPerRun?: number;
+}
+
 /**
  * Builds the exact shared-memory context the next collaboration step would receive
  * (either the next agent turn or the coordinator summary update), returning token
  * estimates with ZERO API calls.
  */
-export async function previewNextTurn(projectId: string): Promise<PreviewNextTurnResult> {
-  const [state, prereq, rounds, ledger, tags, agentRulesRaw, orchPromptRaw] = await Promise.all([
-    getRunState(projectId),
-    evaluateRunPrerequisites(projectId),
-    listRounds(projectId),
-    listLedgerItems(projectId),
-    db.tags.toArray(),
-    getSetting(SETTING_KEYS.AGENT_RULES),
-    getSetting(SETTING_KEYS.ORCHESTRATOR_PROMPT),
-  ]);
-
+export async function previewNextTurn(
+  projectId: string,
+  options: PreviewNextTurnOptions = {}
+): Promise<PreviewNextTurnResult> {
+  const state = await getRunState(projectId);
   if (state.status === 'ended') {
     return {
       ok: false,
       error: 'This review has already ended. Start fresh or start a new review to preview the next step.',
     };
   }
+
+  const isActiveOrPaused = state.status === 'running' || state.status === 'paused';
+  const effectiveReqId =
+    isActiveOrPaused && state.approved_requirements_id
+      ? state.approved_requirements_id
+      : options.requirementsId ?? undefined;
+
+  const [prereq, rounds, ledger, tags, agentRulesRaw, orchPromptRaw, projectMem] =
+    await Promise.all([
+      evaluateRunPrerequisites(projectId, undefined, effectiveReqId),
+      listRounds(projectId),
+      listLedgerItems(projectId),
+      db.tags.toArray(),
+      getSetting(SETTING_KEYS.AGENT_RULES),
+      getSetting(SETTING_KEYS.ORCHESTRATOR_PROMPT),
+      !isActiveOrPaused && options.usePriorMemory !== false
+        ? getProjectMemory(projectId)
+        : Promise.resolve(null),
+    ]);
+
   if (!prereq.approvedReq) {
     return { ok: false, error: 'Approved requirements are required to preview a turn.' };
   }
+
+  const effectivePriorMemory = isActiveOrPaused
+    ? state.use_prior_memory
+      ? (state.prior_memory_snapshot ?? null)
+      : null
+    : options.usePriorMemory !== false && projectMem?.brief.trim()
+      ? projectMem.brief.trim()
+      : null;
 
   const activeRound =
     rounds.find((r) => r.status === 'in_progress') ?? null;
@@ -792,6 +851,7 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
       previousSummary: prevSummary,
       round: activeRound,
       contextWindow,
+      priorRunMemory: effectivePriorMemory,
     });
     if (!built.ok) {
       return { ok: false, error: built.error };
@@ -843,6 +903,27 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
       : undefined;
   const contextWindow = resolveContextWindow(model, prereq.testMode);
 
+  const effectiveResearchEnabled = isActiveOrPaused
+    ? Boolean(state.research_enabled)
+    : Boolean(options.researchEnabled);
+  const effectiveResearchRoleMode: ResearchRoleMode = isActiveOrPaused
+    ? (state.research_role_mode ?? 'tagged')
+    : (options.researchRoleMode ?? 'tagged');
+  const effectiveResearchMaxPerRun = isActiveOrPaused
+    ? (state.research_max_per_run ?? DEFAULT_RESEARCH_MAX_PER_RUN)
+    : (options.researchMaxPerRun ?? DEFAULT_RESEARCH_MAX_PER_RUN);
+  const agentCanResearch =
+    effectiveResearchEnabled &&
+    isAgentResearchAllowed(nextAgent, effectiveResearchRoleMode, prereq.readyAgents);
+  const researchBudgetRemaining = getRemainingResearchBudget({
+    enabled: effectiveResearchEnabled,
+    maxPerRun: effectiveResearchMaxPerRun,
+    maxPerRound: isActiveOrPaused ? state.research_max_per_round : undefined,
+    searchesUsedInRun: isActiveOrPaused ? (state.research_searches_used ?? 0) : 0,
+    searchesUsedInRound: isActiveOrPaused ? countRoundResearchSearchesUsed(activeRound) : 0,
+  });
+  const researchSources = isActiveOrPaused ? (state.research_sources ?? []) : [];
+
   const tagsById = new Map<string, TagRecord>(tags.map((t) => [t.id, t]));
   const built = isFocusedTurn
     ? buildFocusedPassContext({
@@ -856,6 +937,10 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
         roundNumber,
         maxRounds: state.max_rounds || 10,
         contextWindow,
+        researchEnabled: effectiveResearchEnabled,
+        agentCanResearch,
+        researchBudgetRemaining,
+        researchSources,
       })
     : buildAgentTurnContext({
         agent: nextAgent,
@@ -878,6 +963,11 @@ export async function previewNextTurn(projectId: string): Promise<PreviewNextTur
         contextWindow,
         phase: isCrossReview ? 'cross_review' : 'agent_turn',
         focusDirective: carriedFocusDirective,
+        priorRunMemory: effectivePriorMemory,
+        researchEnabled: effectiveResearchEnabled,
+        agentCanResearch,
+        researchBudgetRemaining,
+        researchSources,
       });
 
   if (!built.ok) {
@@ -949,6 +1039,159 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
     }, ms);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+function countRoundResearchSearchesUsed(round: RoundRecord | null | undefined): number {
+  if (!round) return 0;
+  let fromSources = 0;
+  if (round.research_sources?.length) {
+    const keys = new Set<string>();
+    for (const s of round.research_sources) {
+      keys.add(`${s.requested_by_agent_id ?? ''}:${s.retrieved_at}:${s.query ?? s.url}`);
+    }
+    fromSources = keys.size;
+  }
+  return Math.max(round.research_searches_count ?? 0, fromSources);
+}
+
+async function executeTurnResearchHop(params: {
+  projectId: string;
+  agent: AgentRecord;
+  round: RoundRecord;
+  state: CollabRunRecord;
+  requests: ResearchRequestItem[];
+  remainingBudget: number;
+  testMode: boolean;
+  signal: AbortSignal;
+  callbacks: RunnerCallbacks;
+}): Promise<{
+  round: RoundRecord;
+  state: CollabRunRecord;
+  addedCount: number;
+  executedCount: number;
+  discardedState?: CollabRunRecord | null;
+}> {
+  const cap = Math.max(0, Math.min(MAX_RESEARCH_REQUESTS_PER_TURN, params.remainingBudget));
+  const toExecute = params.requests.slice(0, cap);
+  if (toExecute.length === 0) {
+    return {
+      round: params.round,
+      state: params.state,
+      addedCount: 0,
+      executedCount: 0,
+    };
+  }
+
+  const researchKey = `research-r${params.round.number}-${params.agent.id}-${Date.now()}`;
+  await emitStatusAndTicker(
+    params.projectId,
+    `Round ${params.round.number}/${params.state.max_rounds} · ${params.agent.name} searching web sources...`,
+    `${params.agent.name} checking web sources (${toExecute.length})`,
+    'in_progress',
+    params.callbacks,
+    { key: researchKey, setLiveStatus: true }
+  );
+
+  const incomingSources: Array<Omit<ResearchSourceRecord, 'id'>> = [];
+  let executedCount = 0;
+  let lastError: string | null = null;
+  if (params.testMode) {
+    executedCount = toExecute.length;
+    const generated = generateTestResearchSources({
+      requests: toExecute,
+      agentId: params.agent.id,
+      agentName: params.agent.name,
+      roundNumber: params.round.number,
+      startingIndex: (params.state.research_sources?.length ?? 0) + 1,
+    });
+    incomingSources.push(...generated);
+  } else {
+    for (const req of toExecute) {
+      if (params.signal.aborted || stopRequests.has(params.projectId)) break;
+      executedCount += 1;
+      const res = await executeResearchRequest(req, {
+        agentId: params.agent.id,
+        agentName: params.agent.name,
+        roundNumber: params.round.number,
+        signal: params.signal,
+      });
+      if (res.ok && res.sources.length > 0) {
+        incomingSources.push(...res.sources);
+      } else if (!res.ok && res.error) {
+        lastError = res.error;
+      }
+    }
+  }
+
+  const prevRunSources = params.state.research_sources ?? [];
+  const nextRunSources = deduplicateAndAssignSourceIds(prevRunSources, incomingSources);
+  const newlyAdded = nextRunSources.slice(prevRunSources.length);
+  const nextRoundSearchCount = countRoundResearchSearchesUsed(params.round) + executedCount;
+  const nextRound: RoundRecord = {
+    ...params.round,
+    research_sources: [...(params.round.research_sources ?? []), ...newlyAdded],
+    research_searches_count: nextRoundSearchCount,
+  };
+
+  if (newlyAdded.length === 0 && lastError) {
+    const shortErr = lastError.length > 70 ? `${lastError.slice(0, 67)}...` : lastError;
+    markTickerItemState(
+      params.projectId,
+      researchKey,
+      'problem',
+      `${params.agent.name}: search error (${shortErr})`
+    );
+  } else {
+    markTickerItemState(
+      params.projectId,
+      researchKey,
+      'done',
+      newlyAdded.length > 0
+        ? `${params.agent.name}: found ${newlyAdded.length} source${newlyAdded.length === 1 ? '' : 's'}`
+        : `${params.agent.name}: no new sources found`
+    );
+  }
+
+  const nextState: CollabRunRecord = withPersistedTicker({
+    ...params.state,
+    research_searches_used: (params.state.research_searches_used ?? 0) + executedCount,
+    research_sources: nextRunSources,
+  });
+
+  let discardedState: CollabRunRecord | null = null;
+  await db.transaction('rw', [db.rounds, db.settings], async () => {
+    const freshRaw = await db.settings.get(collabRunSettingKey(params.projectId));
+    const fresh = parseStoredRunState(params.projectId, freshRaw?.value);
+    if (!fresh || fresh.status !== 'running' || stopRequests.has(params.projectId)) {
+      discardedState = fresh ?? createIdleRunState(params.projectId);
+      return;
+    }
+    await db.rounds.put(nextRound);
+    const now = Date.now();
+    await db.settings.put({
+      key: collabRunSettingKey(params.projectId),
+      value: JSON.stringify({ ...nextState, updated_at: now }),
+      updated_at: now,
+    });
+  });
+
+  if (discardedState) {
+    return {
+      round: params.round,
+      state: params.state,
+      addedCount: 0,
+      executedCount: 0,
+      discardedState,
+    };
+  }
+
+  await emitStoreUpdate(params.projectId, ['rounds', 'run_state'], params.callbacks);
+  return {
+    round: nextRound,
+    state: nextState,
+    addedCount: newlyAdded.length,
+    executedCount,
+  };
 }
 
 function collectAgentOwnOutputs(
@@ -1616,6 +1859,16 @@ async function finalizeRun(
   });
 
   if (resultState.status === 'ended') {
+    if (reason !== 'stopped_by_user') {
+      try {
+        await refreshProjectMemoryFromRun(state.project_id, {
+          testMode: resultState.test_mode,
+          useModel: false,
+        });
+      } catch {
+        // Non-fatal: never fail run finalization if rolling brief refresh encounters an issue
+      }
+    }
     const label =
       reason === 'stopped_by_user'
         ? 'Review stopped. Open items were saved under unresolved trade-offs.'
@@ -1671,7 +1924,10 @@ export async function stopCollaborationRun(projectId: string): Promise<CollabRun
   );
 }
 
-async function clearCollaborationData(projectId: string): Promise<void> {
+async function clearCollaborationData(
+  projectId: string,
+  options: { clearMemory?: boolean } = {}
+): Promise<void> {
   await db.transaction(
     'rw',
     [db.ledger_items, db.rounds, db.messages, db.model_swaps, db.final_outputs, db.settings],
@@ -1685,6 +1941,9 @@ async function clearCollaborationData(projectId: string): Promise<void> {
       await db.model_swaps.where('project_id').equals(projectId).delete();
       await db.final_outputs.where('project_id').equals(projectId).delete();
       await db.settings.delete(collabRunSettingKey(projectId));
+      if (options.clearMemory) {
+        await db.settings.delete(projectMemorySettingKey(projectId));
+      }
     }
   );
   clearProjectRunSnapshot(projectId);
@@ -1693,10 +1952,14 @@ async function clearCollaborationData(projectId: string): Promise<void> {
 /**
  * Resets ONLY this project's collaboration artifacts:
  * ledger_items, rounds, run record, model_swaps, final_outputs, and agent_discussion transcript messages.
- * Preserves project, agents, models, tags, orchestrator chat, files, and requirements.
+ * Preserves project, agents, models, tags, orchestrator chat, files, requirements,
+ * and (unless clearMemory is true) cross-run project memory.
  * Refuses while a loop is active in this tab or the project run lock is held elsewhere.
  */
-export async function resetCollaboration(projectId: string): Promise<void> {
+export async function resetCollaboration(
+  projectId: string,
+  options: { clearMemory?: boolean } = {}
+): Promise<void> {
   if (activeLoops.has(projectId) || startingProjects.has(projectId)) {
     throw new Error('Cannot reset collaboration while a run is active. Stop the run first.');
   }
@@ -1707,7 +1970,7 @@ export async function resetCollaboration(projectId: string): Promise<void> {
   const locked = await withProjectRunLock(projectId, async () => {
     pauseRequests.delete(projectId);
     stopRequests.delete(projectId);
-    await clearCollaborationData(projectId);
+    await clearCollaborationData(projectId, options);
     notifyProjectStoresChanged(projectId, [
       'run_state',
       'rounds',
@@ -1738,6 +2001,20 @@ export async function startCollaborationRun(
     autoDetectLenses?: boolean;
     testScenario?: CollabTestScenario;
     discardExisting?: boolean;
+    /** Optional specific requirements version ID (current, superseded, or draft) for this run. */
+    requirementsId?: string;
+    /** Must be true (from an explicit user click) when starting from an unapproved draft version. */
+    approveDraftOnStart?: boolean;
+    /** Whether to inject the project's cross-run rolling brief as non-binding context (defaults true when memory exists). */
+    usePriorMemory?: boolean;
+    /** Whether bounded live web research is enabled for this run. */
+    researchEnabled?: boolean;
+    /** Maximum web searches/page fetches allowed across the entire run (1..25). */
+    researchMaxPerRun?: number;
+    /** Maximum web searches/page fetches allowed per round. */
+    researchMaxPerRound?: number;
+    /** Whether only research/fact-check roles or all specialists can issue searches. */
+    researchRoleMode?: ResearchRoleMode;
   },
   callbacks: RunnerCallbacks = {}
 ): Promise<CollabRunRecord> {
@@ -1772,9 +2049,14 @@ export async function startCollaborationRun(
       }
 
       const testMode = await getCollabTestMode();
-      const prereq = await evaluateRunPrerequisites(projectId, testMode);
+      const prereq = await evaluateRunPrerequisites(projectId, testMode, options.requirementsId);
       if (!prereq.canStart || !prereq.approvedReq) {
         throw new Error(prereq.reasons.join(' ') || 'Prerequisites are not met.');
+      }
+      if (prereq.approvedReq.status === 'draft' && !options.approveDraftOnStart) {
+        throw new Error(
+          `Requirements version v${prereq.approvedReq.version} is a draft. Please approve it explicitly before starting a review.`
+        );
       }
 
       const scenario = testMode ? options.testScenario ?? 'early_exit' : null;
@@ -1831,9 +2113,25 @@ export async function startCollaborationRun(
           })
         : { lenses: limits.requiredLenses, autoAdded: [] as FocusedPassLens[] };
       const clampedMax = limits.maxRounds;
+      const existingMemory = await getProjectMemory(projectId);
+      const hasMemoryBrief = Boolean(existingMemory?.brief.trim());
+      const usePriorMemory =
+        options.usePriorMemory !== undefined ? options.usePriorMemory : hasMemoryBrief;
+      const priorMemorySnapshot =
+        usePriorMemory && hasMemoryBrief ? existingMemory!.brief.trim() : null;
+      const researchCfg = clampResearchConfig({
+        enabled: options.researchEnabled,
+        maxPerRun: options.researchMaxPerRun,
+        maxPerRound: options.researchMaxPerRound ?? DEFAULT_RESEARCH_MAX_PER_ROUND,
+        roleMode: options.researchRoleMode,
+      });
+
       pauseRequests.delete(projectId);
       stopRequests.delete(projectId);
-      await clearCollaborationData(projectId);
+      await clearCollaborationData(projectId, { clearMemory: false });
+      if (prereq.approvedReq.status !== 'approved') {
+        prereq.approvedReq = await activateRequirementsVersion(prereq.approvedReq.id, 'user');
+      }
 
       const now = Date.now();
       updateProjectRunSnapshot(
@@ -1874,6 +2172,14 @@ export async function startCollaborationRun(
         test_scenario: testMode ? options.testScenario ?? 'early_exit' : null,
         approved_requirements_id: prereq.approvedReq.id,
         approved_requirements_version: prereq.approvedReq.version,
+        use_prior_memory: usePriorMemory,
+        prior_memory_snapshot: priorMemorySnapshot,
+        research_enabled: researchCfg.enabled,
+        research_max_per_run: researchCfg.maxPerRun,
+        research_max_per_round: researchCfg.maxPerRound,
+        research_searches_used: 0,
+        research_role_mode: researchCfg.roleMode,
+        research_sources: [],
         tried_failed_models: {},
         interrupted: false,
         started_at: now,
@@ -1887,10 +2193,14 @@ export async function startCollaborationRun(
         resolvedLenses.lenses.length > 0
           ? `, lenses: ${resolvedLenses.lenses.join(', ')}${resolvedLenses.autoAdded.length > 0 ? ` (auto-added: ${resolvedLenses.autoAdded.join(', ')})` : ''}`
           : '';
+      const researchNote = researchCfg.enabled
+        ? `Web research: enabled (cap ${researchCfg.maxPerRun} searches/run, up to ${researchCfg.maxPerRound}/round; scope: ${researchCfg.roleMode === 'all' ? 'all specialists' : 'research & fact-check roles'}).`
+        : null;
       const kickoffLines = [
         `Collaboration run started (${depthLabel}: min ${limits.minRounds}, max ${clampedMax} rounds${budgetNote}${lensNote})${testMode ? ` · Developer Test Mode: ${initialState.test_scenario}` : ''}.`,
         `Approved Requirements: v${prereq.approvedReq.version} — ${prereq.approvedReq.content.project_overview.project_name}`,
         `Active agents (fixed order): ${prereq.readyAgents.map((a) => `${a.position}. ${a.name}`).join(', ')}.`,
+        ...(researchNote ? [researchNote] : []),
         ...(prereq.skippedAgents.length > 0
           ? [`Skipped agents: ${prereq.skippedAgents.map((s) => `${s.agent_name} (${s.reason})`).join('; ')}.`]
           : []),
@@ -2383,7 +2693,9 @@ async function executeCollaborationLoopInner(
           db.models.toArray(),
           listRounds(projectId),
           state.approved_requirements_id
-            ? db.requirements.get(state.approved_requirements_id)
+            ? db.requirements
+                .get(state.approved_requirements_id)
+                .then((rec) => (rec && rec.project_id === projectId ? rec : undefined))
             : getLatestApprovedRequirements(projectId),
         ]);
 
@@ -2597,6 +2909,19 @@ async function executeCollaborationLoopInner(
           const ownPreviousOutputs = collectAgentOwnOutputs(allRounds, round, agent.id, isCrossReview);
           const useFailoverStandIn =
             state.test_mode && isFailoverTestScenario(state.test_scenario);
+          const runResearchEnabled = Boolean(state.research_enabled);
+          const agentCanResearch =
+            runResearchEnabled &&
+            isAgentResearchAllowed(agent, state.research_role_mode ?? 'tagged', readyAgents);
+          let turnResearchBudget = agentCanResearch
+            ? getRemainingResearchBudget({
+                enabled: runResearchEnabled,
+                maxPerRun: state.research_max_per_run,
+                maxPerRound: state.research_max_per_round,
+                searchesUsedInRun: state.research_searches_used ?? 0,
+                searchesUsedInRound: countRoundResearchSearchesUsed(round),
+              })
+            : 0;
 
           let rawText = '';
           let tokensIn = 0;
@@ -2635,6 +2960,11 @@ async function executeCollaborationLoopInner(
               contextWindow: win,
               phase: isCrossReview ? 'cross_review' : 'agent_turn',
               focusDirective: carriedFocusDirective,
+              priorRunMemory: state.use_prior_memory ? (state.prior_memory_snapshot ?? null) : null,
+              researchEnabled: runResearchEnabled,
+              agentCanResearch: agentCanResearch && turnResearchBudget > 0,
+              researchBudgetRemaining: turnResearchBudget,
+              researchSources: state.research_sources ?? [],
               handoff: handoff
                 ? {
                     previousModelName: handoff.fromModelName,
@@ -2693,12 +3023,60 @@ async function executeCollaborationLoopInner(
               agentIndex: idx,
               ledger,
               phase: isCrossReview ? 'cross_review' : 'agent_turn',
+              researchEnabled: runResearchEnabled,
+              canResearch: agentCanResearch && turnResearchBudget > 0,
+              hasResearchSources: (state.research_sources?.length ?? 0) > 0,
             });
             rawText = simulated.rawText;
             tokensIn = simulated.tokensIn;
             tokensOut = simulated.tokensOut;
             latencyMs = simulated.latencyMs;
             modelUsedLabel = `Test Stand-In (${state.test_scenario ?? 'early_exit'})`;
+
+            const firstCheck = parseAndValidateAgentTurn(rawText, {
+              allowSignOff: isCrossReview,
+              allowResearchRequests: turnResearchBudget > 0,
+            });
+            if (
+              turnResearchBudget > 0 &&
+              firstCheck.ok &&
+              firstCheck.output.research_requests &&
+              firstCheck.output.research_requests.length > 0
+            ) {
+              const hopRes = await executeTurnResearchHop({
+                projectId,
+                agent,
+                round: round!,
+                state,
+                requests: firstCheck.output.research_requests,
+                remainingBudget: turnResearchBudget,
+                testMode: true,
+                signal,
+                callbacks,
+              });
+              if (hopRes.discardedState) return hopRes.discardedState;
+              round = hopRes.round;
+              state = hopRes.state;
+              turnResearchBudget = 0;
+
+              const sleptFollowUp = await sleepAbortable(60, signal);
+              if (!sleptFollowUp || stopRequests.has(projectId)) return getRunState(projectId);
+              const followUp = generateTestAgentResponse({
+                scenario: state.test_scenario ?? 'early_exit',
+                roundNumber: round.number,
+                agent,
+                agentIndex: idx,
+                ledger,
+                phase: isCrossReview ? 'cross_review' : 'agent_turn',
+                researchEnabled: runResearchEnabled,
+                canResearch: false,
+                hasResearchSources: (state.research_sources?.length ?? 0) > 0,
+              });
+              rawText = followUp.rawText;
+              tokensIn += followUp.tokensIn;
+              tokensOut += followUp.tokensOut;
+              latencyMs += followUp.latencyMs;
+            }
           } else {
             const canSwapGuard = async () => {
               if (signal.aborted || stopRequests.has(projectId)) return false;
@@ -2789,6 +3167,10 @@ async function executeCollaborationLoopInner(
                   maxRounds: state.max_rounds,
                   phase: isCrossReview ? 'cross_review' : 'agent_turn',
                   focusDirective: carriedFocusDirective,
+                  researchEnabled: runResearchEnabled,
+                  agentCanResearch: agentCanResearch && turnResearchBudget > 0,
+                  researchBudgetRemaining: turnResearchBudget,
+                  researchSources: state.research_sources ?? [],
                   handoff: {
                     previousModelName: handoff.fromModelName,
                     step: 'agent_turn',
@@ -2821,37 +3203,43 @@ async function executeCollaborationLoopInner(
               },
             });
 
-            const turnRetryRes = await executeWithTruncationRetries({
-              stepKind: 'agent_turn',
-              stepLabel: isCrossReview ? `${agent.name} cross-review` : `${agent.name} turn`,
-              agent: activeAgent,
-              initialModel: activeModel,
-              allowRetries: !state.test_mode,
-              isAborted: () => Boolean(signal.aborted || stopRequests.has(projectId)),
-              onStatus: (msg) => {
-                updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
-                safeCallStatus(callbacks.onStatus, msg);
-              },
-              onTicker: (label, tState, opts) => {
-                appendTickerEvent(projectId, label, tState, opts);
-              },
-              tickerKey: `trunc-r${round.number}-${agent.id}`,
-              invokeAttempt: async ({ agent: attemptAgent, model: attemptModel, maxTokens, thinkingEffort, disableFailover }) =>
-                callAgentModel(
-                  makeCommonCallOpts(attemptAgent, attemptModel, maxTokens, thinkingEffort, disableFailover)
-                ),
-            });
+            const runLiveTurnAttempt = async (allowResearchRequestsPass: boolean) => {
+              const retryRes = await executeWithTruncationRetries({
+                stepKind: 'agent_turn',
+                stepLabel: isCrossReview ? `${agent.name} cross-review` : `${agent.name} turn`,
+                agent: activeAgent,
+                initialModel: activeModel,
+                allowRetries: !state.test_mode,
+                isAborted: () => Boolean(signal.aborted || stopRequests.has(projectId)),
+                onStatus: (msg) => {
+                  updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                  safeCallStatus(callbacks.onStatus, msg);
+                },
+                onTicker: (label, tState, opts) => {
+                  appendTickerEvent(projectId, label, tState, opts);
+                },
+                tickerKey: `trunc-r${round!.number}-${agent.id}${allowResearchRequestsPass ? '' : '-followup'}`,
+                invokeAttempt: async ({ agent: attemptAgent, model: attemptModel, maxTokens, thinkingEffort, disableFailover }) =>
+                  callAgentModel(
+                    makeCommonCallOpts(attemptAgent, attemptModel, maxTokens, thinkingEffort, disableFailover)
+                  ),
+              });
+              return { retryRes, allowResearchRequestsPass };
+            };
 
-            if (turnRetryRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+            const firstPassOutcome = await runLiveTurnAttempt(turnResearchBudget > 0);
+            if (firstPassOutcome.retryRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
               return getRunState(projectId);
             }
-            if (turnRetryRes.kind === 'error') {
-              return pauseRunForWrapperResult(projectId, state, activeAgent, turnRetryRes.failure, callbacks, {
-                in: turnRetryRes.tokensIn,
-                out: turnRetryRes.tokensOut,
-                thinking: turnRetryRes.tokensThinking,
+            if (firstPassOutcome.retryRes.kind === 'error') {
+              return pauseRunForWrapperResult(projectId, state, activeAgent, firstPassOutcome.retryRes.failure, callbacks, {
+                in: tokensIn + firstPassOutcome.retryRes.tokensIn,
+                out: tokensOut + firstPassOutcome.retryRes.tokensOut,
+                thinking: tokensThinking + firstPassOutcome.retryRes.tokensThinking,
               });
             }
+
+            const turnRetryRes = firstPassOutcome.retryRes;
 
             activeAgent = turnRetryRes.agent;
             activeModel = turnRetryRes.model;
@@ -2893,183 +3281,274 @@ async function executeCollaborationLoopInner(
               : undefined;
 
             // Strict validation + ONE controlled repair retry (never run JSON repair on truncated/thought-only replies)
-            let isDuplicateCopy =
-              isCrossReview && isIdenticalCrossReviewCopy(rawText, firstPassTurn);
-            let isEmptyTurn = false;
-            let validation = parseAndValidateAgentTurn(rawText, {
-              allowSignOff: isCrossReview,
-              ownOpenObjectionIds,
-            });
-            if (validation.ok && isDuplicateCopy) {
-              validation = { ok: false, errors: [duplicateCopyError] };
-            } else if (validation.ok && isEmptyAgentTurn(validation.output)) {
-              isEmptyTurn = true;
-              validation = { ok: false, errors: [emptyTurnError] };
-            }
-            if (!validation.ok && !state.test_mode && activeModel && !wasTruncated && !thoughtOnly) {
-              const originalModelLabel = modelUsedLabel;
-              await emitStatusAndTicker(
-                projectId,
-                `Round ${round.number}/${state.max_rounds} · Repairing ${agent.name} ${isCrossReview ? 'cross-review ' : ''}JSON output...`,
-                `Repairing ${agent.name} ${isCrossReview ? 'cross-review' : 'reply'}`,
-                'waiting',
-                callbacks,
-                {
-                  key: isCrossReview
-                    ? `repair-cross-r${round.number}-${agent.id}`
-                    : `repair-r${round.number}-${agent.id}`,
-                  setLiveStatus: true,
-                }
-              );
-              const repairHeader = [
-                wrapUntrustedData('JSON Schema Validation Errors', `- ${validation.errors.join('\n- ')}`),
-                '',
-                isEmptyTurn
-                  ? isCrossReview
-                    ? 'Your previous response was empty. State your position on at least one open item or add a suggestion, include your "sign_off": { "verdict": "approve" | "object", "note": "..." }, and return ONLY valid JSON (no prose, no markdown fences).'
-                    : 'Your previous response was empty. State your position on at least one open item or add a suggestion, and return ONLY valid JSON matching the Collaboration Protocol schema (no prose, no markdown fences).'
-                  : isCrossReview
-                    ? isDuplicateCopy
-                      ? 'Your previous cross-review output copied your first-pass output verbatim. Respond directly to the OTHER agents\' points in this round (referencing specific ledger IDs or agent names/IDs), include your "sign_off": { "verdict": "approve" | "object", "note": "..." }, and return ONLY valid JSON (no prose, no markdown fences).'
-                      : 'Return ONLY corrected valid JSON matching the Collaboration Protocol and Cross-Review Protocol schema (including optional "sign_off": { "verdict": "approve" | "object", "note": "..." }; no prose, no markdown fences).'
-                    : 'Return ONLY corrected valid JSON matching the Collaboration Protocol schema (no prose, no markdown fences).',
-                '',
-              ].join('\n');
-              const repairBudget =
-                activeModel.provider_type === 'gemini'
-                  ? resolveOutputMaxTokens(GEMINI_AGENT_TURN_MAX_TOKENS, activeModel)
-                  : getEscalatedOutputMaxTokens(1_800, 1, activeModel);
-              const repairRes = await callAgentModel({
-                agent: activeAgent,
-                initialModel: activeModel,
-                round: round.number,
-                step: 'agent_turn',
-                temperature: 0,
-                maxTokens: repairBudget,
-                thinkingEffort: getThinkingEffortForAttempt(
-                  activeModel.provider_type,
-                  activeModel.model_id,
-                  0
-                ),
-                signal,
-                onStatus: (msg) => {
-                  updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
-                  safeCallStatus(callbacks.onStatus, msg);
-                },
-                onTicker: (label, tState, opts) => {
-                  appendTickerEvent(projectId, label, tState, opts);
-                },
-                buildRequest: (targetModel, handoff) => {
-                  const win = resolveContextWindow(targetModel, false);
-                  const sys = activeMessages[0]?.content ?? '';
-                  const handoffPrefix = handoff
-                    ? `Handoff notice: taking over ${activeAgent.name} from ${handoff.fromModelName} to repair round ${round!.number} output.\n\n`
-                    : '';
-                  const includeTurnContext = isDuplicateCopy || isEmptyTurn;
-                  const peerContextSuffix =
-                    includeTurnContext && activeMessages[1]?.content
-                      ? `${activeMessages[1].content}\n\n`
-                      : '';
-                  const fixedPrefix = `${handoffPrefix}${repairHeader}${peerContextSuffix}`;
-                  const maxRawChars = computeRepairRawCharLimit(win, sys, fixedPrefix);
-                  const wrappedRaw = wrapUntrustedData('Previous Output', rawText.slice(0, maxRawChars));
-                  return {
-                    ok: true as const,
-                    messages: [
-                      activeMessages[0],
-                      {
-                        role: 'user',
-                        content: `${fixedPrefix}${wrappedRaw}`,
-                      },
-                    ],
-                    brief: {
-                      estimated_tokens: Math.ceil((sys.length + fixedPrefix.length + wrappedRaw.length) / 4),
-                      context_window: win,
-                      trimmed_sections: rawText.length > maxRawChars ? ['truncated raw output quote'] : [],
-                    },
-                  };
-                },
-                getMinimumContextTokens: () =>
-                  Math.ceil(
-                    ((activeMessages[0]?.content ?? '').length +
-                      repairHeader.length +
-                      (isDuplicateCopy || isEmptyTurn ? (activeMessages[1]?.content ?? '').length : 0) +
-                      256) /
-                      4
-                  ),
-                canSwapGuard: async () => {
-                  if (signal.aborted || stopRequests.has(projectId)) return false;
-                  const fresh = await getRunState(projectId);
-                  return fresh.status === 'running';
-                },
-                getSwapState: async () => {
-                  const fresh = await getRunState(projectId);
-                  return {
-                    swapCount: fresh.swap_count ?? 0,
-                    confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
-                  };
-                },
-                getRunFailedModels: async () => (await getRunState(projectId)).tried_failed_models ?? {},
-                onModelFailedInRun: (mId, entry) => recordFailedModelInRun(projectId, mId, entry),
-                onSwap: async (event) => {
-                  modelsById.set(event.toModel.id, event.toModel);
-                  activeAgent = { ...activeAgent, model_id: event.toModel.id };
-                  agentsById.set(activeAgent.id, activeAgent);
-                  const next = await handleRunModelSwap(projectId, round!.number, 'agent_turn', event, callbacks);
-                  if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
-                },
-                deps: {
-                  hasModelKey: defaultHasModelKey,
-                  commitSwap: makeCommitRunModelSwap(projectId, round.number, 'agent_turn'),
-                  sleep: sleepAbortable,
-                },
-              });
-              if (repairRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
-                return getRunState(projectId);
-              }
-              if (repairRes.kind !== 'ok') {
-                return pauseRunForWrapperResult(projectId, state, activeAgent, repairRes, callbacks, {
-                  in: tokensIn,
-                  out: tokensOut,
-                  thinking: tokensThinking,
-                });
-              }
-              const repThinking = repairRes.result.usage.thinkingTokens ?? 0;
-              rawText = repairRes.result.text;
-              tokensIn += repairRes.result.usage.inputTokens;
-              tokensOut += repairRes.result.usage.outputTokens;
-              tokensThinking += repThinking;
-              lastTokensOut = repairRes.result.usage.outputTokens;
-              lastTokensThinking = repThinking;
-              lastBudgetUsed = repairBudget;
-              latencyMs += repairRes.result.latencyMs;
-              modelUsedLabel = repairRes.result.modelDisplayName;
-              wasTruncated = Boolean(repairRes.result.truncated);
-              repairInfo = {
-                original_model: originalModelLabel,
-                repair_model: repairRes.result.modelDisplayName,
-                reason: wasTruncated ? 'truncated' : 'invalid_json',
-              };
-              appendTokenBreakdown(
-                tokenBreakdown,
-                repairRes.result.modelDisplayName,
-                repairRes.result.usage.inputTokens,
-                repairRes.result.usage.outputTokens,
-                'repair',
-                repThinking
-              );
-              activeContextWindow = resolveContextWindow(repairRes.model, false);
-              isDuplicateCopy =
+            const validateAndMaybeRepair = async (allowResearchRequestsPass: boolean) => {
+              let isDup =
                 isCrossReview && isIdenticalCrossReviewCopy(rawText, firstPassTurn);
-              validation = parseAndValidateAgentTurn(rawText, {
+              let isEmp = false;
+              let val = parseAndValidateAgentTurn(rawText, {
                 allowSignOff: isCrossReview,
                 ownOpenObjectionIds,
+                allowResearchRequests: allowResearchRequestsPass,
               });
-              if (validation.ok && isDuplicateCopy) {
-                validation = { ok: false, errors: [duplicateCopyError] };
-              } else if (validation.ok && isEmptyAgentTurn(validation.output)) {
-                validation = { ok: false, errors: [emptyTurnError] };
+              if (val.ok && isDup) {
+                val = { ok: false, errors: [duplicateCopyError] };
+              } else if (
+                val.ok &&
+                isEmptyAgentTurn(val.output, {
+                  allowResearchRequestOnly: allowResearchRequestsPass,
+                })
+              ) {
+                isEmp = true;
+                val = { ok: false, errors: [emptyTurnError] };
               }
+              if (!val.ok && !state.test_mode && activeModel && !wasTruncated && !thoughtOnly) {
+                const originalModelLabel = modelUsedLabel;
+                await emitStatusAndTicker(
+                  projectId,
+                  `Round ${round!.number}/${state.max_rounds} · Repairing ${agent.name} ${isCrossReview ? 'cross-review ' : ''}JSON output...`,
+                  `Repairing ${agent.name} ${isCrossReview ? 'cross-review' : 'reply'}`,
+                  'waiting',
+                  callbacks,
+                  {
+                    key: isCrossReview
+                      ? `repair-cross-r${round!.number}-${agent.id}${allowResearchRequestsPass ? '' : '-followup'}`
+                      : `repair-r${round!.number}-${agent.id}${allowResearchRequestsPass ? '' : '-followup'}`,
+                    setLiveStatus: true,
+                  }
+                );
+                const repairHeader = [
+                  wrapUntrustedData('JSON Schema Validation Errors', `- ${val.errors.join('\n- ')}`),
+                  '',
+                  isEmp
+                    ? isCrossReview
+                      ? 'Your previous response was empty. State your position on at least one open item or add a suggestion, include your "sign_off": { "verdict": "approve" | "object", "note": "..." }, and return ONLY valid JSON (no prose, no markdown fences).'
+                      : 'Your previous response was empty. State your position on at least one open item or add a suggestion, and return ONLY valid JSON matching the Collaboration Protocol schema (no prose, no markdown fences).'
+                    : isCrossReview
+                      ? isDup
+                        ? 'Your previous cross-review output copied your first-pass output verbatim. Respond directly to the OTHER agents\' points in this round (referencing specific ledger IDs or agent names/IDs), include your "sign_off": { "verdict": "approve" | "object", "note": "..." }, and return ONLY valid JSON (no prose, no markdown fences).'
+                        : 'Return ONLY corrected valid JSON matching the Collaboration Protocol and Cross-Review Protocol schema (including optional "sign_off": { "verdict": "approve" | "object", "note": "..." }; no prose, no markdown fences).'
+                      : 'Return ONLY corrected valid JSON matching the Collaboration Protocol schema (no prose, no markdown fences).',
+                  '',
+                ].join('\n');
+                const repairBudget =
+                  activeModel.provider_type === 'gemini'
+                    ? resolveOutputMaxTokens(GEMINI_AGENT_TURN_MAX_TOKENS, activeModel)
+                    : getEscalatedOutputMaxTokens(1_800, 1, activeModel);
+                const repairRes = await callAgentModel({
+                  agent: activeAgent,
+                  initialModel: activeModel,
+                  round: round!.number,
+                  step: 'agent_turn',
+                  temperature: 0,
+                  maxTokens: repairBudget,
+                  thinkingEffort: getThinkingEffortForAttempt(
+                    activeModel.provider_type,
+                    activeModel.model_id,
+                    0
+                  ),
+                  signal,
+                  onStatus: (msg) => {
+                    updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                    safeCallStatus(callbacks.onStatus, msg);
+                  },
+                  onTicker: (label, tState, opts) => {
+                    appendTickerEvent(projectId, label, tState, opts);
+                  },
+                  buildRequest: (targetModel, handoff) => {
+                    const win = resolveContextWindow(targetModel, false);
+                    const sys = activeMessages[0]?.content ?? '';
+                    const handoffPrefix = handoff
+                      ? `Handoff notice: taking over ${activeAgent.name} from ${handoff.fromModelName} to repair round ${round!.number} output.\n\n`
+                      : '';
+                    const includeTurnContext = isDup || isEmp;
+                    const peerContextSuffix =
+                      includeTurnContext && activeMessages[1]?.content
+                        ? `${activeMessages[1].content}\n\n`
+                        : '';
+                    const fixedPrefix = `${handoffPrefix}${repairHeader}${peerContextSuffix}`;
+                    const maxRawChars = computeRepairRawCharLimit(win, sys, fixedPrefix);
+                    const wrappedRaw = wrapUntrustedData('Previous Output', rawText.slice(0, maxRawChars));
+                    return {
+                      ok: true as const,
+                      messages: [
+                        activeMessages[0],
+                        {
+                          role: 'user',
+                          content: `${fixedPrefix}${wrappedRaw}`,
+                        },
+                      ],
+                      brief: {
+                        estimated_tokens: Math.ceil((sys.length + fixedPrefix.length + wrappedRaw.length) / 4),
+                        context_window: win,
+                        trimmed_sections: rawText.length > maxRawChars ? ['truncated raw output quote'] : [],
+                      },
+                    };
+                  },
+                  getMinimumContextTokens: () =>
+                    Math.ceil(
+                      ((activeMessages[0]?.content ?? '').length +
+                        repairHeader.length +
+                        (isDup || isEmp ? (activeMessages[1]?.content ?? '').length : 0) +
+                        256) /
+                        4
+                    ),
+                  canSwapGuard: async () => {
+                    if (signal.aborted || stopRequests.has(projectId)) return false;
+                    const fresh = await getRunState(projectId);
+                    return fresh.status === 'running';
+                  },
+                  getSwapState: async () => {
+                    const fresh = await getRunState(projectId);
+                    return {
+                      swapCount: fresh.swap_count ?? 0,
+                      confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+                    };
+                  },
+                  getRunFailedModels: async () => (await getRunState(projectId)).tried_failed_models ?? {},
+                  onModelFailedInRun: (mId, entry) => recordFailedModelInRun(projectId, mId, entry),
+                  onSwap: async (event) => {
+                    modelsById.set(event.toModel.id, event.toModel);
+                    activeAgent = { ...activeAgent, model_id: event.toModel.id };
+                    agentsById.set(activeAgent.id, activeAgent);
+                    const next = await handleRunModelSwap(projectId, round!.number, 'agent_turn', event, callbacks);
+                    if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+                  },
+                  deps: {
+                    hasModelKey: defaultHasModelKey,
+                    commitSwap: makeCommitRunModelSwap(projectId, round!.number, 'agent_turn'),
+                    sleep: sleepAbortable,
+                  },
+                });
+                if (repairRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+                  return { kind: 'aborted' as const, state: await getRunState(projectId) };
+                }
+                if (repairRes.kind !== 'ok') {
+                  return {
+                    kind: 'paused' as const,
+                    state: await pauseRunForWrapperResult(projectId, state, activeAgent, repairRes, callbacks, {
+                      in: tokensIn,
+                      out: tokensOut,
+                      thinking: tokensThinking,
+                    }),
+                  };
+                }
+                const repThinking = repairRes.result.usage.thinkingTokens ?? 0;
+                rawText = repairRes.result.text;
+                tokensIn += repairRes.result.usage.inputTokens;
+                tokensOut += repairRes.result.usage.outputTokens;
+                tokensThinking += repThinking;
+                lastTokensOut = repairRes.result.usage.outputTokens;
+                lastTokensThinking = repThinking;
+                lastBudgetUsed = repairBudget;
+                latencyMs += repairRes.result.latencyMs;
+                modelUsedLabel = repairRes.result.modelDisplayName;
+                wasTruncated = Boolean(repairRes.result.truncated);
+                repairInfo = {
+                  original_model: originalModelLabel,
+                  repair_model: repairRes.result.modelDisplayName,
+                  reason: wasTruncated ? 'truncated' : 'invalid_json',
+                };
+                appendTokenBreakdown(
+                  tokenBreakdown,
+                  repairRes.result.modelDisplayName,
+                  repairRes.result.usage.inputTokens,
+                  repairRes.result.usage.outputTokens,
+                  'repair',
+                  repThinking
+                );
+                activeContextWindow = resolveContextWindow(repairRes.model, false);
+                isDup =
+                  isCrossReview && isIdenticalCrossReviewCopy(rawText, firstPassTurn);
+                val = parseAndValidateAgentTurn(rawText, {
+                  allowSignOff: isCrossReview,
+                  ownOpenObjectionIds,
+                  allowResearchRequests: allowResearchRequestsPass,
+                });
+                if (val.ok && isDup) {
+                  val = { ok: false, errors: [duplicateCopyError] };
+                } else if (
+                  val.ok &&
+                  isEmptyAgentTurn(val.output, {
+                    allowResearchRequestOnly: allowResearchRequestsPass,
+                  })
+                ) {
+                  val = { ok: false, errors: [emptyTurnError] };
+                }
+              }
+              return { kind: 'done' as const, validation: val };
+            };
+
+            const valOutcome1 = await validateAndMaybeRepair(turnResearchBudget > 0);
+            if (valOutcome1.kind !== 'done') return valOutcome1.state;
+            let validation = valOutcome1.validation;
+
+            if (
+              turnResearchBudget > 0 &&
+              validation.ok &&
+              validation.output.research_requests &&
+              validation.output.research_requests.length > 0
+            ) {
+              const hopRes = await executeTurnResearchHop({
+                projectId,
+                agent: activeAgent,
+                round: round!,
+                state,
+                requests: validation.output.research_requests,
+                remainingBudget: turnResearchBudget,
+                testMode: Boolean(useFailoverStandIn),
+                signal,
+                callbacks,
+              });
+              if (hopRes.discardedState) return hopRes.discardedState;
+              round = hopRes.round;
+              state = hopRes.state;
+              turnResearchBudget = 0;
+
+              const followUpOutcome = await runLiveTurnAttempt(false);
+              if (
+                followUpOutcome.retryRes.kind === 'aborted' ||
+                signal.aborted ||
+                stopRequests.has(projectId)
+              ) {
+                return getRunState(projectId);
+              }
+              if (followUpOutcome.retryRes.kind === 'error') {
+                return pauseRunForWrapperResult(
+                  projectId,
+                  state,
+                  activeAgent,
+                  followUpOutcome.retryRes.failure,
+                  callbacks,
+                  {
+                    in: tokensIn + followUpOutcome.retryRes.tokensIn,
+                    out: tokensOut + followUpOutcome.retryRes.tokensOut,
+                    thinking: tokensThinking + followUpOutcome.retryRes.tokensThinking,
+                  }
+                );
+              }
+              const fRes = followUpOutcome.retryRes;
+              activeAgent = fRes.agent;
+              activeModel = fRes.model;
+              agentsById.set(activeAgent.id, activeAgent);
+              rawText = fRes.rawText;
+              tokensIn += fRes.tokensIn;
+              tokensOut += fRes.tokensOut;
+              tokensThinking += fRes.tokensThinking;
+              latencyMs += fRes.latencyMs;
+              modelUsedLabel = fRes.modelUsedLabel;
+              wasTruncated = fRes.wasTruncated;
+              thoughtOnly = fRes.thoughtOnly;
+              lastBudgetUsed = fRes.budgetUsed;
+              lastTokensOut = fRes.lastTokensOut;
+              lastTokensThinking = fRes.lastTokensThinking;
+              tokenBreakdown = [...tokenBreakdown, ...fRes.tokenBreakdown];
+
+              if (signal.aborted || stopRequests.has(projectId)) {
+                return getRunState(projectId);
+              }
+              const valOutcome2 = await validateAndMaybeRepair(false);
+              if (valOutcome2.kind !== 'done') return valOutcome2.state;
+              validation = valOutcome2.validation;
             }
             void activeContextWindow;
 
@@ -3210,6 +3689,7 @@ async function executeCollaborationLoopInner(
           let testValidation = parseAndValidateAgentTurn(rawText, {
             allowSignOff: isCrossReview,
             ownOpenObjectionIds,
+            allowResearchRequests: false,
           });
           if (
             testValidation.ok &&
@@ -3222,7 +3702,10 @@ async function executeCollaborationLoopInner(
                 'Cross-review output is identical to your first-pass output for this round. You must independently respond to the other agents\' points from this round (referencing specific ledger IDs or agent names/IDs) and include your "sign_off" verdict ("approve" | "object").',
               ],
             };
-          } else if (testValidation.ok && isEmptyAgentTurn(testValidation.output)) {
+          } else if (
+            testValidation.ok &&
+            isEmptyAgentTurn(testValidation.output, { allowResearchRequestOnly: false })
+          ) {
             testValidation = {
               ok: false,
               errors: [
@@ -3486,6 +3969,20 @@ async function executeCollaborationLoopInner(
           let lastTokensOut = 0;
           let lastTokensThinking = 0;
 
+          const runResearchEnabledFocused = Boolean(state.research_enabled);
+          const agentCanResearchFocused =
+            runResearchEnabledFocused &&
+            isAgentResearchAllowed(agent, state.research_role_mode ?? 'tagged', readyAgents);
+          let focusedResearchBudget = agentCanResearchFocused
+            ? getRemainingResearchBudget({
+                enabled: runResearchEnabledFocused,
+                maxPerRun: state.research_max_per_run,
+                maxPerRound: state.research_max_per_round,
+                searchesUsedInRun: state.research_searches_used ?? 0,
+                searchesUsedInRound: countRoundResearchSearchesUsed(round),
+              })
+            : 0;
+
           const buildFocusedForModel = (
             targetModel: ModelRecord | null,
             handoff: CallAgentModelHandoff | null
@@ -3502,6 +3999,10 @@ async function executeCollaborationLoopInner(
               roundNumber: round!.number,
               maxRounds: state.max_rounds,
               contextWindow: win,
+              researchEnabled: runResearchEnabledFocused,
+              agentCanResearch: agentCanResearchFocused && focusedResearchBudget > 0,
+              researchBudgetRemaining: focusedResearchBudget,
+              researchSources: state.research_sources ?? [],
               handoff: handoff
                 ? {
                     previousModelName: handoff.fromModelName,
@@ -3696,10 +4197,11 @@ async function executeCollaborationLoopInner(
                     .map((item) => [item.id, item.text])
                 )
               : undefined;
-          const focusedValidationOpts = {
+          const buildFocusedValidationOpts = (allowResearchRequestsPass: boolean) => ({
             allowSignOff: false,
             isFocusedPass: true,
             focusedLens: lens,
+            allowResearchRequests: allowResearchRequestsPass,
             ...(coverageRequirementParts !== undefined
               ? { requirementParts: coverageRequirementParts }
               : {}),
@@ -3709,37 +4211,236 @@ async function executeCollaborationLoopInner(
             ...(coverageLedgerTextById !== undefined
               ? { ledgerTextById: coverageLedgerTextById }
               : {}),
+          });
+
+          const repairFocusedIfNeeded = async (allowResearchRequestsPass: boolean) => {
+            const opts = buildFocusedValidationOpts(allowResearchRequestsPass);
+            let val = parseAndValidateAgentTurn(rawText, opts);
+            if (!val.ok && !state.test_mode && activeModel && !wasTruncated && !thoughtOnly) {
+              const originalModelLabel = modelUsedLabel;
+              const repairSchemaNote =
+                lens === 'coverage'
+                  ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: compare R1..Rn against the accepted ledger items/plan (NOT a finished deliverable draft — no draft exists yet) and include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string, "note"?: string }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs AND include a verbatim "evidence" quote (max 20 words) from one cited item sharing a key word with the requirement part; "partial"/"not_covered" entries may omit proposals (the engine creates gap proposals automatically) and do not include objections; "no_findings" is derived by the engine from the entries (no "sign_off", no prose, no markdown fences).'
+                  : 'Return ONLY corrected valid JSON matching the Focused Pass Protocol schema: either at least one objection or proposal, OR "no_findings": true (no "sign_off", no prose, no markdown fences). Each objection MUST be { "target": "requirements" | "<ledger-id>", "text": "<concise objection>", "severity": "low" | "medium" | "high" | "critical", "evidence": "<concrete evidence>", "fix": "<concrete fix>", "repeats": null } — the "text" field is required (do NOT use "description" or omit "text").';
+              const repairHeader = [
+                wrapUntrustedData('JSON Schema Validation Errors', `- ${val.errors.join('\n- ')}`),
+                '',
+                repairSchemaNote,
+                '',
+              ].join('\n');
+              const repairBudget =
+                activeModel.provider_type === 'gemini'
+                  ? resolveOutputMaxTokens(GEMINI_AGENT_TURN_MAX_TOKENS, activeModel)
+                  : getEscalatedOutputMaxTokens(1_800, 1, activeModel);
+              const repairRes = await callAgentModel({
+                agent: activeAgent,
+                initialModel: activeModel,
+                round: round!.number,
+                step: 'agent_turn',
+                temperature: 0,
+                maxTokens: repairBudget,
+                thinkingEffort: getThinkingEffortForAttempt(
+                  activeModel.provider_type,
+                  activeModel.model_id,
+                  0
+                ),
+                signal,
+                onStatus: (msg) => {
+                  updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                  safeCallStatus(callbacks.onStatus, msg);
+                },
+                onTicker: (label, tState, optsTicker) => {
+                  appendTickerEvent(projectId, label, tState, optsTicker);
+                },
+                buildRequest: (targetModel) => {
+                  const win = resolveContextWindow(targetModel, false);
+                  const sys = activeMessages[0]?.content ?? '';
+                  const maxRawChars = computeRepairRawCharLimit(win, sys, repairHeader);
+                  const wrappedRaw = wrapUntrustedData('Previous Output', rawText.slice(0, maxRawChars));
+                  return {
+                    ok: true as const,
+                    messages: [
+                      activeMessages[0],
+                      { role: 'user', content: `${repairHeader}${wrappedRaw}` },
+                    ],
+                    brief: {
+                      estimated_tokens: Math.ceil((sys.length + repairHeader.length + wrappedRaw.length) / 4),
+                      context_window: win,
+                      trimmed_sections: rawText.length > maxRawChars ? ['truncated raw output quote'] : [],
+                    },
+                  };
+                },
+                getMinimumContextTokens: () => 256,
+                canSwapGuard: async () => {
+                  if (signal.aborted || stopRequests.has(projectId)) return false;
+                  const fresh = await getRunState(projectId);
+                  return fresh.status === 'running';
+                },
+                getSwapState: async () => {
+                  const fresh = await getRunState(projectId);
+                  return {
+                    swapCount: fresh.swap_count ?? 0,
+                    confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+                  };
+                },
+                getRunFailedModels: async () => (await getRunState(projectId)).tried_failed_models ?? {},
+                onModelFailedInRun: (mId, entry) => recordFailedModelInRun(projectId, mId, entry),
+                onSwap: async (event) => {
+                  modelsById.set(event.toModel.id, event.toModel);
+                  activeAgent = { ...activeAgent, model_id: event.toModel.id };
+                  agentsById.set(activeAgent.id, activeAgent);
+                  const next = await handleRunModelSwap(projectId, round!.number, 'agent_turn', event, callbacks);
+                  if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+                },
+                deps: {
+                  hasModelKey: defaultHasModelKey,
+                  commitSwap: makeCommitRunModelSwap(projectId, round!.number, 'agent_turn'),
+                  sleep: sleepAbortable,
+                },
+              });
+              if (repairRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+                return { kind: 'aborted' as const, state: await getRunState(projectId) };
+              }
+              if (repairRes.kind !== 'ok') {
+                return {
+                  kind: 'paused' as const,
+                  state: await pauseRunForWrapperResult(projectId, state, activeAgent, repairRes, callbacks, {
+                    in: tokensIn,
+                    out: tokensOut,
+                    thinking: tokensThinking,
+                  }),
+                };
+              }
+              const repThinking = repairRes.result.usage.thinkingTokens ?? 0;
+              rawText = repairRes.result.text;
+              tokensIn += repairRes.result.usage.inputTokens;
+              tokensOut += repairRes.result.usage.outputTokens;
+              tokensThinking += repThinking;
+              lastTokensOut = repairRes.result.usage.outputTokens;
+              lastTokensThinking = repThinking;
+              lastBudgetUsed = repairBudget;
+              latencyMs += repairRes.result.latencyMs;
+              modelUsedLabel = repairRes.result.modelDisplayName;
+              wasTruncated = Boolean(repairRes.result.truncated);
+              repairInfo = {
+                original_model: originalModelLabel,
+                repair_model: repairRes.result.modelDisplayName,
+                reason: wasTruncated ? 'truncated' : 'invalid_json',
+              };
+              appendTokenBreakdown(
+                tokenBreakdown,
+                repairRes.result.modelDisplayName,
+                repairRes.result.usage.inputTokens,
+                repairRes.result.usage.outputTokens,
+                'repair',
+                repThinking
+              );
+              val = parseAndValidateAgentTurn(rawText, opts);
+            }
+            return { kind: 'done' as const, validation: val };
           };
-          let validation = parseAndValidateAgentTurn(rawText, focusedValidationOpts);
-          if (!validation.ok && !state.test_mode && activeModel && !wasTruncated && !thoughtOnly) {
-            const originalModelLabel = modelUsedLabel;
-            const repairSchemaNote =
-              lens === 'coverage'
-                ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: compare R1..Rn against the accepted ledger items/plan (NOT a finished deliverable draft — no draft exists yet) and include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string, "note"?: string }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs AND include a verbatim "evidence" quote (max 20 words) from one cited item sharing a key word with the requirement part; "partial"/"not_covered" entries may omit proposals (the engine creates gap proposals automatically) and do not include objections; "no_findings" is derived by the engine from the entries (no "sign_off", no prose, no markdown fences).'
-                : 'Return ONLY corrected valid JSON matching the Focused Pass Protocol schema: either at least one objection or proposal, OR "no_findings": true (no "sign_off", no prose, no markdown fences). Each objection MUST be { "target": "requirements" | "<ledger-id>", "text": "<concise objection>", "severity": "low" | "medium" | "high" | "critical", "evidence": "<concrete evidence>", "fix": "<concrete fix>", "repeats": null } — the "text" field is required (do NOT use "description" or omit "text").';
-            const repairHeader = [
-              wrapUntrustedData('JSON Schema Validation Errors', `- ${validation.errors.join('\n- ')}`),
-              '',
-              repairSchemaNote,
-              '',
-            ].join('\n');
-            const repairBudget =
-              activeModel.provider_type === 'gemini'
-                ? resolveOutputMaxTokens(GEMINI_AGENT_TURN_MAX_TOKENS, activeModel)
-                : getEscalatedOutputMaxTokens(1_800, 1, activeModel);
-            const repairRes = await callAgentModel({
+
+          const focusedOutcome1 = await repairFocusedIfNeeded(focusedResearchBudget > 0);
+          if (focusedOutcome1.kind !== 'done') return focusedOutcome1.state;
+          let validation = focusedOutcome1.validation;
+
+          if (
+            !state.test_mode &&
+            focusedResearchBudget > 0 &&
+            validation.ok &&
+            validation.output.research_requests &&
+            validation.output.research_requests.length > 0
+          ) {
+            const hopRes = await executeTurnResearchHop({
+              projectId,
+              agent: activeAgent,
+              round: round!,
+              state,
+              requests: validation.output.research_requests,
+              remainingBudget: focusedResearchBudget,
+              testMode: false,
+              signal,
+              callbacks,
+            });
+            if (hopRes.discardedState) return hopRes.discardedState;
+            round = hopRes.round;
+            state = hopRes.state;
+            focusedResearchBudget = 0;
+
+            const canSwapGuard = async () => {
+              if (signal.aborted || stopRequests.has(projectId)) return false;
+              const fresh = await getRunState(projectId);
+              return fresh.status === 'running';
+            };
+            const getSwapState = async () => {
+              const fresh = await getRunState(projectId);
+              return {
+                swapCount: fresh.swap_count ?? 0,
+                confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
+              };
+            };
+            const makeFocusedFollowUpOpts = (
+              targetAgent: AgentRecord,
+              targetModel: ModelRecord | null,
+              maxTok: number,
+              thinkingEffort?: import('@/providers/types').ThinkingEffort,
+              disableFailover = false
+            ) => ({
+              agent: targetAgent,
+              initialModel: targetModel,
+              round: round!.number,
+              step: 'agent_turn' as const,
+              temperature: 0.3,
+              maxTokens: resolveOutputMaxTokens(maxTok, targetModel),
+              ...(thinkingEffort ? { thinkingEffort } : {}),
+              ...(disableFailover ? { disableFailover: true } : {}),
+              signal,
+              onStatus: (msg: string) => {
+                updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
+                safeCallStatus(callbacks.onStatus, msg);
+              },
+              onTicker: (label: string, tState: import('@/db/types').CollabTickerState, opts?: { key?: string; setLiveStatus?: boolean }) => {
+                appendTickerEvent(projectId, label, tState, opts);
+              },
+              buildRequest: (m: ModelRecord, handoff: CallAgentModelHandoff | null) => {
+                const b = buildFocusedForModel(m, handoff);
+                if (b.ok) activeMessages = b.messages;
+                return b;
+              },
+              getMinimumContextTokens: () => 256,
+              canSwapGuard: disableFailover ? undefined : canSwapGuard,
+              getSwapState: disableFailover ? undefined : getSwapState,
+              getRunFailedModels: disableFailover
+                ? undefined
+                : async () => (await getRunState(projectId)).tried_failed_models ?? {},
+              onModelFailedInRun: disableFailover
+                ? undefined
+                : (mId: string, entry: RunFailedModelEntry) =>
+                    recordFailedModelInRun(projectId, mId, entry),
+              onSwap: async (event: Parameters<NonNullable<Parameters<typeof callAgentModel>[0]['onSwap']>>[0]) => {
+                modelsById.set(event.toModel.id, event.toModel);
+                activeAgent = event.swap.agent_id === activeAgent.id
+                  ? { ...activeAgent, model_id: event.toModel.id }
+                  : activeAgent;
+                agentsById.set(activeAgent.id, activeAgent);
+                const next = await handleRunModelSwap(projectId, round!.number, 'agent_turn', event, callbacks);
+                if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
+              },
+              deps: {
+                invokeModel: callModel,
+                hasModelKey: defaultHasModelKey,
+                commitSwap: makeCommitRunModelSwap(projectId, round!.number, 'agent_turn'),
+                sleep: sleepAbortable,
+              },
+            });
+
+            const followUpRetry = await executeWithTruncationRetries({
+              stepKind: 'agent_turn',
+              stepLabel: `${agent.name} focused pass (${lens})`,
               agent: activeAgent,
               initialModel: activeModel,
-              round: round.number,
-              step: 'agent_turn',
-              temperature: 0,
-              maxTokens: repairBudget,
-              thinkingEffort: getThinkingEffortForAttempt(
-                activeModel.provider_type,
-                activeModel.model_id,
-                0
-              ),
-              signal,
+              allowRetries: true,
+              isAborted: () => Boolean(signal.aborted || stopRequests.has(projectId)),
               onStatus: (msg) => {
                 updateProjectRunSnapshot(projectId, { liveStatus: msg, lastActivityAt: Date.now() }, []);
                 safeCallStatus(callbacks.onStatus, msg);
@@ -3747,87 +4448,46 @@ async function executeCollaborationLoopInner(
               onTicker: (label, tState, opts) => {
                 appendTickerEvent(projectId, label, tState, opts);
               },
-              buildRequest: (targetModel) => {
-                const win = resolveContextWindow(targetModel, false);
-                const sys = activeMessages[0]?.content ?? '';
-                const maxRawChars = computeRepairRawCharLimit(win, sys, repairHeader);
-                const wrappedRaw = wrapUntrustedData('Previous Output', rawText.slice(0, maxRawChars));
-                return {
-                  ok: true as const,
-                  messages: [
-                    activeMessages[0],
-                    { role: 'user', content: `${repairHeader}${wrappedRaw}` },
-                  ],
-                  brief: {
-                    estimated_tokens: Math.ceil((sys.length + repairHeader.length + wrappedRaw.length) / 4),
-                    context_window: win,
-                    trimmed_sections: rawText.length > maxRawChars ? ['truncated raw output quote'] : [],
-                  },
-                };
-              },
-              getMinimumContextTokens: () => 256,
-              canSwapGuard: async () => {
-                if (signal.aborted || stopRequests.has(projectId)) return false;
-                const fresh = await getRunState(projectId);
-                return fresh.status === 'running';
-              },
-              getSwapState: async () => {
-                const fresh = await getRunState(projectId);
-                return {
-                  swapCount: fresh.swap_count ?? 0,
-                  confirmedAtCount: fresh.thrash_confirmed_at_count ?? 0,
-                };
-              },
-              getRunFailedModels: async () => (await getRunState(projectId)).tried_failed_models ?? {},
-              onModelFailedInRun: (mId, entry) => recordFailedModelInRun(projectId, mId, entry),
-              onSwap: async (event) => {
-                modelsById.set(event.toModel.id, event.toModel);
-                activeAgent = { ...activeAgent, model_id: event.toModel.id };
-                agentsById.set(activeAgent.id, activeAgent);
-                const next = await handleRunModelSwap(projectId, round!.number, 'agent_turn', event, callbacks);
-                if (next) state = { ...state, swap_count: next.swap_count, last_swap_notice: next.last_swap_notice };
-              },
-              deps: {
-                hasModelKey: defaultHasModelKey,
-                commitSwap: makeCommitRunModelSwap(projectId, round.number, 'agent_turn'),
-                sleep: sleepAbortable,
-              },
+              tickerKey: `trunc-focus-r${round.number}-${agent.id}-followup`,
+              invokeAttempt: async ({ agent: attemptAgent, model: attemptModel, maxTokens, thinkingEffort, disableFailover }) =>
+                callAgentModel(
+                  makeFocusedFollowUpOpts(attemptAgent, attemptModel, maxTokens, thinkingEffort, disableFailover)
+                ),
             });
-            if (repairRes.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
+
+            if (followUpRetry.kind === 'aborted' || signal.aborted || stopRequests.has(projectId)) {
               return getRunState(projectId);
             }
-            if (repairRes.kind !== 'ok') {
-              return pauseRunForWrapperResult(projectId, state, activeAgent, repairRes, callbacks, {
-                in: tokensIn,
-                out: tokensOut,
-                thinking: tokensThinking,
+            if (followUpRetry.kind === 'error') {
+              return pauseRunForWrapperResult(projectId, state, activeAgent, followUpRetry.failure, callbacks, {
+                in: tokensIn + followUpRetry.tokensIn,
+                out: tokensOut + followUpRetry.tokensOut,
+                thinking: tokensThinking + followUpRetry.tokensThinking,
               });
             }
-            const repThinking = repairRes.result.usage.thinkingTokens ?? 0;
-            rawText = repairRes.result.text;
-            tokensIn += repairRes.result.usage.inputTokens;
-            tokensOut += repairRes.result.usage.outputTokens;
-            tokensThinking += repThinking;
-            lastTokensOut = repairRes.result.usage.outputTokens;
-            lastTokensThinking = repThinking;
-            lastBudgetUsed = repairBudget;
-            latencyMs += repairRes.result.latencyMs;
-            modelUsedLabel = repairRes.result.modelDisplayName;
-            wasTruncated = Boolean(repairRes.result.truncated);
-            repairInfo = {
-              original_model: originalModelLabel,
-              repair_model: repairRes.result.modelDisplayName,
-              reason: wasTruncated ? 'truncated' : 'invalid_json',
-            };
-            appendTokenBreakdown(
-              tokenBreakdown,
-              repairRes.result.modelDisplayName,
-              repairRes.result.usage.inputTokens,
-              repairRes.result.usage.outputTokens,
-              'repair',
-              repThinking
-            );
-            validation = parseAndValidateAgentTurn(rawText, focusedValidationOpts);
+
+            activeAgent = followUpRetry.agent;
+            activeModel = followUpRetry.model;
+            agentsById.set(activeAgent.id, activeAgent);
+            rawText = followUpRetry.rawText;
+            tokensIn += followUpRetry.tokensIn;
+            tokensOut += followUpRetry.tokensOut;
+            tokensThinking += followUpRetry.tokensThinking;
+            latencyMs += followUpRetry.latencyMs;
+            modelUsedLabel = followUpRetry.modelUsedLabel;
+            wasTruncated = followUpRetry.wasTruncated;
+            thoughtOnly = followUpRetry.thoughtOnly;
+            lastBudgetUsed = followUpRetry.budgetUsed;
+            lastTokensOut = followUpRetry.lastTokensOut;
+            lastTokensThinking = followUpRetry.lastTokensThinking;
+            tokenBreakdown = [...tokenBreakdown, ...followUpRetry.tokenBreakdown];
+
+            if (signal.aborted || stopRequests.has(projectId)) {
+              return getRunState(projectId);
+            }
+            const focusedOutcome2 = await repairFocusedIfNeeded(false);
+            if (focusedOutcome2.kind !== 'done') return focusedOutcome2.state;
+            validation = focusedOutcome2.validation;
           }
 
           const finalValidationError = validation.ok
@@ -4241,6 +4901,7 @@ async function executeCollaborationLoopInner(
             previousSummary: prevRound?.summary ?? '',
             round: round!,
             contextWindow: win,
+            priorRunMemory: state.use_prior_memory ? (state.prior_memory_snapshot ?? null) : null,
             handoff: handoff
               ? {
                   previousModelName: handoff.fromModelName,

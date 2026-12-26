@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowUpRight,
+  Check,
+  Copy,
   Download,
   FileText,
   FileUp,
@@ -129,11 +131,14 @@ export function OrchestratorChatPage({
   const [promotingFileId, setPromotingFileId] = useState<string | null>(null);
   const [deletingFile, setDeletingFile] = useState(false);
   const [cancellingCall, setCancellingCall] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
   const attachFileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesFeedRef = useRef<HTMLDivElement | null>(null);
   const prevMessageCountRef = useRef<number>(0);
+  const initialMessageIdsRef = useRef<Set<string>>(new Set());
+  const copyTimerRef = useRef<number | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const loadSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -149,6 +154,10 @@ export function OrchestratorChatPage({
       callAbortRef.current = null;
       draftAbortRef.current?.abort();
       draftAbortRef.current = null;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -178,6 +187,9 @@ export function OrchestratorChatPage({
           getDraftPermission(projectId),
         ]);
         if (loadSeqRef.current !== seq) return;
+        if (!options.silent) {
+          initialMessageIdsRef.current = new Set(msgs.map((m) => m.id));
+        }
         setMessages(msgs);
         setFiles(projFiles);
         setRequirements(reqs);
@@ -212,7 +224,9 @@ export function OrchestratorChatPage({
     setBanner(null);
     setContextStats(null);
     setLiveStatus(null);
+    setCopiedMsgId(null);
     prevMessageCountRef.current = 0;
+    initialMessageIdsRef.current = new Set();
     if (!project) {
       loadSeqRef.current += 1;
       setLoading(false);
@@ -240,16 +254,45 @@ export function OrchestratorChatPage({
     el.scrollTo({ top: el.scrollHeight, behavior });
   }, []);
 
+  const isFeedNearBottom = useCallback(() => {
+    const el = messagesFeedRef.current;
+    if (!el) return true;
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+  }, []);
+
+  const handleCopyMessage = useCallback(async (msgId: string, rawContent: string) => {
+    const text = stripReadyToDraftMarker(rawContent).trim();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMsgId(msgId);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+      }, 1800);
+    } catch {
+      setBanner({
+        tone: 'error',
+        text: 'Could not copy automatically. Please select the message text and copy it.',
+      });
+    }
+  }, []);
+
   useEffect(() => {
     if (loading) return;
     const prevCount = prevMessageCountRef.current;
     prevMessageCountRef.current = messages.length;
     if (prevCount === 0 && messages.length > 0) {
       scrollMessagesToBottom('auto');
-    } else if (messages.length > prevCount || sending) {
+    } else if (sending) {
+      scrollMessagesToBottom('smooth');
+    } else if (messages.length > prevCount && isFeedNearBottom()) {
       scrollMessagesToBottom('smooth');
     }
-  }, [loading, messages.length, sending, scrollMessagesToBottom]);
+  }, [loading, messages.length, sending, scrollMessagesToBottom, isFeedNearBottom]);
 
   const filesById = useMemo(() => {
     const map = new Map<string, ProjectFileRecord>();
@@ -1012,9 +1055,9 @@ export function OrchestratorChatPage({
         }`}
       >
         {/* Chat column */}
-        <section className="glass-panel flex h-[calc(100vh-12rem)] min-h-[560px] flex-col overflow-hidden rounded-2xl md:h-[calc(100vh-10rem)] md:min-h-[620px]">
+        <section className="glass-panel flex h-[calc(100dvh-8.75rem)] min-h-[260px] flex-col overflow-hidden rounded-2xl sm:h-[calc(100dvh-10.5rem)] md:h-[calc(100dvh-10rem)] md:min-h-[560px]">
           {/* Messages feed */}
-          <div ref={messagesFeedRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
+          <div ref={messagesFeedRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-3.5 py-4 sm:px-6 sm:py-5">
             {loading ? (
               <LoadingBlock label="Loading conversation..." size="md" variant="inset" />
             ) : messages.length === 0 ? (
@@ -1028,12 +1071,13 @@ export function OrchestratorChatPage({
               </div>
             ) : (
               messages.map((msg) => {
+                const isNewMessage = !initialMessageIdsRef.current.has(msg.id);
                 if (msg.event_kind === 'model_swap') {
                   return (
                     <div
                       key={msg.id}
                       role="status"
-                      className="flex justify-center py-0.5"
+                      className={`flex justify-center py-0.5 ${isNewMessage ? 'animate-msg-in' : ''}`}
                     >
                       <p className="notice-info max-w-[92%] rounded-xl px-3 py-1.5 text-center text-xs">
                         <span className="tabular-nums opacity-80">
@@ -1053,24 +1097,56 @@ export function OrchestratorChatPage({
                 return (
                   <article
                     key={msg.id}
-                    className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                    className={`group flex flex-col ${isUser ? 'items-end' : 'items-start'} ${
+                      isNewMessage ? 'animate-msg-in' : ''
+                    }`}
                   >
                     <div
-                      className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                      className={`interactive-panel max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                         isUser ? 'glass-bubble-user' : 'glass-bubble-assistant'
                       }`}
                     >
-                      <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium ui-text-muted">
-                        <span className="ui-text-secondary">
-                          {isUser ? 'You' : orchestrator?.name ?? 'Orchestrator'}
-                        </span>
-                        <span>·</span>
-                        <span className="tabular-nums">{formatTime(msg.created_at)}</span>
-                        {!isUser && msg.model_used && (
-                          <>
-                            <span>·</span>
-                            <span>{msg.model_used}</span>
-                          </>
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium ui-text-muted">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="ui-text-secondary">
+                            {isUser ? 'You' : orchestrator?.name ?? 'Orchestrator'}
+                          </span>
+                          <span>·</span>
+                          <span className="tabular-nums">{formatTime(msg.created_at)}</span>
+                          {!isUser && msg.model_used && (
+                            <>
+                              <span>·</span>
+                              <span>{msg.model_used}</span>
+                            </>
+                          )}
+                        </div>
+                        {!isUser && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                            aria-label={copiedMsgId === msg.id ? 'Copied message' : 'Copy message'}
+                            className={`btn-ghost -mr-1 inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] transition-opacity duration-150 ${
+                              copiedMsgId === msg.id
+                                ? 'opacity-100 text-[var(--ok-text)]'
+                                : 'opacity-70 hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100'
+                            }`}
+                          >
+                            {copiedMsgId === msg.id ? (
+                              <>
+                                <Check
+                                  key="copied"
+                                  className="animate-check-pop h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" aria-hidden="true" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
                         )}
                       </div>
 
@@ -1238,14 +1314,29 @@ export function OrchestratorChatPage({
             )}
 
             {liveStatus && (
-              <LoadingBlock
-                label={liveStatus}
-                size="sm"
-                variant="inset"
-                showStillWorking={sending || summarizing}
-                onCancel={sending || summarizing ? handleCancelCall : undefined}
-                cancelling={cancellingCall}
-              />
+              <div className="animate-msg-in space-y-1.5">
+                {(sending || summarizing) && (
+                  <div
+                    aria-hidden="true"
+                    className="glass-bubble-assistant inline-flex items-center gap-2 rounded-2xl px-3.5 py-2 text-xs ui-text-secondary"
+                  >
+                    <span className="typing-indicator ui-text-accent">
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                    <span>{orchestrator?.name ?? 'Orchestrator'} is thinking…</span>
+                  </div>
+                )}
+                <LoadingBlock
+                  label={liveStatus}
+                  size="sm"
+                  variant="inset"
+                  showStillWorking={sending || summarizing}
+                  onCancel={sending || summarizing ? handleCancelCall : undefined}
+                  cancelling={cancellingCall}
+                />
+              </div>
             )}
           </div>
 

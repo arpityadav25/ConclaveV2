@@ -119,6 +119,39 @@ export interface ModelRecord {
 }
 
 export type AgentFallbackMode = 'manual' | 'all_models';
+export type ResearchAction = 'search_web' | 'fetch_page';
+export type ResearchProviderId =
+  | 'auto'
+  | 'tavily'
+  | 'brave'
+  | 'serper'
+  | 'google_cse'
+  | 'wikipedia'
+  | 'duckduckgo';
+export type ResearchRoleMode = 'tagged' | 'all';
+export type AgentResearchPermission = 'role_default' | 'allow' | 'deny';
+
+export interface ResearchRequestItem {
+  action: ResearchAction;
+  query?: string;
+  url?: string;
+  reason?: string;
+}
+
+export interface ResearchSourceRecord {
+  id: string;
+  action: ResearchAction;
+  query?: string;
+  url: string;
+  title: string;
+  snippet: string;
+  domain: string;
+  provider: string;
+  requested_by_agent_id?: string | null;
+  requested_by_name?: string | null;
+  round?: number | null;
+  retrieved_at: number;
+}
 
 export interface AgentRecord {
   id: string;
@@ -130,6 +163,7 @@ export interface AgentRecord {
   model_id: string | null;
   fallback_model_ids?: string[];
   fallback_mode?: AgentFallbackMode;
+  research_permission?: AgentResearchPermission;
   position: number;
   created_at: number;
   updated_at: number;
@@ -445,6 +479,7 @@ export interface AgentStructuredOutput {
   no_findings?: boolean;
   no_findings_note?: string | null;
   coverage_check?: CoverageCheckEntry[];
+  research_requests?: ResearchRequestItem[];
   warnings?: string[];
 }
 
@@ -493,6 +528,8 @@ export interface RoundRecord {
   beyond_round_cap?: boolean;
   focus_agent_ids?: string[];
   focus_directive?: string | null;
+  research_sources?: ResearchSourceRecord[];
+  research_searches_count?: number;
   raw_response?: string;
   started_at: number;
   completed_at: number | null;
@@ -574,6 +611,14 @@ export interface CollabRunRecord {
   test_scenario: CollabTestScenario | null;
   approved_requirements_id: string | null;
   approved_requirements_version: number | null;
+  use_prior_memory?: boolean;
+  prior_memory_snapshot?: string | null;
+  research_enabled?: boolean;
+  research_max_per_run?: number;
+  research_max_per_round?: number;
+  research_searches_used?: number;
+  research_role_mode?: ResearchRoleMode;
+  research_sources?: ResearchSourceRecord[];
   paused_error: CollabPausedError | null;
   pause_requested: boolean;
   interrupted?: boolean;
@@ -600,6 +645,22 @@ export interface CollabRunRecord {
   last_swap_notice?: CollabSwapNotice | null;
   started_at: number | null;
   ended_at: number | null;
+  updated_at: number;
+}
+
+export type ProjectMemoryAuthor = 'orchestrator' | 'fallback' | 'user';
+
+export interface ProjectMemoryRecord {
+  project_id: string;
+  brief: string;
+  source_run_ended_at: number | null;
+  source_end_reason: RunEndReason | null;
+  source_requirements_id: string | null;
+  source_requirements_version: number | null;
+  prev_source_requirements_id?: string | null;
+  source_rounds: number;
+  generated_by: ProjectMemoryAuthor;
+  created_at: number;
   updated_at: number;
 }
 
@@ -674,6 +735,16 @@ export interface ClaimAuditItem {
   suggested_fix: string;
   confidence: ClaimAuditConfidence;
   from_scan?: boolean;
+  source_url?: string;
+  verification?: 'verified' | 'unsourced' | 'contradicted';
+}
+
+export interface VerifiedClaimAuditItem {
+  id: string;
+  quote: string;
+  explanation: string;
+  source_title: string;
+  source_url: string;
 }
 
 export interface ClaimsAuditResult {
@@ -681,6 +752,8 @@ export interface ClaimsAuditResult {
   source: ClaimsAuditSource;
   generated_at: number;
   items: ClaimAuditItem[];
+  verified_claims?: VerifiedClaimAuditItem[];
+  research_used?: boolean;
   summary: string;
   dropped_quotes?: number;
   truncated_note?: string;

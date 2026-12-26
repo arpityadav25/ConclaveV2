@@ -30,7 +30,8 @@ import {
 } from './deliverableChecks';
 import { formatHandoffNotice } from './failover';
 import { isEscalatedActiveItem } from './ledger';
-import { FINAL_OUTPUT_SOURCE_POLICY } from './prompts';
+import { FINAL_OUTPUT_SOURCE_POLICY, getFinalOutputSourcePolicy } from './prompts';
+import { formatResearchSourcesForContext } from './research';
 import {
   NO_SCAFFOLDING_OUTPUT_RULE,
   sanitizeModelOutput,
@@ -673,8 +674,13 @@ function buildPartInstructions(
     openHighCriticalIds?: string[];
     openRequirementChangeProposals?: Array<{ id: string; summary: string }>;
     closedPendingDecisionObjections?: Array<{ id: string; pendingIds: string[]; summary: string }>;
+    researchEnabled?: boolean;
+    hasResearchSources?: boolean;
   } = {}
 ): string {
+  const sourcePolicy = getFinalOutputSourcePolicy(
+    Boolean(options.researchEnabled || options.hasResearchSources)
+  );
   const mode: FinalOutputMode = options.mode ?? 'software_build';
   const { missingIdsRetry, qualityRetryReasons } = options;
   const reqChanges = options.openRequirementChangeProposals ?? [];
@@ -719,7 +725,9 @@ function buildPartInstructions(
     const fo = options.approvedReq?.content.final_output;
     const honestyRules = [
       'Honesty rules (strict):',
-      '- Use ONLY what is in the requirements and discussion records.',
+      options.hasResearchSources
+        ? '- Use ONLY what is in the requirements, discussion records, and retrieved Verified Research Sources.'
+        : '- Use ONLY what is in the requirements and discussion records.',
       '- Do NOT invent facts, quotes, statistics, or sources.',
       '- Label anything unsupported explicitly as "Assumption" or "Needs verification".',
       '- Do NOT include placeholders such as TODO, TBD, FIXME, "insert here", or incomplete stubs.',
@@ -727,7 +735,7 @@ function buildPartInstructions(
       `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
       '- Return clean, readable Markdown text only (no JSON wrapper).',
       '',
-      FINAL_OUTPUT_SOURCE_POLICY,
+      sourcePolicy,
     ];
     const outputSpecLines = [
       fo?.deliverable ? `Requested deliverable: ${fo.deliverable}` : '',
@@ -815,7 +823,7 @@ function buildPartInstructions(
     `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
     '- Return clean Markdown text only (no JSON wrapper).',
     '',
-    FINAL_OUTPUT_SOURCE_POLICY,
+    sourcePolicy,
   ];
 
   if (part === 'architecture') {
@@ -956,6 +964,7 @@ export function buildFinalOutputPartContext(
   const mode: FinalOutputMode = input.mode ?? 'software_build';
   const labels = getFinalOutputPartLabels(mode);
   const baseSystem = buildSystemPrompt(input.orchestrator, {}, '', input.orchestratorPrompt);
+  const hasResearchSources = (input.runState.research_sources?.length ?? 0) > 0;
   const partInstructions = buildPartInstructions(input.part, input.runState.end_reason, {
     mode,
     approvedReq: input.approvedReq,
@@ -966,6 +975,8 @@ export function buildFinalOutputPartContext(
     openHighCriticalIds: openHighCritical.map((i) => i.id),
     openRequirementChangeProposals: openRequirementChanges,
     closedPendingDecisionObjections,
+    researchEnabled: Boolean(input.runState.research_enabled),
+    hasResearchSources,
   });
   const systemPrompt = `${baseSystem}\n\n${partInstructions}`;
 
@@ -1001,6 +1012,7 @@ export function buildFinalOutputPartContext(
   let includeResolved = true;
   let summaryMode: 'all' | 'latest' | 'none' = 'all';
   let includePriorDrafts = true;
+  let includeResearchSources = hasResearchSources;
 
   const assembleUser = (): string => {
     const sections: string[] = [];
@@ -1022,6 +1034,15 @@ export function buildFinalOutputPartContext(
       wrapUntrusted('Resolved constraints (must be respected)', resolvedConstraintsText),
       wrapUntrusted('Unresolved Ledger Items (must never be dropped)', unresolvedText)
     );
+
+    if (includeResearchSources && input.runState.research_sources?.length) {
+      sections.push(
+        wrapUntrusted(
+          'Verified Research Sources',
+          formatResearchSourcesForContext(input.runState.research_sources, 15)
+        )
+      );
+    }
 
     if (includePriorDrafts && input.part === 'development_prompt') {
       const archText = input.architectureDraft?.trim()
@@ -1083,6 +1104,13 @@ export function buildFinalOutputPartContext(
   if (estimated > budgetTokens && summaryMode === 'latest') {
     summaryMode = 'none';
     trimmedSections.push('rolling summary');
+    userContent = assembleUser();
+    estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+
+  if (estimated > budgetTokens && includeResearchSources) {
+    includeResearchSources = false;
+    trimmedSections.push('verified research sources');
     userContent = assembleUser();
     estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
   }

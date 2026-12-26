@@ -37,6 +37,7 @@ import { loadKeyStore, onAuthInvalidated } from '@/vault';
 import { Sidebar, type NavRoute } from '@/components/Sidebar';
 import { LoadingBlock, Spinner } from '@/components/Loading';
 import { UnlockScreen } from '@/components/UnlockScreen';
+import { AmbientCursorGlow } from '@/components/AmbientCursorGlow';
 import { AgentsPage } from '@/pages/AgentsPage';
 import { humanizeErrorMessage } from '@/providers';
 
@@ -93,6 +94,10 @@ export function App() {
       document.documentElement.classList.add('dark');
     } else {
       document.documentElement.classList.remove('dark');
+    }
+    const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', next === 'dark' ? '#1b2735' : '#e5dbd0');
     }
   }, []);
 
@@ -335,7 +340,7 @@ export function App() {
       <div
         role="status"
         aria-live="polite"
-        className="app-canvas flex min-h-screen flex-col items-center justify-center gap-3 text-sm ui-text-muted"
+        className="app-canvas flex min-h-dvh flex-col items-center justify-center gap-3 px-4 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-sm ui-text-muted"
       >
         <span className="brand-wordmark text-2xl sm:text-3xl">Conclave</span>
         <div className="flex items-center gap-2 text-xs font-normal tracking-wider ui-text-secondary">
@@ -348,7 +353,7 @@ export function App() {
 
   if (bootError) {
     return (
-      <div className="app-canvas flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center">
+      <div className="app-canvas flex min-h-dvh flex-col items-center justify-center gap-4 px-6 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-center">
         <span className="brand-wordmark text-2xl sm:text-3xl">Conclave</span>
         <div className="glass-panel max-w-md space-y-3 rounded-2xl p-6">
           <p className="text-sm ui-text">{bootError}</p>
@@ -379,7 +384,8 @@ export function App() {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
   return (
-    <div className="app-canvas flex min-h-screen">
+    <div className="app-canvas relative flex min-h-dvh">
+      <AmbientCursorGlow />
       <Sidebar
         activeRoute={activeRoute}
         onNavigate={setActiveRoute}
@@ -398,22 +404,22 @@ export function App() {
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
         {/* Mobile header bar */}
-        <header className="glass-header sticky top-0 z-30 flex h-14 items-center justify-between border-b px-4 md:hidden">
+        <header className="glass-header sticky top-0 z-30 flex min-h-14 items-center justify-between border-b px-3 pt-[env(safe-area-inset-top)] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] md:hidden">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
             aria-label="Open navigation menu"
-            className="btn-ghost flex h-9 w-9 items-center justify-center rounded-lg"
+            className="btn-ghost flex h-10 w-10 items-center justify-center rounded-xl"
           >
             <Menu className="h-5 w-5" />
           </button>
           <span className="brand-wordmark truncate text-base">Conclave</span>
-          <span className="w-9" aria-hidden="true" />
+          <span className="w-10" aria-hidden="true" />
         </header>
 
-        <main className="flex-1 px-4 py-6 sm:px-8 sm:py-8">
+        <main className="flex-1 px-3.5 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] sm:px-8 sm:py-8">
           <Suspense
             fallback={
               <div className="flex min-h-[40vh] items-center justify-center">
@@ -421,6 +427,7 @@ export function App() {
               </div>
             }
           >
+            <div key={activeRoute} className="animate-view-in">
             {activeRoute === 'chat' && (
               <OrchestratorChatPage
                 project={activeProject}
@@ -514,6 +521,7 @@ export function App() {
                 onRefresh={() => refreshWorkspace(activeProjectId)}
               />
             )}
+            </div>
           </Suspense>
         </main>
       </div>

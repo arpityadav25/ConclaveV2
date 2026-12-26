@@ -188,3 +188,77 @@ export async function createRevisionDraftFromVersion(
   }
   return createDraftRequirements(source.project_id, structuredClone(source.content), 'user');
 }
+
+/**
+ * Switches a previously approved (superseded) version back to active ('approved'),
+ * or explicitly approves a draft version when actor === 'user'.
+ * Marks any other currently approved version of the same project as 'superseded'
+ * without losing any version history or contents.
+ * Throws if the project's collaboration run is running or paused.
+ */
+export async function activateRequirementsVersion(
+  requirementId: string,
+  actor: 'user'
+): Promise<RequirementRecord> {
+  if (actor !== 'user') {
+    throw new Error('Only the user can activate or approve a requirements version.');
+  }
+
+  let activated!: RequirementRecord;
+
+  await db.transaction('rw', [db.requirements, db.settings], async () => {
+    const target = await db.requirements.get(requirementId);
+    if (!target) {
+      throw new Error('Requirements version not found.');
+    }
+    await assertRequirementsNotLocked(target.project_id);
+
+    if (target.status === 'approved') {
+      activated = target;
+      return;
+    }
+
+    const now = Date.now();
+    const siblingRows = await db.requirements
+      .where('project_id')
+      .equals(target.project_id)
+      .toArray();
+
+    for (const row of siblingRows) {
+      if (row.id !== target.id && row.status === 'approved') {
+        await db.requirements.update(row.id, {
+          status: 'superseded',
+          updated_at: now,
+        });
+      }
+    }
+
+    activated = {
+      ...target,
+      status: 'approved',
+      approved_at: target.approved_at ?? now,
+      updated_at: now,
+    };
+    await db.requirements.put(activated);
+  });
+
+  return activated;
+}
+
+/**
+ * Resolves the exact requirements version locked onto a collaboration run,
+ * falling back to the project's latest approved version when no run snapshot exists.
+ */
+export async function resolveRunRequirements(
+  projectId: string,
+  runState: Pick<CollabRunRecord, 'approved_requirements_id'> | null | undefined
+): Promise<RequirementRecord | undefined> {
+  if (runState?.approved_requirements_id) {
+    const locked = await db.requirements.get(runState.approved_requirements_id);
+    if (locked && locked.project_id === projectId) {
+      return locked;
+    }
+  }
+  return getLatestApprovedRequirements(projectId);
+}
+

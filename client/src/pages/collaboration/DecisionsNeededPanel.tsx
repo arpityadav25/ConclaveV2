@@ -308,7 +308,7 @@ export function ApprovedRequirementChangeNotice({
   };
 
   return (
-    <div role="status" className="notice-info space-y-2 rounded-2xl px-4 py-3 text-xs">
+    <div role="status" className="animate-notice-in notice-info space-y-2 rounded-2xl px-4 py-3 text-xs">
       <p>
         <strong>{notice.itemId}:</strong> Approved. This does not edit your Requirements. To apply
         it, open Requirements, start a new draft, add the change and approve it before the next
@@ -323,7 +323,7 @@ export function ApprovedRequirementChangeNotice({
         >
           {copied ? (
             <>
-              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              <Check key="check-decision" className="animate-check-pop h-3.5 w-3.5" aria-hidden="true" />
               <span>Copied</span>
             </>
           ) : (

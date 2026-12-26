@@ -6,6 +6,8 @@ import {
   Copy,
   Download,
   Edit3,
+  ExternalLink,
+  Globe,
   RefreshCw,
   Save,
   Sparkles,
@@ -25,6 +27,7 @@ import {
   AUTO_CHECKS_NOTE,
   AUTO_CHECKS_PARAPHRASE_NOTE,
   CLAIMS_AUDIT_DISCLAIMER,
+  CLAIMS_AUDIT_VERIFIED_DISCLAIMER,
   FINAL_OUTPUT_MODE_LABELS,
   FINAL_OUTPUT_PART_KEYS,
   assessCapReachedStatus,
@@ -49,10 +52,10 @@ import {
   getMissingFinalOutputParts,
   getPendingBlockedReason,
   hasWrittenFinalOutputContent,
-  inferFinalOutputMode,
   regenerateFinalOutputPart,
   retryMissingFinalOutputParts,
   runClaimsAudit,
+  sanitizeResearchUrl,
   saveFinalOutputPartEdit,
   softenFlaggedClaims,
   summarizeRequirementTrace,
@@ -135,23 +138,6 @@ export function FinalOutputTab({
     () => assessCapReachedStatus({ runState, ledger, rounds, approvedReq }),
     [runState, ledger, rounds, approvedReq]
   );
-  const inferredMode = useMemo(
-    () => inferFinalOutputMode(approvedReq?.content, projectName),
-    [approvedReq?.content, projectName]
-  );
-  const [selectedMode, setSelectedMode] = useState<FinalOutputMode>(inferredMode);
-  const [modeTouchedByUser, setModeTouchedByUser] = useState(false);
-
-  useEffect(() => {
-    setModeTouchedByUser(false);
-    setSelectedMode(inferredMode);
-  }, [projectId]);
-
-  useEffect(() => {
-    if (!modeTouchedByUser) {
-      setSelectedMode(inferredMode);
-    }
-  }, [inferredMode, modeTouchedByUser]);
 
   const [selectedId, setSelectedId] = useState<string | null>(outputs[0]?.id ?? null);
   const [activePart, setActivePart] = useState<FinalOutputPartKey>(() =>
@@ -170,6 +156,7 @@ export function FinalOutputTab({
   const [regenPart, setRegenPart] = useState<FinalOutputPartKey | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [auditRunning, setAuditRunning] = useState(false);
+  const [useWebResearchAudit, setUseWebResearchAudit] = useState(Boolean(runState?.research_enabled));
   const [softeningRunning, setSofteningRunning] = useState(false);
   const [auditOpen, setAuditOpen] = useState(true);
   const [pendingNav, setPendingNav] = useState<
@@ -223,6 +210,10 @@ export function FinalOutputTab({
     setEditingPart(null);
     setEditDraft('');
   }, [projectId, selectedId, activePart]);
+
+  useEffect(() => {
+    setUseWebResearchAudit(Boolean(runState?.research_enabled));
+  }, [projectId, runState?.research_enabled]);
 
   const currentRecord = useMemo(
     () => outputs.find((o) => o.id === selectedId) ?? outputs[0] ?? null,
@@ -340,9 +331,15 @@ export function FinalOutputTab({
     setFeedback(null);
     setLiveStatus('Checking claims to verify...');
     try {
-      const result = await runClaimsAudit(projectId, currentRecord.id, {
-        onStatus: (msg) => setLiveStatus(msg),
-      });
+      const result = await runClaimsAudit(
+        projectId,
+        currentRecord.id,
+        {
+          onStatus: (msg) => setLiveStatus(msg),
+        },
+        {},
+        { useWebResearch: useWebResearchAudit }
+      );
       await onRefresh();
       if (result.status === 'fallback') {
         setFeedback({
@@ -425,7 +422,7 @@ export function FinalOutputTab({
           },
         },
         {},
-        { mode: selectedMode }
+        { mode: 'document' }
       );
       setSelectedId(created.id);
       await onRefresh();
@@ -720,16 +717,12 @@ export function FinalOutputTab({
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="ui-text text-sm font-semibold">
-              {selectedMode === 'document' || currentMode === 'document'
-                ? 'Final deliverable'
-                : 'Final plan & build prompt'}
+              Final deliverable
             </h2>
             <p className="ui-text-muted mt-0.5 text-xs">
               {canGenerateReason
                 ? canGenerateReason
-                : selectedMode === 'document'
-                  ? 'Produces the requested deliverable, lists assumptions and open issues, and includes notes for the creator.'
-                  : 'Creates the final plan, lists any open trade-offs, and writes one ready-to-paste prompt.'}
+                : 'Produces the requested deliverable, lists assumptions and open issues, and includes notes for the creator.'}
             </p>
           </div>
 
@@ -756,30 +749,6 @@ export function FinalOutputTab({
                 </select>
               </label>
             )}
-
-            <label
-              className="ui-text-muted inline-flex items-center gap-1.5 text-xs font-medium"
-              title={
-                selectedMode === inferredMode
-                  ? 'Suggested from your project requirements — you can change it before creating a new version.'
-                  : 'Custom mode override for the next version.'
-              }
-            >
-              <span>Mode</span>
-              <select
-                aria-label="Final plan mode"
-                disabled={generating}
-                value={selectedMode}
-                onChange={(e) => {
-                  setModeTouchedByUser(true);
-                  setSelectedMode(e.target.value as FinalOutputMode);
-                }}
-                className="glass-input rounded-xl px-2.5 py-1.5 text-xs disabled:opacity-50"
-              >
-                <option value="software_build">Software build</option>
-                <option value="document">Written deliverable</option>
-              </select>
-            </label>
 
             {generating && (
               <button
@@ -998,7 +967,7 @@ export function FinalOutputTab({
                 >
                   {copiedKey === 'prominent_prompt' ? (
                     <>
-                      <Check className="h-3.5 w-3.5" />
+                      <Check key="check-prominent" className="animate-check-pop h-3.5 w-3.5" />
                       <span>
                         {currentMode === 'document' ? 'Copied deliverable' : 'Copied prompt'}
                       </span>
@@ -1140,7 +1109,7 @@ export function FinalOutputTab({
               <div
                 role="tablist"
                 aria-label="Final plan sections"
-                className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto"
+                className="mobile-scroll-tabs flex min-w-0 max-w-full items-center gap-1 overflow-x-auto"
               >
                 {FINAL_OUTPUT_PART_KEYS.map((key, idx) => {
                   const active = activePart === key;
@@ -1231,7 +1200,7 @@ export function FinalOutputTab({
                     >
                       {copiedKey === activePart ? (
                         <>
-                          <Check className="h-3.5 w-3.5" />
+                          <Check key="check-part" className="animate-check-pop h-3.5 w-3.5" />
                           <span>Copied</span>
                         </>
                       ) : (
@@ -1434,7 +1403,7 @@ export function FinalOutputTab({
                           className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium"
                         >
                           {copiedKey === 'claims_audit' ? (
-                            <Check className="h-3.5 w-3.5" />
+                            <Check key="check-audit" className="animate-check-pop h-3.5 w-3.5" />
                           ) : (
                             <Copy className="h-3.5 w-3.5" />
                           )}
@@ -1463,16 +1432,37 @@ export function FinalOutputTab({
                       </LoadingButton>
                     )}
                     {currentRecord.status === 'complete' && (
-                      <LoadingButton
-                        type="button"
-                        loading={auditRunning}
-                        disabled={!canRunAudit || softeningRunning}
-                        onClick={() => void handleRunClaimsAudit()}
-                        className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        {audit ? 'Re-run claims audit' : 'Run claims audit'}
-                      </LoadingButton>
+                      <>
+                        <label
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-2 py-1 text-xs ${
+                            !canRunAudit || softeningRunning
+                              ? 'ui-text-muted cursor-not-allowed opacity-60'
+                              : 'ui-text-secondary cursor-pointer'
+                          }`}
+                          title="Search live web sources to verify numbers, statistics, and citations"
+                        >
+                          <input
+                            type="checkbox"
+                            aria-label="Verify with web search"
+                            checked={useWebResearchAudit}
+                            disabled={!canRunAudit || softeningRunning}
+                            onChange={(e) => setUseWebResearchAudit(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                          />
+                          <Globe className="h-3.5 w-3.5 ui-text-accent shrink-0" aria-hidden="true" />
+                          <span className="whitespace-nowrap">Verify with web search</span>
+                        </label>
+                        <LoadingButton
+                          type="button"
+                          loading={auditRunning}
+                          disabled={!canRunAudit || softeningRunning}
+                          onClick={() => void handleRunClaimsAudit()}
+                          className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          {audit ? 'Re-run claims audit' : 'Run claims audit'}
+                        </LoadingButton>
+                      </>
                     )}
                   </div>
                 </div>
@@ -1648,7 +1638,9 @@ export function FinalOutputTab({
                     })()}
 
                     <p className="ui-text-muted text-xs leading-relaxed">
-                      {CLAIMS_AUDIT_DISCLAIMER}
+                      {audit?.research_used
+                        ? CLAIMS_AUDIT_VERIFIED_DISCLAIMER
+                        : CLAIMS_AUDIT_DISCLAIMER}
                     </p>
 
                     {audit?.truncated_note && (
@@ -1683,47 +1675,114 @@ export function FinalOutputTab({
                       </div>
                     )}
 
+                    {audit?.verified_claims && audit.verified_claims.length > 0 && (
+                      <div className="space-y-2">
+                        <h3 className="ui-text text-xs font-semibold">
+                          Verified against sources ({audit.verified_claims.length})
+                        </h3>
+                        <ul className="space-y-2">
+                          {audit.verified_claims.map((vc) => {
+                            const safeUrl = sanitizeResearchUrl(vc.source_url);
+                            return (
+                              <li
+                                key={vc.id}
+                                className="notice-ok space-y-1.5 rounded-xl p-3 text-xs leading-relaxed"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-mono text-[11px] font-semibold">
+                                    {vc.id} · Verified against source
+                                  </span>
+                                  {safeUrl ? (
+                                    <a
+                                      href={safeUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-medium underline hover:no-underline break-all"
+                                    >
+                                      <span>{vc.source_title}</span>
+                                      <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    </a>
+                                  ) : (
+                                    <span className="font-medium break-words">{vc.source_title}</span>
+                                  )}
+                                </div>
+                                <blockquote className="border-l-2 border-current/40 pl-2.5 font-medium break-words">
+                                  &ldquo;{vc.quote}&rdquo;
+                                </blockquote>
+                                <p className="break-words opacity-95">{vc.explanation}</p>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+
                     {!audit ? (
                       <p className="ui-text-muted text-xs">
                         No claims audit has been run for v{currentRecord.version} yet.
                       </p>
                     ) : audit.items.length === 0 ? (
                       <p className="glass-inset ui-text-secondary rounded-xl px-3 py-3 text-xs">
-                        No concerns flagged. This is not verification.
+                        {audit.research_used
+                          ? 'No unsourced or contradicted claims flagged.'
+                          : 'No concerns flagged. This is not verification.'}
                       </p>
                     ) : (
                       <ul className="space-y-2.5">
-                        {audit.items.map((item) => (
-                          <li
-                            key={item.id}
-                            className="glass-inset space-y-1.5 rounded-xl p-3 text-xs leading-relaxed"
-                          >
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="ui-text-primary font-mono text-[11px] font-semibold">
-                                {item.id}
-                              </span>
-                              <span className="rounded-md bg-[var(--surface-hover)] px-2 py-0.5 text-[11px] font-medium ui-text-primary">
-                                {formatClaimAuditIssueLabel(item.issue)}
-                              </span>
-                              <span className="ui-text-muted text-[11px]">
-                                Confidence: {item.confidence}
-                              </span>
-                              {item.from_scan && (
-                                <span className="notice-warn rounded-md px-2 py-0.5 text-[11px] font-medium">
-                                  Automatic scan
+                        {audit.items.map((item) => {
+                          const safeItemUrl = item.source_url
+                            ? sanitizeResearchUrl(item.source_url)
+                            : null;
+                          return (
+                            <li
+                              key={item.id}
+                              className="glass-inset space-y-1.5 rounded-xl p-3 text-xs leading-relaxed"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="ui-text-primary font-mono text-[11px] font-semibold">
+                                  {item.id}
                                 </span>
+                                <span className="rounded-md bg-[var(--surface-hover)] px-2 py-0.5 text-[11px] font-medium ui-text-primary">
+                                  {formatClaimAuditIssueLabel(item.issue)}
+                                </span>
+                                {item.verification === 'contradicted' && (
+                                  <span className="notice-error rounded-md px-2 py-0.5 text-[11px] font-medium">
+                                    Contradicted by source
+                                  </span>
+                                )}
+                                <span className="ui-text-muted text-[11px]">
+                                  Confidence: {item.confidence}
+                                </span>
+                                {item.from_scan && (
+                                  <span className="notice-warn rounded-md px-2 py-0.5 text-[11px] font-medium">
+                                    Automatic scan
+                                  </span>
+                                )}
+                              </div>
+                              <blockquote className="border-l-2 border-[var(--line-strong)] pl-2.5 font-medium ui-text-primary break-words">
+                                &ldquo;{item.quote}&rdquo;
+                              </blockquote>
+                              <p className="ui-text-secondary break-words">{item.explanation}</p>
+                              {safeItemUrl && (
+                                <p className="break-all">
+                                  <a
+                                    href={safeItemUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="ui-text-accent inline-flex items-center gap-1 font-medium hover:underline"
+                                  >
+                                    <span>Source reference</span>
+                                    <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  </a>
+                                </p>
                               )}
-                            </div>
-                            <blockquote className="border-l-2 border-[var(--line-strong)] pl-2.5 font-medium ui-text-primary break-words">
-                              &ldquo;{item.quote}&rdquo;
-                            </blockquote>
-                            <p className="ui-text-secondary break-words">{item.explanation}</p>
-                            <p className="ui-text-muted break-words">
-                              <span className="font-medium ui-text-secondary">Suggested fix:</span>{' '}
-                              {item.suggested_fix}
-                            </p>
-                          </li>
-                        ))}
+                              <p className="ui-text-muted break-words">
+                                <span className="font-medium ui-text-secondary">Suggested fix:</span>{' '}
+                                {item.suggested_fix}
+                              </p>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </div>

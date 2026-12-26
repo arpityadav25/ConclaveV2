@@ -722,7 +722,7 @@ test('document export generates non-empty .docx and .pdf with headings/lists and
   assert.match(unicodePdfRes.warning, /Word \(\.docx\)/);
 });
 
-test('FinalOutputTab renders document mode labels, mode selector, Word/PDF/txt downloads, and More formats menu', () => {
+test('FinalOutputTab renders document mode labels without mode selector, Word/PDF/txt downloads, and More formats menu', () => {
   const docRecord: FinalOutputRecord = {
     id: 'out-doc-ui',
     project_id: 'proj-eva',
@@ -776,7 +776,7 @@ test('FinalOutputTab renders document mode labels, mode selector, Word/PDF/txt d
   assert.ok(html.includes('Word (.docx)'));
   assert.ok(html.includes('PDF (.pdf)'));
   assert.ok(html.includes('More formats'));
-  assert.ok(html.includes('aria-label="Final plan mode"'));
+  assert.ok(!html.includes('aria-label="Final plan mode"'));
   assert.ok(html.includes('v1 · document · complete'));
   assert.ok(!html.includes('Full plan (.md)'));
   assert.ok(!html.includes('Data (.json)'));

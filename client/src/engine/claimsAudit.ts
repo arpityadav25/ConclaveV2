@@ -13,9 +13,12 @@ import type {
   FinalOutputRecord,
   ModelRecord,
   RequirementRecord,
+  ResearchRequestItem,
+  ResearchSourceRecord,
+  VerifiedClaimAuditItem,
 } from '@/db/types';
 import { estimateTokens } from '@/orchestrator/context';
-import { getLatestApprovedRequirements } from '@/orchestrator/requirements';
+import { resolveRunRequirements } from '@/orchestrator/requirements';
 import { extractJsonBlock } from '@/orchestrator/requirementsLogic';
 import type { ProviderMessage } from '@/providers/types';
 import { getModelKey, isVaultUnlocked } from '@/vault';
@@ -27,7 +30,20 @@ import { computeFinalOutputAutoChecks, formatAutoChecksLines } from './deliverab
 import { formatHandoffNotice, type RunFailedModelEntry } from './failover';
 import { getFinalOutputMode } from './finalOutputLogic';
 import { withProjectOperationLock } from './locks';
-import { CLAIMS_AUDIT_PROTOCOL, CLAIMS_SOFTENING_PROTOCOL } from './prompts';
+import { getProjectMemory, refreshProjectMemoryFromRun } from './projectMemory';
+import {
+  CLAIMS_AUDIT_PROTOCOL,
+  CLAIMS_SOFTENING_PROTOCOL,
+  getClaimsAuditProtocol,
+} from './prompts';
+import {
+  deduplicateAndAssignSourceIds,
+  executeResearchRequest,
+  extractDomainFromUrl,
+  formatResearchSourcesForContext,
+  generateTestResearchSources,
+  sanitizeResearchUrl,
+} from './research';
 import {
   getCollabTestMode,
   getRunRequiredLenses,
@@ -45,6 +61,8 @@ import { sanitizeModelOutput, wrapUntrustedData } from './untrusted';
 
 export const CLAIMS_AUDIT_DISCLAIMER =
   'Generated from model memory without sources. This is a list of statements to verify, not a fact-check.';
+export const CLAIMS_AUDIT_VERIFIED_DISCLAIMER =
+  'Checked against retrieved web sources where available, plus model review. Review both verified citations and flagged claims before publishing.';
 export const CLAIMS_AUDIT_MAX_CHARS = 12_000;
 export const CLAIMS_AUDIT_MAX_ITEMS = 15;
 export const CLAIMS_AUDIT_MAX_QUOTE_WORDS = 25;
@@ -188,6 +206,8 @@ export interface BuildClaimsAuditContextInput {
   contextWindow: number;
   repairErrors?: string[];
   handoff?: { previousModelName?: string | null } | null;
+  verifiedSources?: ResearchSourceRecord[];
+  researchEnabled?: boolean;
 }
 
 export type BuildClaimsAuditContextResult =
@@ -220,8 +240,10 @@ export function buildClaimsAuditContext(
   const candidates = scanClaimCandidates(auditedText);
   const formattedCandidates = formatClaimCandidates(candidates);
   const shortReqs = formatShortRequirementsForAudit(input.approvedReq);
+  const hasSources = Boolean(input.verifiedSources && input.verifiedSources.length > 0);
+  const researchMode = Boolean(input.researchEnabled || hasSources);
 
-  const systemPrompt = CLAIMS_AUDIT_PROTOCOL;
+  const systemPrompt = getClaimsAuditProtocol(researchMode);
 
   const sections: string[] = [];
   if (input.handoff) {
@@ -255,7 +277,17 @@ export function buildClaimsAuditContext(
       '3. Deterministic Scanner Candidates (anchors)',
       formattedCandidates || 'No automated scanner candidates detected.'
     ),
-    'Do not flag values, budgets, places, dates, or targets copied directly from Approved Requirements. Remember: you cannot browse or verify external sources. Return JSON only: { "items": [...], "summary": "..." }.'
+    ...(hasSources
+      ? [
+          wrapUntrustedData(
+            '4. Verified Research Sources (retrieved via web search)',
+            formatResearchSourcesForContext(input.verifiedSources!, 12)
+          ),
+        ]
+      : []),
+    researchMode
+      ? 'Do not flag values, budgets, places, dates, or targets copied directly from Approved Requirements. Compare factual statements against Verified Research Sources if supplied and never invent URLs outside them. Return JSON only: { "items": [...], "verified_claims": [...], "summary": "..." }.'
+      : 'Do not flag values, budgets, places, dates, or targets copied directly from Approved Requirements. Remember: you cannot browse or verify external sources. Return JSON only: { "items": [...], "summary": "..." }.'
   );
 
   const userContent = sections.join('\n\n');
@@ -289,6 +321,7 @@ export type ParseClaimsAuditResult =
   | {
       ok: true;
       items: ClaimAuditItem[];
+      verified_claims?: VerifiedClaimAuditItem[];
       summary: string;
       droppedQuotes: number;
     }
@@ -307,7 +340,8 @@ export type ParseClaimsAuditResult =
  */
 export function parseAndValidateClaimsAudit(
   rawText: string,
-  auditedText: string
+  auditedText: string,
+  options: { verifiedSources?: readonly ResearchSourceRecord[] } = {}
 ): ParseClaimsAuditResult {
   const jsonBlock = extractJsonBlock(rawText);
   if (!jsonBlock) {
@@ -351,6 +385,23 @@ export function parseAndValidateClaimsAudit(
     return { ok: false, errors, droppedQuotes: 0 };
   }
 
+  const allowedUrls = new Set(
+    (options.verifiedSources ?? []).map((s) => s.url.toLowerCase())
+  );
+  const sourceByUrl = new Map<string, ResearchSourceRecord>();
+  for (const s of options.verifiedSources ?? []) {
+    sourceByUrl.set(s.url.toLowerCase(), s);
+  }
+
+  const validateSuppliedUrl = (rawUrl: unknown): string | undefined => {
+    const safeUrl = sanitizeResearchUrl(rawUrl);
+    if (!safeUrl) return undefined;
+    if (!allowedUrls.has(safeUrl.toLowerCase())) {
+      return undefined;
+    }
+    return safeUrl;
+  };
+
   const rawItems = obj.items as unknown[];
   const normDeliverable = normalizeForQuoteMatch(auditedText);
   const kept: ClaimAuditItem[] = [];
@@ -372,6 +423,13 @@ export function parseAndValidateClaimsAudit(
       typeof e.suggested_fix === 'string' ? sanitizeModelOutput(e.suggested_fix).trim() : '';
     const rawConfidence =
       typeof e.confidence === 'string' ? e.confidence.trim().toLowerCase() : '';
+    const rawVerification =
+      typeof e.verification === 'string' ? e.verification.trim().toLowerCase() : '';
+    const verification: ClaimAuditItem['verification'] | undefined =
+      rawVerification === 'unsourced' || rawVerification === 'contradicted'
+        ? rawVerification
+        : undefined;
+    const safeItemUrl = validateSuppliedUrl(e.source_url);
 
     if (!rawQuote) {
       errors.push(`items[${i}].quote must be a non-empty string.`);
@@ -417,6 +475,8 @@ export function parseAndValidateClaimsAudit(
       explanation: truncateChars(rawExplanation, CLAIMS_AUDIT_MAX_EXPLANATION_CHARS),
       suggested_fix: truncateChars(normalizedFix, CLAIMS_AUDIT_MAX_SUGGESTED_FIX_CHARS),
       confidence: rawConfidence as ClaimAuditConfidence,
+      ...(verification ? { verification } : {}),
+      ...(safeItemUrl ? { source_url: safeItemUrl } : {}),
     });
   }
 
@@ -424,7 +484,40 @@ export function parseAndValidateClaimsAudit(
     return { ok: false, errors, droppedQuotes };
   }
 
-  if (rawItems.length > 0 && kept.length === 0) {
+  const keptVerified: VerifiedClaimAuditItem[] = [];
+  if (Array.isArray(obj.verified_claims)) {
+    const rawVerified = obj.verified_claims as unknown[];
+    for (const raw of rawVerified.slice(0, CLAIMS_AUDIT_MAX_ITEMS)) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const v = raw as Record<string, unknown>;
+      const rawQuote = typeof v.quote === 'string' ? sanitizeModelOutput(v.quote).trim() : '';
+      const rawExplanation =
+        typeof v.explanation === 'string' ? sanitizeModelOutput(v.explanation).trim() : '';
+      const safeUrl = validateSuppliedUrl(v.source_url);
+      if (!rawQuote || !rawExplanation || !safeUrl) {
+        continue;
+      }
+      const normQuote = normalizeForQuoteMatch(rawQuote);
+      if (!normQuote || !normDeliverable.includes(normQuote)) {
+        droppedQuotes += 1;
+        continue;
+      }
+      const matchedSource = sourceByUrl.get(safeUrl.toLowerCase());
+      const rawTitle =
+        typeof v.source_title === 'string' && sanitizeModelOutput(v.source_title).trim()
+          ? sanitizeModelOutput(v.source_title).trim()
+          : matchedSource?.title || extractDomainFromUrl(safeUrl) || 'Source';
+      keptVerified.push({
+        id: `V-${keptVerified.length + 1}`,
+        quote: truncateWords(rawQuote, CLAIMS_AUDIT_MAX_QUOTE_WORDS),
+        explanation: truncateChars(rawExplanation, CLAIMS_AUDIT_MAX_EXPLANATION_CHARS),
+        source_title: truncateChars(rawTitle, 140),
+        source_url: safeUrl,
+      });
+    }
+  }
+
+  if (rawItems.length > 0 && kept.length === 0 && keptVerified.length === 0) {
     return {
       ok: false,
       errors: [
@@ -449,6 +542,7 @@ export function parseAndValidateClaimsAudit(
   return {
     ok: true,
     items: finalItems,
+    ...(keptVerified.length > 0 ? { verified_claims: keptVerified } : {}),
     summary: truncateChars(sanitizeModelOutput(obj.summary as string).trim(), 320),
     droppedQuotes,
   };
@@ -516,8 +610,8 @@ export function formatClaimsAuditText(
 ): string {
   const lines: string[] = [
     `Claims to Check — Final Output v${version}`,
-    CLAIMS_AUDIT_DISCLAIMER,
-    `Source: ${audit.source === 'scan_only' ? 'Automatic scan (fallback)' : 'Model audit'} | Status: ${audit.status}`,
+    audit.research_used ? CLAIMS_AUDIT_VERIFIED_DISCLAIMER : CLAIMS_AUDIT_DISCLAIMER,
+    `Source: ${audit.source === 'scan_only' ? 'Automatic scan (fallback)' : audit.research_used ? 'Model audit + web search' : 'Model audit'} | Status: ${audit.status}`,
   ];
   if (audit.stale) {
     lines.push(
@@ -532,20 +626,38 @@ export function formatClaimsAuditText(
   if (audit.summary) lines.push('', `Summary: ${audit.summary}`);
 
   lines.push('');
+  const verifiedClaims = audit.verified_claims ?? [];
+  if (verifiedClaims.length > 0) {
+    lines.push(`Verified Against Sources (${verifiedClaims.length}):`);
+    for (const v of verifiedClaims) {
+      lines.push(`${v.id} [Verified]`);
+      lines.push(`Quote: "${v.quote}"`);
+      lines.push(`Check: ${v.explanation}`);
+      lines.push(`Source: ${v.source_title} (${v.source_url})`);
+      lines.push('');
+    }
+  }
+
   if (audit.items.length === 0) {
-    lines.push('No concerns flagged. This is not verification.');
-    return lines.join('\n');
+    lines.push(
+      verifiedClaims.length > 0
+        ? 'No remaining unverified or contradicted claims flagged.'
+        : 'No concerns flagged. This is not verification.'
+    );
+    return lines.join('\n').trimEnd();
   }
 
   for (const item of audit.items) {
     const tags = [
       formatClaimAuditIssueLabel(item.issue),
       `confidence: ${item.confidence}`,
+      ...(item.verification === 'contradicted' ? ['Contradicted by source'] : []),
       ...(item.from_scan ? ['Automatic scan'] : []),
     ];
     lines.push(`${item.id} [${tags.join(' | ')}]`);
     lines.push(`Quote: "${item.quote}"`);
     lines.push(`Why: ${item.explanation}`);
+    if (item.source_url) lines.push(`Source: ${item.source_url}`);
     lines.push(`Fix: ${item.suggested_fix}`);
     lines.push('');
   }
@@ -572,6 +684,7 @@ export interface RunClaimsAuditDeps {
 
 export interface RunClaimsAuditOptions {
   skipLock?: boolean;
+  useWebResearch?: boolean;
 }
 
 /**
@@ -588,18 +701,18 @@ export async function runClaimsAudit(
 ): Promise<ClaimsAuditResult> {
   const execute = async (): Promise<ClaimsAuditResult> => {
     const nowFn = deps.now ?? (() => Date.now());
-    const [project, runState, record, approvedReq, agents, orchPrompt, testMode, ledger, rounds] =
+    const [project, runState, record, agents, orchPrompt, testMode, ledger, rounds] =
       await Promise.all([
         db.projects.get(projectId),
         getRunState(projectId),
         db.final_outputs.get(finalOutputId),
-        getLatestApprovedRequirements(projectId),
         listProjectAgents(projectId),
         getSetting(SETTING_KEYS.ORCHESTRATOR_PROMPT),
         getCollabTestMode(),
         listLedgerItems(projectId),
         listRounds(projectId),
       ]);
+    const approvedReq = await resolveRunRequirements(projectId, runState);
 
     if (!project || !record || record.project_id !== projectId) {
       throw new Error('Final output version not found for claims audit.');
@@ -628,7 +741,25 @@ export async function runClaimsAudit(
         }
       });
       if (saved) {
-        notifyProjectStoresChanged(projectId, ['final_outputs']);
+        let updatedMemory = false;
+        if (runState.status === 'ended' && runState.end_reason !== 'stopped_by_user') {
+          try {
+            const existingMem = await getProjectMemory(projectId);
+            if (!existingMem || existingMem.generated_by !== 'user') {
+              await refreshProjectMemoryFromRun(projectId, {
+                testMode,
+                useModel: false,
+              });
+              updatedMemory = true;
+            }
+          } catch {
+            // Non-fatal: never fail claims audit persistence if memory refresh errors
+          }
+        }
+        notifyProjectStoresChanged(
+          projectId,
+          updatedMemory ? ['final_outputs', 'workspace'] : ['final_outputs']
+        );
       }
       return audit;
     };
@@ -692,11 +823,89 @@ export async function runClaimsAudit(
             ? allModels.find((m) => m.id === activeAgent.model_id)
             : null) ?? null;
 
+    const useWebResearch = options.useWebResearch ?? Boolean(runState.research_enabled);
+    let verifiedSources: ResearchSourceRecord[] = [...(runState.research_sources ?? [])];
+
+    if (useWebResearch && !callbacks.signal?.aborted) {
+      const scanCandidates = scanClaimCandidates(auditedText, { max: 3 });
+      const searchQueries: string[] = [];
+      const seenQueries = new Set<string>();
+      for (const cand of scanCandidates) {
+        const cleanQuery = cand.sentence
+          .replace(/[^\w\s.%/-]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 120);
+        if (!cleanQuery || seenQueries.has(cleanQuery.toLowerCase())) continue;
+        seenQueries.add(cleanQuery.toLowerCase());
+        searchQueries.push(cleanQuery);
+        if (searchQueries.length >= 3) break;
+      }
+
+      if (searchQueries.length > 0) {
+        const researchTickerKey = `claims-audit-search-${finalOutputId}`;
+        appendTickerEvent(projectId, 'Checking sources for flagged claims', 'in_progress', {
+          key: researchTickerKey,
+          setLiveStatus: false,
+        });
+        callbacks.onTicker?.('Checking sources for flagged claims', 'in_progress', {
+          key: researchTickerKey,
+        });
+        callbacks.onStatus?.('Searching web sources to verify claims...');
+
+        if (testMode && !deps.callAgentModelDeps?.invokeModel) {
+          const reqs: ResearchRequestItem[] = searchQueries.slice(0, 2).map((q) => ({
+            action: 'search_web',
+            query: q,
+            reason: 'Claims audit source verification',
+          }));
+          const generated = generateTestResearchSources({
+            requests: reqs,
+            agentId: orchestrator?.id ?? 'orchestrator',
+            agentName: orchestrator?.name ?? 'Orchestrator',
+            roundNumber: runState.current_round || null,
+            startingIndex: verifiedSources.length + 1,
+            now: nowFn(),
+          });
+          verifiedSources = deduplicateAndAssignSourceIds(verifiedSources, generated);
+        } else {
+          for (const query of searchQueries) {
+            if (callbacks.signal?.aborted) break;
+            const res = await executeResearchRequest(
+              { action: 'search_web', query, reason: 'Claims audit verification' },
+              {
+                agentId: orchestrator?.id ?? 'orchestrator',
+                agentName: orchestrator?.name ?? 'Orchestrator',
+                roundNumber: runState.current_round || null,
+                signal: callbacks.signal,
+                maxResults: 3,
+              }
+            );
+            if (res.ok && res.sources.length > 0) {
+              verifiedSources = deduplicateAndAssignSourceIds(verifiedSources, res.sources);
+            }
+          }
+        }
+        const doneSearchLabel = `Source check ready (${verifiedSources.length} source${verifiedSources.length === 1 ? '' : 's'})`;
+        appendTickerEvent(
+          projectId,
+          doneSearchLabel,
+          'done',
+          { key: researchTickerKey, setLiveStatus: false }
+        );
+        callbacks.onTicker?.(doneSearchLabel, 'done', { key: researchTickerKey });
+      }
+    }
+
     const effectiveDeps: CallAgentModelDeps = testMode && !deps.callAgentModelDeps?.invokeModel
       ? {
           loadModels: async () => [testModel],
           invokeModel: async () => {
-            const standIn = generateTestClaimsAuditResponse({ deliverableText: auditedText });
+            const standIn = generateTestClaimsAuditResponse({
+              deliverableText: auditedText,
+              verifiedSources,
+              researchUsed: useWebResearch,
+            });
             return {
               text: standIn.rawText,
               usage: {
@@ -829,6 +1038,8 @@ export async function runClaimsAudit(
                 deliverableText: auditedText,
                 contextWindow: Number.MAX_SAFE_INTEGER,
                 repairErrors,
+                verifiedSources,
+                researchEnabled: useWebResearch,
               });
               return probe.ok ? probe.estimatedTokens : 1024;
             },
@@ -839,6 +1050,8 @@ export async function runClaimsAudit(
                 contextWindow: resolveContextWindow(model, testMode),
                 repairErrors,
                 handoff: handoff ? { previousModelName: handoff.fromModelName } : null,
+                verifiedSources,
+                researchEnabled: useWebResearch,
               });
               if (!ctx.ok) return { ok: false, error: ctx.error };
               return {
@@ -865,7 +1078,9 @@ export async function runClaimsAudit(
       activeAgent = retryOutcome.agent;
       activeModel = retryOutcome.model;
 
-      const parsed = parseAndValidateClaimsAudit(retryOutcome.rawText, auditedText);
+      const parsed = parseAndValidateClaimsAudit(retryOutcome.rawText, auditedText, {
+        verifiedSources,
+      });
       totalDropped = parsed.droppedQuotes;
       if (parsed.ok) {
         const result: ClaimsAuditResult = {
@@ -873,6 +1088,8 @@ export async function runClaimsAudit(
           source: 'model',
           generated_at: nowFn(),
           items: parsed.items,
+          ...(parsed.verified_claims?.length ? { verified_claims: parsed.verified_claims } : {}),
+          ...(useWebResearch ? { research_used: true } : {}),
           summary: parsed.summary,
           tokens_in: totalTokensIn,
           tokens_out: totalTokensOut,
@@ -1244,17 +1461,17 @@ export async function softenFlaggedClaims(
 ): Promise<SoftenFlaggedClaimsResult> {
   const execute = async (): Promise<SoftenFlaggedClaimsResult> => {
     const nowFn = deps.now ?? (() => Date.now());
-    const [project, runState, record, approvedReq, agents, testMode, ledger, rounds] =
+    const [project, runState, record, agents, testMode, ledger, rounds] =
       await Promise.all([
         db.projects.get(projectId),
         getRunState(projectId),
         db.final_outputs.get(finalOutputId),
-        getLatestApprovedRequirements(projectId),
         listProjectAgents(projectId),
         getCollabTestMode(),
         listLedgerItems(projectId),
         listRounds(projectId),
       ]);
+    const approvedReq = await resolveRunRequirements(projectId, runState);
 
     if (!project || !record || record.project_id !== projectId) {
       throw new Error('Final output version not found.');

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Cpu,
@@ -72,6 +72,23 @@ export function Sidebar({
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [drawerRendered, setDrawerRendered] = useState(mobileOpen);
+  const [drawerClosing, setDrawerClosing] = useState(false);
+
+  useEffect(() => {
+    if (mobileOpen) {
+      setDrawerRendered(true);
+      setDrawerClosing(false);
+      return;
+    }
+    if (!drawerRendered) return;
+    setDrawerClosing(true);
+    const timer = window.setTimeout(() => {
+      setDrawerRendered(false);
+      setDrawerClosing(false);
+    }, 190);
+    return () => window.clearTimeout(timer);
+  }, [mobileOpen, drawerRendered]);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
@@ -128,7 +145,7 @@ export function Sidebar({
   }
 
   const sidebarBody = (
-    <div className="glass-sidebar flex h-full w-64 flex-col border-r">
+    <div className="glass-sidebar flex h-full w-[min(17.5rem,84vw)] md:w-64 flex-col border-r pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
       {/* Brand header */}
       <div className="glass-divider flex min-h-14 items-center justify-between gap-2 border-b px-4 py-3">
         <div className="flex min-w-0 flex-col">
@@ -148,9 +165,9 @@ export function Sidebar({
           type="button"
           onClick={onCloseMobile}
           aria-label="Close navigation menu"
-          className="btn-ghost flex h-8 w-8 shrink-0 items-center justify-center rounded-lg md:hidden"
+          className="btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-xl md:hidden"
         >
-          <X className="h-4 w-4" />
+          <X className="h-5 w-5" />
         </button>
       </div>
 
@@ -163,7 +180,7 @@ export function Sidebar({
           >
             Project
           </label>
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1 md:gap-0.5">
             <button
               type="button"
               onClick={() => {
@@ -172,9 +189,9 @@ export function Sidebar({
               }}
               aria-label="Create new project"
               title="New project"
-              className="btn-ghost flex h-6 w-6 items-center justify-center rounded-md"
+              className="btn-ghost flex h-8 w-8 md:h-6 md:w-6 items-center justify-center rounded-md"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4 md:h-3.5 md:w-3.5" />
             </button>
             {activeProject && (
               <>
@@ -187,18 +204,18 @@ export function Sidebar({
                   }}
                   aria-label={`Rename project ${activeProject.name}`}
                   title="Rename project"
-                  className="btn-ghost flex h-6 w-6 items-center justify-center rounded-md"
+                  className="btn-ghost flex h-8 w-8 md:h-6 md:w-6 items-center justify-center rounded-md"
                 >
-                  <Pencil className="h-3 w-3" />
+                  <Pencil className="h-3.5 w-3.5 md:h-3 md:w-3" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteOpen(true)}
                   aria-label={`Delete project ${activeProject.name}`}
                   title="Delete project"
-                  className="flex h-6 w-6 items-center justify-center rounded-md ui-text-muted transition-colors hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)]"
+                  className="flex h-8 w-8 md:h-6 md:w-6 items-center justify-center rounded-md ui-text-muted transition-colors hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)]"
                 >
-                  <Trash2 className="h-3 w-3" />
+                  <Trash2 className="h-3.5 w-3.5 md:h-3 md:w-3" />
                 </button>
               </>
             )}
@@ -224,7 +241,7 @@ export function Sidebar({
         </select>
 
         {creating && (
-          <form onSubmit={submitCreate} className="mt-2.5 space-y-2">
+          <form onSubmit={submitCreate} className="animate-notice-in mt-2.5 space-y-2">
             <input
               type="text"
               autoFocus
@@ -259,7 +276,7 @@ export function Sidebar({
         )}
 
         {renaming && activeProject && (
-          <form onSubmit={submitRename} className="mt-2.5 space-y-2">
+          <form onSubmit={submitRename} className="animate-notice-in mt-2.5 space-y-2">
             <input
               type="text"
               autoFocus
@@ -291,7 +308,7 @@ export function Sidebar({
       </div>
 
       {/* Primary navigation */}
-      <nav aria-label="Workspace navigation" className="flex-1 space-y-1 p-3">
+      <nav aria-label="Workspace navigation" className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-3">
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = activeRoute === id;
           return (
@@ -303,13 +320,13 @@ export function Sidebar({
                 onCloseMobile();
               }}
               aria-current={active ? 'page' : undefined}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+              className={`nav-item-3d group flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 md:py-2 text-sm font-medium whitespace-nowrap ${
                 active
-                  ? 'bg-[var(--glass-active-bg)] ui-text-accent border border-[var(--accent-soft-border)]'
+                  ? 'bg-[var(--glass-active-bg)] ui-text-accent border border-[var(--accent-soft-border)] shadow-sm'
                   : 'border border-transparent ui-text-secondary hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <Icon className="h-4 w-4 shrink-0" />
+              <Icon className="h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110" />
               <span>{label}</span>
             </button>
           );
@@ -359,11 +376,38 @@ export function Sidebar({
             title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
             className="btn-secondary flex h-8 w-8 items-center justify-center rounded-xl"
           >
-            {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            {theme === 'dark' ? (
+              <Sun key="sun" className="animate-theme-in h-3.5 w-3.5" />
+            ) : (
+              <Moon key="moon" className="animate-theme-in h-3.5 w-3.5" />
+            )}
           </button>
         </div>
       </div>
+    </div>
+  );
 
+  return (
+    <>
+      <aside className="relative z-10 hidden md:block md:h-dvh md:sticky md:top-0">{sidebarBody}</aside>
+      {drawerRendered && (
+        <div className="fixed inset-0 z-40 flex md:hidden">
+          <div
+            className={`glass-backdrop fixed inset-0 ${
+              drawerClosing ? 'animate-backdrop-out pointer-events-none' : 'animate-backdrop-in'
+            }`}
+            onClick={onCloseMobile}
+            aria-hidden="true"
+          />
+          <div
+            className={`relative z-10 h-dvh ${
+              drawerClosing ? 'animate-drawer-out' : 'animate-drawer-in'
+            }`}
+          >
+            {sidebarBody}
+          </div>
+        </div>
+      )}
       <ConfirmDialog
         open={confirmDeleteOpen}
         title="Delete project?"
@@ -378,22 +422,6 @@ export function Sidebar({
         onConfirm={confirmDelete}
         onCancel={() => setConfirmDeleteOpen(false)}
       />
-    </div>
-  );
-
-  return (
-    <>
-      <aside className="hidden md:block md:h-screen md:sticky md:top-0">{sidebarBody}</aside>
-      {mobileOpen && (
-        <div className="fixed inset-0 z-40 flex md:hidden">
-          <div
-            className="glass-backdrop fixed inset-0"
-            onClick={onCloseMobile}
-            aria-hidden="true"
-          />
-          <div className="relative z-10 h-full">{sidebarBody}</div>
-        </div>
-      )}
     </>
   );
 }

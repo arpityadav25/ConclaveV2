@@ -11,6 +11,7 @@ import {
 import { humanizeErrorMessage } from '@/providers';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadingButton } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 
 interface TagsPageProps {
   tags: TagRecord[];
@@ -398,27 +399,32 @@ export function TagsPage({ tags, onRefresh }: TagsPageProps) {
             filteredTags.map((tag) => {
               const active = editing === null && selectedTag?.id === tag.id;
               return (
-                <button
+                <TiltCard
                   key={tag.id}
-                  type="button"
-                  onClick={() => {
-                    setEditing(null);
-                    setSelectedTagId(tag.id);
-                  }}
-                  className={`w-full rounded-2xl p-3.5 text-left transition-colors ${
-                    active
-                      ? 'glass-panel-orchestrator'
-                      : 'glass-panel hover:bg-[var(--glass-hover-bg)]'
+                  maxTilt={6}
+                  liftPx={4}
+                  scaleOnHover={1.016}
+                  className={`rounded-2xl ${
+                    active ? 'glass-panel-orchestrator' : 'glass-panel'
                   }`}
                 >
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="ui-text font-medium">{tag.name}</span>
-                    <span className="ui-text-muted shrink-0 text-xs">{tag.category}</span>
-                  </div>
-                  <p className="ui-text-muted mt-1 line-clamp-2 text-xs leading-relaxed">
-                    {tag.mission}
-                  </p>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditing(null);
+                      setSelectedTagId(tag.id);
+                    }}
+                    className="w-full rounded-2xl p-3.5 text-left"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="ui-text font-medium">{tag.name}</span>
+                      <span className="ui-text-muted shrink-0 text-xs">{tag.category}</span>
+                    </div>
+                    <p className="ui-text-muted mt-1 line-clamp-2 text-xs leading-relaxed">
+                      {tag.mission}
+                    </p>
+                  </button>
+                </TiltCard>
               );
             })
           )}

@@ -546,8 +546,8 @@ test('UI contract and approval invariants hold for Pass B', () => {
   assert.equal(chatSrc.includes('approveRequirementsVersion'), false);
   assert.equal(chatPageSrc.includes('approveRequirementsVersion'), false);
 
-  // stage5 invariant preserved
-  assert.equal((reqSrc.match(/await assertRequirementsNotLocked\(/g) ?? []).length, 3);
+  // stage5 invariant preserved (includes activateRequirementsVersion)
+  assert.equal((reqSrc.match(/await assertRequirementsNotLocked\(/g) ?? []).length, 4);
 });
 
 test('manual generateRequirementsDraft behaves identically in off, ask, and allowed modes', async () => {

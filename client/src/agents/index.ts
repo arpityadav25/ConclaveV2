@@ -1,4 +1,10 @@
-import { collabRunSettingKey, db, reqDraftPermissionSettingKey, tagSuggestionsSettingKey } from '@/db';
+import {
+  collabRunSettingKey,
+  db,
+  projectMemorySettingKey,
+  reqDraftPermissionSettingKey,
+  tagSuggestionsSettingKey,
+} from '@/db';
 import type {
   AgentRecord,
   MessageRecord,
@@ -118,6 +124,7 @@ export async function deleteProject(projectId: string): Promise<void> {
       await db.settings.delete(collabRunSettingKey(projectId));
       await db.settings.delete(tagSuggestionsSettingKey(projectId));
       await db.settings.delete(reqDraftPermissionSettingKey(projectId));
+      await db.settings.delete(projectMemorySettingKey(projectId));
       await db.projects.delete(projectId);
     }
   );
@@ -177,6 +184,7 @@ export async function updateAgent(
     model_id?: string | null;
     fallback_model_ids?: string[];
     fallback_mode?: import('@/db/types').AgentFallbackMode;
+    research_permission?: import('@/db/types').AgentResearchPermission;
   }
 ): Promise<AgentRecord> {
   const existing = await db.agents.get(agentId);
@@ -228,6 +236,13 @@ export async function updateAgent(
     nextSecondary = validated.secondaryTags;
   }
 
+  const nextResearchPerm =
+    existing.kind === 'orchestrator'
+      ? undefined
+      : patch.research_permission !== undefined
+        ? patch.research_permission
+        : existing.research_permission;
+
   const updated: AgentRecord = {
     ...existing,
     name: nextName,
@@ -236,6 +251,7 @@ export async function updateAgent(
     model_id: nextModelId,
     fallback_model_ids: nextFallbackIds,
     fallback_mode: nextFallbackMode,
+    ...(nextResearchPerm ? { research_permission: nextResearchPerm } : {}),
     updated_at: Date.now(),
   };
 

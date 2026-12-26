@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -8,6 +8,8 @@ const FOCUSABLE_SELECTOR = [
   'textarea:not([disabled])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
+
+const EXIT_ANIMATION_MS = 160;
 
 export interface ModalProps {
   open: boolean;
@@ -29,7 +31,7 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 
 /**
  * Accessible dialog wrapper providing Escape-to-close, optional backdrop click-to-close,
- * focus entry/restoration, and Tab focus trapping.
+ * focus entry/restoration, Tab focus trapping, and smooth enter/exit transitions.
  */
 export function Modal({
   open,
@@ -38,13 +40,15 @@ export function Modal({
   labelledBy,
   busy = false,
   closeOnBackdrop = true,
-  backdropClassName = 'glass-backdrop fixed inset-0 z-50 flex items-center justify-center p-4',
-  panelClassName = 'glass-modal w-full max-w-md rounded-2xl p-6',
+  backdropClassName = 'glass-backdrop fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] sm:p-4',
+  panelClassName = 'glass-modal max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-5 sm:max-h-[calc(100dvh-2rem)] sm:p-6',
   children,
 }: ModalProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   const busyRef = useRef(busy);
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -55,7 +59,22 @@ export function Modal({
   }, [busy]);
 
   useEffect(() => {
-    if (!open) return;
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+      return;
+    }
+    if (!rendered) return;
+    setClosing(true);
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+      setClosing(false);
+    }, EXIT_ANIMATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
+
+  useEffect(() => {
+    if (!open || !rendered) return;
 
     const previouslyFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -107,24 +126,28 @@ export function Modal({
         previouslyFocused.focus();
       }
     };
-  }, [open]);
+  }, [open, rendered]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   return (
     <div
-      className={backdropClassName}
+      className={`${backdropClassName} ${closing ? 'animate-backdrop-out pointer-events-none' : 'animate-backdrop-in'}`}
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
       aria-labelledby={labelledBy}
       onMouseDown={(e) => {
-        if (closeOnBackdrop && !busy && e.target === e.currentTarget) {
+        if (closeOnBackdrop && !busy && !closing && e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
-      <div ref={panelRef} tabIndex={-1} className={`${panelClassName} focus:outline-none`}>
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className={`${panelClassName} ${closing ? 'animate-modal-out' : 'animate-modal-in'} focus:outline-none`}
+      >
         {children}
       </div>
     </div>

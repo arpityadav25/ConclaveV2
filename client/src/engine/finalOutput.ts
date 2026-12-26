@@ -13,7 +13,7 @@ import type {
   ModelRecord,
   PartTokenUsage,
 } from '@/db/types';
-import { getLatestApprovedRequirements } from '@/orchestrator/requirements';
+import { resolveRunRequirements } from '@/orchestrator/requirements';
 import { getModelKey, isVaultUnlocked } from '@/vault';
 import { DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
 import { runClaimsAudit } from './claimsAudit';
@@ -401,18 +401,18 @@ export async function saveFinalOutputPartEdit(
 }
 
 async function loadGenerationContext(projectId: string) {
-  const [project, runState, ledger, rounds, approvedReq, agents, orchPrompt, testMode, swaps] =
+  const [project, runState, ledger, rounds, agents, orchPrompt, testMode, swaps] =
     await Promise.all([
       db.projects.get(projectId),
       getRunState(projectId),
       listLedgerItems(projectId),
       listRounds(projectId),
-      getLatestApprovedRequirements(projectId),
       listProjectAgents(projectId),
       getSetting(SETTING_KEYS.ORCHESTRATOR_PROMPT),
       getCollabTestMode(),
       listModelSwaps(projectId),
     ]);
+  const approvedReq = await resolveRunRequirements(projectId, runState);
 
   if (!project) throw new Error('Project not found.');
   if (runState.status === 'running' || runState.status === 'paused') {

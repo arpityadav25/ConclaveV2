@@ -16,8 +16,8 @@ export function PreviewNextTurnModal({ previewData, onClose }: PreviewNextTurnMo
       onClose={onClose}
       ariaLabel="Preview next turn context"
       closeOnBackdrop={true}
-      backdropClassName="glass-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
-      panelClassName="glass-modal flex max-h-[88vh] w-full max-w-4xl min-w-0 flex-col overflow-hidden rounded-2xl"
+      backdropClassName="glass-backdrop fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] sm:p-4"
+      panelClassName="glass-modal flex max-h-[88dvh] w-full max-w-4xl min-w-0 flex-col overflow-hidden rounded-2xl"
     >
       {previewData && (
         <>

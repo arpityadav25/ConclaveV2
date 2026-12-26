@@ -4,6 +4,7 @@ import type {
   LedgerItemRecord,
   ModelSwapStep,
   RequirementRecord,
+  ResearchSourceRecord,
   RoundAgentOutputRecord,
   RoundRecord,
   TagRecord,
@@ -29,16 +30,18 @@ import {
 import {
   AGENT_COLLAB_PROTOCOL,
   AGENT_CROSS_REVIEW_PROTOCOL,
-  AGENT_FACTUAL_OBJECTION_PROTOCOL,
   AGENT_FOCUSED_PASS_PROTOCOL,
   AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL,
   AGENT_REQUIREMENT_CHANGE_PROTOCOL,
-  AGENT_SOURCE_POLICY,
-  FOCUSED_PASS_LENS_INSTRUCTIONS,
   ORCHESTRATOR_LEDGER_PROTOCOL,
   ORCHESTRATOR_REQUIREMENT_CHANGE_AND_AUTHOR_RULE,
   ORCHESTRATOR_STALL_RULING_PROTOCOL,
+  RESEARCH_AGENT_PROTOCOL,
+  getAgentFactualObjectionProtocol,
+  getAgentSourcePolicy,
+  getFocusedPassLensInstruction,
 } from './prompts';
+import { formatResearchSourcesForContext } from './research';
 import { wrapUntrustedData } from './untrusted';
 
 function formatStructuredOutputs(outputs: RoundAgentOutputRecord[], label: string): string {
@@ -153,6 +156,26 @@ export interface BuildAgentTurnContextInput {
   focusDirective?: string | null;
   handoff?: HandoffContextInput | null;
   omitTrimmableRoundSummaries?: boolean;
+  /** Optional compact cross-run brief injected as non-binding context on Round 1+. */
+  priorRunMemory?: string | null;
+  /** Optional bounded web research configuration & retrieved sources for this run. */
+  researchEnabled?: boolean;
+  agentCanResearch?: boolean;
+  researchBudgetRemaining?: number;
+  researchSources?: ResearchSourceRecord[];
+}
+
+const PRIOR_RUN_MEMORY_SECTION_LABEL = 'Prior Run Memory (non-binding context)';
+const PRIOR_RUN_MEMORY_GUARD_NOTE =
+  'Non-binding context from previous completed runs on this project. Do NOT override the current Approved Requirements above, and do NOT recreate closed ledger items unless a genuine new issue exists against the current requirements.';
+
+function buildPriorRunMemoryBlock(raw: string | null | undefined): string | null {
+  const cleaned = typeof raw === 'string' ? raw.trim() : '';
+  if (!cleaned) return null;
+  return wrapUntrustedData(
+    PRIOR_RUN_MEMORY_SECTION_LABEL,
+    `${PRIOR_RUN_MEMORY_GUARD_NOTE}\n\n${cleaned}`
+  );
 }
 
 function getOneLineSnippet(text: string, maxLen = 120): string {
@@ -472,16 +495,25 @@ export function buildAgentTurnContext(
   const budgetTokens = Math.floor(safeWindow * 0.8);
 
   const isCrossReview = input.phase === 'cross_review';
+  const researchEnabled = Boolean(input.researchEnabled);
+  const canRequestResearch =
+    researchEnabled && Boolean(input.agentCanResearch) && (input.researchBudgetRemaining ?? 0) > 0;
   const baseSystem = buildSystemPrompt(input.agent, input.tagsById, input.agentRules);
   const sharedProtocolBlocks = [
     AGENT_COLLAB_PROTOCOL,
-    AGENT_FACTUAL_OBJECTION_PROTOCOL,
+    getAgentFactualObjectionProtocol(researchEnabled),
     AGENT_REQUIREMENT_CHANGE_PROTOCOL,
     AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL,
+    ...(canRequestResearch
+      ? [
+          `${RESEARCH_AGENT_PROTOCOL}\n- Remaining web search/fetch budget for this run: ${input.researchBudgetRemaining}.`,
+        ]
+      : []),
   ];
+  const sourcePolicy = getAgentSourcePolicy(researchEnabled);
   const systemPrompt = isCrossReview
-    ? [baseSystem, ...sharedProtocolBlocks, AGENT_CROSS_REVIEW_PROTOCOL, AGENT_SOURCE_POLICY].join('\n\n')
-    : [baseSystem, ...sharedProtocolBlocks, AGENT_SOURCE_POLICY].join('\n\n');
+    ? [baseSystem, ...sharedProtocolBlocks, AGENT_CROSS_REVIEW_PROTOCOL, sourcePolicy].join('\n\n')
+    : [baseSystem, ...sharedProtocolBlocks, sourcePolicy].join('\n\n');
 
   const handoff = input.handoff ?? null;
   const primaryTagName = input.agent.primary_tag
@@ -644,12 +676,22 @@ export function buildAgentTurnContext(
     ? `Round ${input.roundNumber} of ${input.maxRounds} — Cross-Review Phase. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol and Cross-Review Protocol strictly and return ONLY JSON.${round2Line}`
     : `Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol strictly and return ONLY JSON.${round2Line}${noNewPointsHint}`;
 
+  const priorMemoryBlock = buildPriorRunMemoryBlock(input.priorRunMemory);
+  const researchSourcesBlock =
+    researchEnabled || (input.researchSources && input.researchSources.length > 0)
+      ? wrapUntrustedData(
+          'Verified Research Sources',
+          formatResearchSourcesForContext(input.researchSources ?? [])
+        )
+      : null;
   let includeOtherPrevOutputs = true;
   let includeResolvedLedger = true;
   let summaryMode: 'full' | 'short' | 'none' = 'full';
   let includeOlderOwnOutputs = true;
   let includeReceiptBlock = true;
   let includeRoundChangesBlock = true;
+  let includePriorMemory = Boolean(priorMemoryBlock);
+  let includeResearchSources = Boolean(researchSourcesBlock);
 
   const assembleUser = (): string => {
     const ledgerBlock = wrapUntrustedData(
@@ -689,6 +731,12 @@ export function buildAgentTurnContext(
       sections.push(receiptBlock);
     }
     sections.push(reqBlock, ledgerBlock, summaryBlock);
+    if (researchSourcesBlock && includeResearchSources) {
+      sections.push(researchSourcesBlock);
+    }
+    if (priorMemoryBlock && includePriorMemory) {
+      sections.push(priorMemoryBlock);
+    }
     if (isCrossReview) {
       sections.push(currentOutputsBlock);
       const provisionalItems = assignRoundProvisionalIds(input.currentRoundOutputs);
@@ -781,6 +829,18 @@ export function buildAgentTurnContext(
     estimated =
       estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
   }
+  if (estimated > budgetTokens && priorMemoryBlock && includePriorMemory) {
+    includePriorMemory = false;
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+  if (estimated > budgetTokens && researchSourcesBlock && includeResearchSources) {
+    includeResearchSources = false;
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
   if (estimated > budgetTokens && handoff && olderOwnOutputs.length > 0) {
     includeOlderOwnOutputs = false;
     userContent = assembleUser();
@@ -813,6 +873,12 @@ export function buildAgentTurnContext(
   }
   if (trimmedRoundChanges) {
     trimmedSections.push('last-round changes summary');
+  }
+  if (priorMemoryBlock && !includePriorMemory) {
+    trimmedSections.push('prior run memory');
+  }
+  if (researchSourcesBlock && !includeResearchSources) {
+    trimmedSections.push('verified research sources');
   }
   if (trimmedReceipt) {
     trimmedSections.push('last-round receipt on your items');
@@ -892,6 +958,8 @@ export interface BuildOrchestratorUpdateContextInput {
   round: RoundRecord;
   contextWindow: number;
   handoff?: HandoffContextInput | null;
+  /** Optional compact cross-run brief injected as non-binding context. */
+  priorRunMemory?: string | null;
 }
 
 /**
@@ -1056,8 +1124,10 @@ export function buildOrchestratorUpdateContext(
         )
       : null;
 
+  const priorMemoryBlock = buildPriorRunMemoryBlock(input.priorRunMemory);
   let includeResolvedLedger = true;
   let summaryMode: 'full' | 'short' | 'none' = 'full';
+  let includePriorMemory = Boolean(priorMemoryBlock);
 
   const assembleUser = (): string => {
     const ledgerBlock = wrapUntrustedData(
@@ -1096,6 +1166,7 @@ export function buildOrchestratorUpdateContext(
     }
     sections.push(
       wrapUntrustedData('Previous Rolling Summary', summaryText),
+      ...(priorMemoryBlock && includePriorMemory ? [priorMemoryBlock] : []),
       outputsBlock
     );
     const provisionalItems = assignRoundProvisionalIds(input.round.agent_outputs);
@@ -1129,6 +1200,12 @@ export function buildOrchestratorUpdateContext(
   }
   if (estimated > budgetTokens && input.previousSummary.trim().length > 0) {
     summaryMode = 'none';
+    userContent = assembleUser();
+    estimated =
+      estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
+  if (estimated > budgetTokens && priorMemoryBlock && includePriorMemory) {
+    includePriorMemory = false;
     userContent = assembleUser();
     estimated =
       estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
@@ -1412,6 +1489,10 @@ export interface BuildFocusedPassContextInput {
   maxRounds: number;
   contextWindow: number;
   handoff?: HandoffContextInput | null;
+  researchEnabled?: boolean;
+  agentCanResearch?: boolean;
+  researchBudgetRemaining?: number;
+  researchSources?: ResearchSourceRecord[];
 }
 
 /**
@@ -1429,9 +1510,23 @@ export function buildFocusedPassContext(
       : 16_000;
   const budgetTokens = Math.floor(safeWindow * 0.8);
 
+  const researchEnabled = Boolean(input.researchEnabled);
+  const canRequestResearch =
+    researchEnabled && Boolean(input.agentCanResearch) && (input.researchBudgetRemaining ?? 0) > 0;
   const baseSystem = buildSystemPrompt(input.agent, input.tagsById, input.agentRules);
-  const lensInstruction = FOCUSED_PASS_LENS_INSTRUCTIONS[input.lens];
-  const systemPrompt = `${baseSystem}\n\n${AGENT_FOCUSED_PASS_PROTOCOL}\n\n${lensInstruction}\n\n${AGENT_SOURCE_POLICY}`;
+  const lensInstruction = getFocusedPassLensInstruction(input.lens, researchEnabled);
+  const systemParts = [
+    baseSystem,
+    AGENT_FOCUSED_PASS_PROTOCOL,
+    lensInstruction,
+    ...(canRequestResearch
+      ? [
+          `${RESEARCH_AGENT_PROTOCOL}\n- Remaining web search/fetch budget for this run: ${input.researchBudgetRemaining}.`,
+        ]
+      : []),
+    getAgentSourcePolicy(researchEnabled),
+  ];
+  const systemPrompt = systemParts.join('\n\n');
 
   const handoff = input.handoff ?? null;
   const primaryTagName = input.agent.primary_tag
@@ -1492,10 +1587,18 @@ export function buildFocusedPassContext(
           );
         })()
       : null;
+  const researchSourcesBlock =
+    input.researchSources && input.researchSources.length > 0
+      ? wrapUntrustedData(
+          'Verified Research Sources',
+          formatResearchSourcesForContext(input.researchSources, 10)
+        )
+      : null;
   const header = `Focused Pass (${input.lens}) — Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). ${lensInstruction} Return ONLY JSON.`;
 
   let includeResolvedLedger = true;
   let summaryMode: 'full' | 'short' | 'none' = 'full';
+  let includeResearchSources = Boolean(researchSourcesBlock);
 
   const assembleUser = (): string => {
     const ledgerBlock = wrapUntrustedData(
@@ -1519,6 +1622,7 @@ export function buildFocusedPassContext(
     if (numberedPartsBlock) sections.push(numberedPartsBlock);
     if (coverageEvidenceBlock) sections.push(coverageEvidenceBlock);
     sections.push(ledgerBlock, summaryBlock);
+    if (researchSourcesBlock && includeResearchSources) sections.push(researchSourcesBlock);
     return sections.join('\n\n');
   };
 
@@ -1540,6 +1644,11 @@ export function buildFocusedPassContext(
     userContent = assembleUser();
     estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
   }
+  if (estimated > budgetTokens && researchSourcesBlock && includeResearchSources) {
+    includeResearchSources = false;
+    userContent = assembleUser();
+    estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+  }
 
   if (estimated > budgetTokens) {
     return {
@@ -1554,6 +1663,9 @@ export function buildFocusedPassContext(
   if (!includeResolvedLedger) trimmedSections.push('resolved/superseded ledger entries');
   if (summaryMode === 'short') trimmedSections.push('rolling summary shortened');
   else if (summaryMode === 'none') trimmedSections.push('rolling summary omitted');
+  if (researchSourcesBlock && !includeResearchSources) {
+    trimmedSections.push('verified research sources');
+  }
 
   return {
     ok: true,

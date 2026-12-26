@@ -463,12 +463,13 @@ test('importBackup supports legacy v1-v4 backups, preserves newer data for kept 
   }
 });
 
-test('centralized project-scoped setting prefixes cover collab_run_, tag_suggestions_, and req_draft_permission_', () => {
+test('centralized project-scoped setting prefixes cover collab_run_, tag_suggestions_, req_draft_permission_, and project_memory_', () => {
   const keys = projectScopedSettingKeysForProject('proj-1');
   assert.deepEqual(keys, [
     `${PROJECT_SCOPED_SETTING_PREFIXES.COLLAB_RUN}proj-1`,
     `${PROJECT_SCOPED_SETTING_PREFIXES.TAG_SUGGESTIONS}proj-1`,
     `${PROJECT_SCOPED_SETTING_PREFIXES.REQ_DRAFT_PERMISSION}proj-1`,
+    `${PROJECT_SCOPED_SETTING_PREFIXES.PROJECT_MEMORY}proj-1`,
   ]);
   for (const k of keys) {
     assert.equal(extractProjectIdFromSettingKey(k), 'proj-1');
@@ -476,7 +477,7 @@ test('centralized project-scoped setting prefixes cover collab_run_, tag_suggest
   assert.equal(extractProjectIdFromSettingKey('collab_run_'), null);
   assert.equal(extractProjectIdFromSettingKey('theme'), null);
 
-  // Older backup without Stage 3 or tag suggestions preserves valid existing keys and prunes orphans for all 3 prefixes
+  // Older backup without Stage 3 or tag suggestions preserves valid existing keys and prunes orphans for all 4 prefixes
   const merged = mergeSettingsForImportPure(
     [
       { key: 'collab_run_keep', value: '{}', updated_at: 1 },
@@ -487,6 +488,8 @@ test('centralized project-scoped setting prefixes cover collab_run_, tag_suggest
     [
       { key: 'req_draft_permission_keep', value: 'allowed', updated_at: 1 },
       { key: 'req_draft_permission_drop', value: 'off', updated_at: 1 },
+      { key: 'project_memory_keep', value: '{}', updated_at: 1 },
+      { key: 'project_memory_drop', value: '{}', updated_at: 1 },
     ],
     false,
     new Set(['keep']),
@@ -494,7 +497,7 @@ test('centralized project-scoped setting prefixes cover collab_run_, tag_suggest
   );
   assert.deepEqual(
     merged.map((s) => s.key).sort(),
-    ['collab_run_keep', 'req_draft_permission_keep', 'tag_suggestions_keep']
+    ['collab_run_keep', 'project_memory_keep', 'req_draft_permission_keep', 'tag_suggestions_keep']
   );
 });
 

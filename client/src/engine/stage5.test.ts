@@ -929,7 +929,7 @@ test('code-level checks: deleteProject cascades final_outputs & tag_suggestions 
   const reqSrc = fs.readFileSync(path.resolve('client/src/orchestrator/requirements.ts'), 'utf8');
   assert.equal(
     (reqSrc.match(/await assertRequirementsNotLocked\(/g) ?? []).length,
-    3,
-    'createDraftRequirements, updateDraftRequirements, and approveRequirementsVersion must all enforce run lock'
+    4,
+    'createDraftRequirements, updateDraftRequirements, approveRequirementsVersion, and activateRequirementsVersion must all enforce run lock'
   );
 });

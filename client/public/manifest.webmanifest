@@ -1,0 +1,18 @@
+{
+  "name": "Conclave",
+  "short_name": "Conclave",
+  "description": "A calm, private workspace where specialized AI helpers and a lead coordinator plan projects together across switchable models.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#1b2735",
+  "theme_color": "#1b2735",
+  "icons": [
+    {
+      "src": "/conclave-logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

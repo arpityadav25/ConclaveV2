@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAuthHandlers } from './auth.ts';
 import { createForwardHandler } from './forward.ts';
+import { createResearchHandler, createResearchStatusHandler } from './research.ts';
 import { PRODUCTION_CSP, authenticateRequest, createFailedAuthLimiter } from './security.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -49,6 +50,14 @@ async function startServer(): Promise<void> {
     '/api/forward',
     express.json({ limit: '5mb' }),
     createForwardHandler({ failedAuthLimiter })
+  );
+
+  // Grounded web research & safe page fetch proxy
+  app.get('/api/research/status', createResearchStatusHandler({ failedAuthLimiter }));
+  app.post(
+    '/api/research',
+    express.json({ limit: '64kb' }),
+    createResearchHandler({ failedAuthLimiter })
   );
 
   // Any unmatched /api/* route must still fail closed with 401 when unauthenticated
