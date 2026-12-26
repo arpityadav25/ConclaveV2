@@ -436,6 +436,9 @@ export function shouldSkipCrossReviewForLowChangeRound(input: {
     };
   }
 
+  const AUTHOR_RESOLVED_BY_REF_RE = /\bresolved\s+by\b/i;
+  const LEDGER_SOLUTION_REF_RE = /\b[PD]-\d+\b/i;
+
   const allWithdrawnOrResolvedByAuthor = openItems.every((item) =>
     input.phase1Outputs.some((turn) => {
       if (turn.status !== 'valid' || !turn.output) return false;
@@ -443,7 +446,13 @@ export function shouldSkipCrossReviewForLowChangeRound(input: {
       return turn.output.position_changes.some((pc) => {
         if (pc.ref?.trim() !== item.id) return false;
         if (pc.change === 'withdrawn') return true;
-        return isExplicitWithdrawalNote(pc.note);
+        if (isExplicitWithdrawalNote(pc.note)) return true;
+        return (
+          item.type === 'objection' &&
+          pc.change === 'revised' &&
+          AUTHOR_RESOLVED_BY_REF_RE.test(pc.note ?? '') &&
+          LEDGER_SOLUTION_REF_RE.test(pc.note ?? '')
+        );
       });
     })
   );
@@ -451,7 +460,7 @@ export function shouldSkipCrossReviewForLowChangeRound(input: {
   if (allWithdrawnOrResolvedByAuthor) {
     return {
       skip: true,
-      reason: 'housekeeping round: no new objections or proposals, all open items withdrawn by author',
+      reason: 'housekeeping round: no new objections or proposals, all open items withdrawn or resolved by author',
     };
   }
 

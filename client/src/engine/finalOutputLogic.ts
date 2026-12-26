@@ -684,8 +684,8 @@ function buildPartInstructions(
   const closedPending = options.closedPendingDecisionObjections ?? [];
   const closedPendingNote =
     closedPending.length > 0
-      ? ` Also note these objections closed pending owner approval: ${closedPending
-          .map((c) => `Closed pending your decision on ${c.pendingIds.join(', ')}: ${c.summary}`)
+      ? ` Also note these objections were closed pending the project owner's approval of a proposed requirement change (plain words only — do NOT write any internal ledger IDs): ${closedPending
+          .map((c) => `Closed pending your decision: ${c.summary}`)
           .join('; ')}.`
       : '';
   const noLedgerIdsRule =
@@ -701,7 +701,7 @@ function buildPartInstructions(
     'Before finishing, check silently that nothing in the output contradicts an accepted proposal or a resolved constraint; any list, total, or summary derived from the body (for example shopping lists, cost totals, schedules) must include every item the body uses and no item the body does not use.';
 
   const keepApprovedReqRule = hasReqChanges
-    ? `Keep all approved requirements unchanged — do NOT apply any requirement-change proposal (${reqChangeIds.join(', ')}) because only the project owner can approve requirement changes.`
+    ? `Keep all approved requirements unchanged — do NOT apply any requirement-change proposal (${reqChangeIds.join(', ')}) because only the project owner can approve requirement changes. Do not introduce a new guideline or requirement from an unapproved proposal and then claim in Caveats that it was "not applied".`
     : '';
 
   const parsedLengthTarget =

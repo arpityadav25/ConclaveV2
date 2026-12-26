@@ -1207,3 +1207,54 @@ test('final plan prompts handle requires_user_approval caveats, priority order, 
   assert.equal(standInUnresolved.includes('**Target**'), false);
 });
 
+test('buildFinalOutputPartContext omits raw ledger IDs from Part 1 closed-pending Caveats and guards against caveat contradiction', () => {
+  const pendingProp: LedgerItemRecord = {
+    id: 'P-007',
+    project_id: 'proj-cp',
+    type: 'proposal',
+    status: 'open',
+    requires_user_approval: true,
+    round: 7,
+    updated_round: 7,
+    created_at: 7,
+    author_agent: 'a1',
+    author_name: 'Writer',
+    severity: null,
+    text: 'REQUIREMENT CHANGE: Add corporate recruitment anchor guideline.',
+  };
+  const closedPendingObj: LedgerItemRecord = {
+    id: 'O-003',
+    project_id: 'proj-cp',
+    type: 'objection',
+    status: 'resolved',
+    resolution_pending_decision: ['P-007'],
+    round: 6,
+    updated_round: 8,
+    created_at: 6,
+    author_agent: 'a2',
+    author_name: 'Skeptic',
+    severity: 'medium',
+    text: 'Unfounded assumption without structural anchors.',
+  };
+
+  const ctx = buildFinalOutputPartContext({
+    part: 'architecture',
+    mode: 'document',
+    orchestrator: makeOrchestrator('proj-cp'),
+    orchestratorPrompt: 'Base',
+    projectName: 'Script',
+    approvedReq: makeVideoScriptRequirements(true),
+    ledger: [pendingProp, closedPendingObj],
+    rounds: makeRounds('proj-cp'),
+    runState: makeRunState('proj-cp'),
+    contextWindow: 32_000,
+  });
+  assert.equal(ctx.ok, true);
+  if (ctx.ok) {
+    const sys = ctx.messages[0].content;
+    assert.ok(sys.includes('Closed pending your decision: Unfounded assumption without structural anchors.'));
+    assert.equal(sys.includes('Closed pending your decision on P-007'), false);
+    assert.ok(sys.includes('claim in Caveats that it was "not applied"'));
+  }
+});
+

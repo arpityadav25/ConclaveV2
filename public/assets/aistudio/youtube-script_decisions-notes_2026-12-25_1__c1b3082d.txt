@@ -1,0 +1,97 @@
+YOUTUBE SCRIPT - DECISIONS & NOTES
+==================================
+
+Exported: 2026-12-25
+Items: 11
+Engine rules: v15
+
+CONCERNS (4)
+------------
+
+O-001 | resolved | priority: medium | R1->R2 | by Fact-checker
+Risk of incorporating unverified exact statistics or market size claims regarding South Korea's plastic surgery industry.
+  Target: P-001
+  Why: Without web access or verified primary sources, citing specific national prevalence rates, market valuation figures, or ranking claims risks inaccuracy.
+  Suggested fix: Ensure the script relies on general qualitative historical and sociological descriptions rather than unsupported numeric prevalence claims.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R2 updated (open): withdrawal ignored: not raised by Editor
+  - R2 updated (resolved): Resolved by acceptance of P-003 and revision of P-001 into NEW-P1.
+
+O-002 | resolved | priority: medium | R1->R2 | by Skeptic
+Minute-by-minute micro-structuring for a 10-minute script introduces rigid pacing assumptions that fail during drafting.
+  Target: P-001
+  Why: Documentary voiceovers often require organic transitions and variable pacing based on thematic weight rather than strict 2-minute blocks per movement.
+  Suggested fix: Reframe the movement breakdown as flexible thematic sections rather than strict minute-allocated blocks.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 updated (open): withdrawal ignored: not raised by Editor
+  - R2 updated (resolved): Resolved by Writer's revision in NEW-P1 adopting flexible thematic sections.
+
+O-003 | resolved | priority: medium | R6->R8 | by Skeptic
+Unfounded assumption that a 10-minute documentary script can maintain a neutral, analytical tone while relying entirely on broad cultural and economic pressure premises without specific structural anchors.
+  Why: The project assumes that discussing 'Korea's obsession with plastic surgery' through general themes of societal pressure and historical background will naturally stay objective, risking sensationalism or superficial tropes common in foreign media coverage.
+  Suggested fix: Explicitly define the scope in the planning guidelines to ground the narrative in structural factors like employment regulations, mandatory resume photo practices, and economic development milestones rather than amorphous 'cultural obsession' tropes.
+  History:
+  - R6 created (open): Created by Skeptic in round 6
+  - R7 updated (open): revision ignored: not raised by Fact-checker
+  - R8 updated (resolved): Resolved by consensus adoption of proposal P-007, incorporating concrete structural and economic anchors.
+  - R8 updated (resolved): Closed on the basis of pending user decision P-007
+
+O-004 | resolved | priority: medium | R6->R8 | by Editor
+The premise that a 10-minute documentary script can maintain a strictly neutral tone while exploring a highly sensitive, emotionally charged cultural phenomenon like cosmetic surgery without inviting accusations of bias or oversimplification is fragile.
+  Why: Requirements mandate a 'neutral, analytical documentary tone' covering societal pressures and modern attitudes, but documentary scripts on cultural trends frequently fail when they rely on monolithic generalizations about national psychology.
+  Suggested fix: Add a specific constraint or pre-mortem mitigation ensuring the script explicitly highlights diverse individual perspectives and socioeconomic nuances rather than treating South Korea as a monolith.
+  History:
+  - R6 created (open): Created by Editor in round 6
+  - R7 updated (open): revision ignored: not raised by Fact-checker
+  - R8 updated (resolved): Resolved by consensus adoption of proposal P-007, countering monolithic cultural tropes with varied socioeconomic perspectives.
+  - R8 updated (resolved): Closed on the basis of pending user decision P-007
+
+SUGGESTIONS (7)
+---------------
+
+P-001 | accepted | R1->R2 | by Writer
+Structure the 10-minute voiceover script into four distinct narrative movements: (1) Opening hook and cultural landscape, (2) Historical roots and economic development, (3) Societal pressures, employment, and the corporate gaze, and (4) Modern counter-movements, shifting generational attitudes, and concluding synthesis, treated as flexible thematic sections rather than strict minute-allocated blocks.
+  History:
+  - R1 created (open): Created by Writer in round 1
+  - R2 updated (revised): Revised and superseded by NEW-P1.
+  - R2 updated (accepted): accepted: all agents agreed (round 2)
+
+P-002 | accepted | R1 | by Editor
+Establish a target word budget of 130 to 150 words per minute across all four script movements to align with the 1,300 to 1,500 word illustrative planning guideline.
+  History:
+  - R1 created (open): Created by Editor in round 1
+  - R1 updated (accepted): accepted: all agents agreed (round 1)
+
+P-003 | accepted | R1->R2 | by Fact-checker
+Establish a policy that any statistics or numeric claims regarding procedure volumes or market values must be framed through qualitative sociological trends or omitted to maintain objective documentary standards.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R2 updated (accepted): Accepted by team consensus to rely on qualitative sociological trends rather than unverified exact statistics.
+
+P-004 | accepted | R2->R3 | by Writer
+Revise P-001 to explicitly treat the four narrative movements as flexible thematic sections (Opening hook, Historical roots, Societal pressures, Modern counter-movements) rather than strict minute-allocated blocks, incorporating the qualitative framing policy from P-003.
+  History:
+  - R2 created (open): Created by Writer in round 2
+  - R3 updated (accepted): Accepted unanimously by all agents in Round 3.
+
+P-005 | accepted | R3 | by Writer
+Begin drafting the first section of the voiceover script covering Movement 1 (Opening hook and framing of stakes) using the qualitative sociological approach.
+  History:
+  - R3 created (open): Created by Writer in round 3
+  - R3 updated (accepted): accepted: all agents agreed (round 3)
+
+P-006 | accepted | R4->R5 | by Orchestrator
+Plan coverage gaps: the accepted plan does not yet explicitly address: R1 (To explore the cultural and economic pressures driving South Korea's plastic...); R3 (Include coverage of historical background, societal pressure, and modern...)
+  History:
+  - R4 created (open): Added automatically from coverage check in round 4. Coverage gap part IDs: R1, R3
+  - R5 updated (accepted): Accepted by all agents in Round 5 to ensure full coverage of R1 and R3.
+
+P-007 | open (unresolved at end of run) | NEEDS YOUR DECISION | R7 | by Writer
+REQUIREMENT CHANGE: Add a planning guideline specifying that the 10-minute script must incorporate concrete institutional and economic anchors (such as corporate recruitment norms and job market competitiveness) while explicitly countering monolithic cultural tropes by presenting varied socioeconomic perspectives.
+  History:
+  - R7 created (open): Created by Writer in round 7
+  - R7 merged raise (open): Re-proposed by Writer in round 7 (duplicate suppressed) [jaccard 1.00, overlap 1.00]
+  - R7 updated (open): needs user approval: changes an approved requirement
+  - R8 marked unresolved (open): Run ended with item still open (recorded as unresolved).

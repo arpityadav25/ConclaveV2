@@ -97,29 +97,30 @@ export function isPlaceholderRequirementPart(part: string): boolean {
 export const MIN_COVERAGE_PARTS_FOR_PASS = 2;
 
 const LENGTH_NUMBER_TOKEN = '(\\d{1,3}(?:,\\d{3})+|\\d+)';
+const NOT_PER_MINUTE = '(?!\\s*(?:per\\s+minute|/\\s*min(?:ute)?\\b))';
 
 export const LENGTH_TARGET_PATTERNS = {
   rangeBetween: new RegExp(
-    `\\bbetween\\s+${LENGTH_NUMBER_TOKEN}\\s+and\\s+${LENGTH_NUMBER_TOKEN}\\s+words?\\b`,
+    `\\bbetween\\s+${LENGTH_NUMBER_TOKEN}\\s+and\\s+${LENGTH_NUMBER_TOKEN}\\s+words?${NOT_PER_MINUTE}\\b`,
     'i'
   ),
   rangeTo: new RegExp(
-    `\\b${LENGTH_NUMBER_TOKEN}\\s*(?:to|[-–—])\\s*${LENGTH_NUMBER_TOKEN}\\s+words?\\b`,
+    `\\b${LENGTH_NUMBER_TOKEN}\\s*(?:to|[-–—])\\s*${LENGTH_NUMBER_TOKEN}\\s+words?${NOT_PER_MINUTE}\\b`,
     'i'
   ),
   max: new RegExp(
-    `\\b(?:no\\s+more\\s+than|up\\s+to|under|at\\s+most|maximum(?:\\s+of)?|max\\.?)\\s+${LENGTH_NUMBER_TOKEN}\\s+words?\\b`,
+    `\\b(?:no\\s+more\\s+than|up\\s+to|under|at\\s+most|maximum(?:\\s+of)?|max\\.?)\\s+${LENGTH_NUMBER_TOKEN}\\s+words?${NOT_PER_MINUTE}\\b`,
     'i'
   ),
   min: new RegExp(
-    `\\b(?:at\\s+least|minimum(?:\\s+of)?|min\\.?|no\\s+less\\s+than|over)\\s+${LENGTH_NUMBER_TOKEN}\\s+words?\\b`,
+    `\\b(?:at\\s+least|minimum(?:\\s+of)?|min\\.?|no\\s+less\\s+than|over)\\s+${LENGTH_NUMBER_TOKEN}\\s+words?${NOT_PER_MINUTE}\\b`,
     'i'
   ),
   approxKeyword: new RegExp(
-    `\\b(?:approximately|approx\\.?|about|around|roughly|target(?:\\s+length)?(?:\\s+of)?(?:\\s+(?:approximately|approx\\.?|about|around|roughly))?)\\s+~?${LENGTH_NUMBER_TOKEN}\\s*(?:-|\\s)?words?\\b`,
+    `\\b(?:approximately|approx\\.?|about|around|roughly|target(?:\\s+length)?(?:\\s+of)?(?:\\s+(?:approximately|approx\\.?|about|around|roughly))?)\\s+~?${LENGTH_NUMBER_TOKEN}\\s*(?:-|\\s)?words?${NOT_PER_MINUTE}\\b`,
     'i'
   ),
-  approxTilde: new RegExp(`~\\s*${LENGTH_NUMBER_TOKEN}\\s*(?:-|\\s)?words?\\b`, 'i'),
+  approxTilde: new RegExp(`~\\s*${LENGTH_NUMBER_TOKEN}\\s*(?:-|\\s)?words?${NOT_PER_MINUTE}\\b`, 'i'),
   approxHyphenWord: new RegExp(`\\b${LENGTH_NUMBER_TOKEN}-word\\b`, 'i'),
 } as const;
 

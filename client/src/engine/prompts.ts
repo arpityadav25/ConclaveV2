@@ -30,7 +30,7 @@ export const AGENT_COLLAB_PROTOCOL = [
   '- Do NOT list your own proposals in "agreements". For "position_changes": maintained = you keep YOUR OWN open objection or proposal unchanged. revised = you changed the text of YOUR OWN item (explain the change). withdrawn = you retract YOUR OWN item. To agree with someone else\'s item use the agreements list, never maintained or revised.',
   '- Reference exact ledger IDs (e.g. P-001, O-004, I-002, D-001) whenever responding to existing items. Double-check the ID matches the item you are describing; use target "requirements" for requirement-level objections instead of attaching them to an unrelated proposal or your own same-turn proposal.',
   '- Round 1: offer initial proposals from your role lens and flag gaps or ambiguities in the approved requirements.',
-  '- Round 2+: respond directly to open proposals and objections, state genuine agreements, raise new objections only if warranted, revise or withdraw your own proposals, and record position changes.',
+  '- Round 2+: answer open items, agree genuinely, raise new objections only if warranted, revise/withdraw your own items, record position changes. No process actions (e.g. "begin drafting").',
   '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose, explanations, or markdown code fences.',
   '- All four top-level keys ("agreements", "objections", "proposals", "position_changes") MUST be present (arrays may be empty; optional "no_new_points" on Round 2+ normal turns).',
   `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
@@ -114,7 +114,7 @@ export const REQUIREMENT_CHANGE_PREFIX = 'REQUIREMENT CHANGE:';
 
 export const AGENT_REQUIREMENT_CHANGE_PROTOCOL = [
   '# Approved Requirement Changes (Fixed Contract)',
-  `- When a proposal would change, relax, or replace an approved requirement (budget, time limit, audience, size, format, scope), its "text" MUST begin with "${REQUIREMENT_CHANGE_PREFIX}".`,
+  `- Use "${REQUIREMENT_CHANGE_PREFIX}" ONLY to alter, relax, or replace an approved requirement (budget, time, audience, size, format, scope, tone) — not for supporting guidelines.`,
 ].join('\n');
 
 export const AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER =
@@ -253,8 +253,8 @@ export const AGENT_FOCUSED_PASS_PROTOCOL = [
   '- Be brief and concrete.',
   '- "no_findings": true is a valid and encouraged answer when there is nothing new under this lens (for coverage, only when every listed part_id is included and "covered" with valid ledger IDs and verbatim evidence).',
   '- Return ONLY a single valid JSON object. Use exactly these field names:',
-  '{"agreements":[],"objections":[{"text":"...","severity":"low|medium|high|critical","evidence":"...","fix":"..."}],"proposals":[{"text":"...","rationale":"..."}],"position_changes":[],"no_findings":false,"coverage_check":[{"part_id":"R1","status":"covered|partial|not_covered","ledger_ids":["P-001"],"evidence":"...","note":"..."}]}',
-  '- Include "coverage_check" (every listed R1..Rn once) on coverage passes only; omit it on other lenses. Do NOT include "sign_off" or prose/markdown fences.',
+  '{"agreements":[],"objections":[{"text":"...","severity":"low|medium|high|critical","evidence":"...","fix":"..."}],"proposals":[{"text":"...","rationale":"..."}],"position_changes":[],"no_findings":false}',
+  '- On coverage passes ONLY, also add "coverage_check":[{"part_id":"R1","status":"covered|partial|not_covered","ledger_ids":["P-001"],"evidence":"...","note":"..."}] (every listed R1..Rn once). Omit "coverage_check" on other lenses. Do NOT include "sign_off" or prose/markdown fences.',
   `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
 ].join('\n');
 

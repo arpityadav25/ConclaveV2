@@ -858,3 +858,32 @@ test('8. CLAIMS_AUDIT_PROTOCOL excludes automatic checks and parseAndValidateCla
 test('9. ENGINE_RULES_VERSION is 15', () => {
   assert.equal(ENGINE_RULES_VERSION, 15);
 });
+
+test('10. parseLengthTarget ignores words-per-minute pacing ranges and selects total word budget', () => {
+  const target = parseLengthTarget(
+    makeReqContent({
+      final_output: {
+        deliverable: 'YouTube voiceover-only script',
+        structure: '10-minute runtime covering history and modern attitudes.',
+        format: 'plain text',
+        confirmed: true,
+      },
+    }),
+    [
+      {
+        id: 'P-002',
+        type: 'proposal',
+        status: 'accepted',
+        round: 1,
+        updated_round: 1,
+        created_at: 1,
+        text: 'Establish a target word budget of 130 to 150 words per minute across all four script movements to align with the 1,300 to 1,500 word illustrative planning guideline.',
+      },
+    ]
+  );
+  assert.ok(target);
+  assert.equal(target.kind, 'range');
+  assert.equal(target.min, 1170);
+  assert.equal(target.max, 1650);
+  assert.equal(target.source_label, 'ledger P-002');
+});

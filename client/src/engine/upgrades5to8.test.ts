@@ -14,6 +14,7 @@ import {
   buildRoundChangesSummaryLines,
   computeMinimumHandoffTokens,
 } from './context';
+import { shouldSkipCrossReviewForLowChangeRound } from './exit';
 import {
   formatLedgerForContext,
   hasRequirementChangePrefix,
@@ -21,6 +22,8 @@ import {
 } from './ledger';
 import {
   AGENT_COLLAB_PROTOCOL,
+  AGENT_FOCUSED_PASS_PROTOCOL,
+  AGENT_REQUIREMENT_CHANGE_PROTOCOL,
   LEDGER_UPDATE_SCHEMA_HINT,
   ORCHESTRATOR_LEDGER_PROTOCOL,
 } from './prompts';
@@ -443,4 +446,146 @@ test('audit fixes #5 & #7: orchestrator/focused contexts compact older closed it
       false
     );
   }
+});
+
+test('medium workflow fixes: prompt guards, off-lens coverage_check warning, and author-resolved housekeeping cross-review skip', () => {
+  assert.ok(AGENT_COLLAB_PROTOCOL.includes('No process actions'));
+  assert.ok(AGENT_REQUIREMENT_CHANGE_PROTOCOL.includes('not for supporting guidelines'));
+  assert.equal(
+    AGENT_FOCUSED_PASS_PROTOCOL.includes('"position_changes":[],"no_findings":false,"coverage_check"'),
+    false
+  );
+
+  const offLens = parseAndValidateAgentTurn(
+    JSON.stringify({
+      agreements: [],
+      objections: [],
+      proposals: [],
+      position_changes: [],
+      no_findings: true,
+      coverage_check: [{ part_id: 'R1', status: 'covered', ledger_ids: ['P-001'] }],
+    }),
+    { isFocusedPass: true, focusedLens: 'premises' }
+  );
+  assert.equal(offLens.ok, true);
+  if (offLens.ok) {
+    assert.equal(offLens.output.coverage_check, undefined);
+    assert.ok(
+      (offLens.output.warnings ?? []).some((w) => w.includes('Ignored "coverage_check"'))
+    );
+  }
+
+  const skipRes = shouldSkipCrossReviewForLowChangeRound({
+    roundNumber: 8,
+    testMode: false,
+    ledger: [
+      makeItem({
+        id: 'O-003',
+        type: 'objection',
+        status: 'open',
+        author_agent: 'a2',
+        author_name: 'Skeptic',
+        round: 6,
+        updated_round: 6,
+      }),
+      makeItem({
+        id: 'P-007',
+        type: 'proposal',
+        status: 'open',
+        requires_user_approval: true,
+        author_agent: 'a1',
+        author_name: 'Writer',
+        round: 7,
+        updated_round: 7,
+      }),
+    ],
+    priorRounds: [
+      {
+        id: 'r7',
+        project_id: 'p1',
+        number: 7,
+        max_rounds: 8,
+        outcome: null,
+        end_reason: null,
+        skipped_agents: [],
+        next_agent_position: 0,
+        kind: 'normal',
+        status: 'complete',
+        step: 'complete',
+        summary: '',
+        started_at: 1,
+        completed_at: 2,
+        agent_outputs: [],
+        cross_review_outputs: [
+          {
+            agent_id: 'a1',
+            agent_name: 'Writer',
+            primary_tag: 'Writer',
+            model_used: 'M1',
+            position: 0,
+            status: 'valid',
+            output: {
+              agreements: [],
+              objections: [],
+              proposals: [],
+              position_changes: [],
+              sign_off: { verdict: 'approve', note: 'OK' },
+            },
+            validation_error: null,
+            raw_response: '{}',
+            tokens_in: 1,
+            tokens_out: 1,
+            latency_ms: 1,
+            created_at: 1,
+          },
+        ],
+      },
+    ],
+    phase1Outputs: [
+      {
+        agent_id: 'a1',
+        agent_name: 'Writer',
+        primary_tag: 'Writer',
+        model_used: 'M1',
+        position: 0,
+        status: 'valid',
+        output: {
+          agreements: [{ ref: 'P-007', note: 'Endorse' }],
+          objections: [],
+          proposals: [],
+          position_changes: [],
+          no_new_points: true,
+        },
+        validation_error: null,
+        raw_response: '{}',
+        tokens_in: 1,
+        tokens_out: 1,
+        latency_ms: 1,
+        created_at: 1,
+      },
+      {
+        agent_id: 'a2',
+        agent_name: 'Skeptic',
+        primary_tag: 'Critic',
+        model_used: 'M2',
+        position: 1,
+        status: 'valid',
+        output: {
+          agreements: [{ ref: 'P-007', note: 'Endorse' }],
+          objections: [],
+          proposals: [],
+          position_changes: [
+            { ref: 'O-003', change: 'revised', note: 'Resolved by consensus adoption of P-007.' },
+          ],
+        },
+        validation_error: null,
+        raw_response: '{}',
+        tokens_in: 1,
+        tokens_out: 1,
+        latency_ms: 1,
+        created_at: 1,
+      },
+    ],
+  });
+  assert.equal(skipRes.skip, true);
 });

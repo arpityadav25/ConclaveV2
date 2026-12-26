@@ -687,6 +687,15 @@ export function parseAndValidateAgentTurn(
       }
     }
 
+    if (
+      options.focusedLens !== 'coverage' &&
+      Object.prototype.hasOwnProperty.call(obj, 'coverage_check') &&
+      obj.coverage_check !== undefined
+    ) {
+      warnings.push(
+        `Ignored "coverage_check" because it is only used on coverage passes (current lens: ${options.focusedLens}).`
+      );
+    }
     const coverageSatisfied =
       options.focusedLens === 'coverage' && coverage_check !== undefined;
     if (

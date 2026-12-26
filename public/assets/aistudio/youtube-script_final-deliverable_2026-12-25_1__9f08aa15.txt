@@ -1,0 +1,39 @@
+YOUTUBE SCRIPT - FINAL DELIVERABLE (V1)
+=======================================
+
+Exported: 2026-12-25
+Status: complete
+Written with: gemini-3.5-flash-lite-4
+
+----------------------------------------
+
+YOUTUBE VOICEOVER-ONLY SCRIPT: SOUTH KOREA'S COSMETIC SURGERY LANDSCAPE
+=======================================================================
+
+MOVEMENT 1: OPENING HOOK AND CULTURAL LANDSCAPE
+
+[Visual: Ambient shots of Seoul skyline, subway commuters, and modern commercial districts.]
+Voiceover: In contemporary Seoul, physical appearance intersects daily life in profound ways. Walking through districts like Gangnam, commercial signage reflects an industry deeply integrated into the urban fabric. This landscape invites a sober examination of how cosmetic procedures evolved from niche medical specialties into widespread social phenomena. Rather than viewing this trend through sensationalist lenses, an analytical approach reveals complex layers of history, economic development, and evolving social expectations.
+
+MOVEMENT 2: HISTORICAL ROOTS AND ECONOMIC DEVELOPMENT
+
+[Visual: Archival-style still images of mid-20th-century urban reconstruction and economic growth.]
+Voiceover: The expansion of aesthetic medicine closely mirrors South Korea's rapid post-war industrialization. As the nation transitioned into a major global economy, urbanization accelerated, concentrating populations in dense metropolitan centers. Medical infrastructure expanded rapidly, supported by advancements in specialized surgical techniques. Clinics multiplied in urban hubs, establishing accessible pathways for procedures that had previously been restricted to reconstructive medicine, thereby laying the groundwork for a burgeoning consumer market.
+
+MOVEMENT 3: SOCIETAL PRESSURES, EMPLOYMENT, AND THE CORPORATE GAZE
+
+[Visual: Corporate office buildings, professional attire, and recruitment advertisements.]
+Voiceover: Economic competitiveness in the labor market introduced distinct professional pressures. Historically, standard corporate application procedures required attached photographs, linking visual presentation directly to employment prospects in highly competitive industries. While recent regulatory adjustments discourage photograph requirements, corporate culture retains competitive dynamics where outward presentation remains one factor among many in professional advancement. Individuals navigate these expectations alongside peer influence and family considerations, balancing personal agency against prevailing workplace norms.
+
+MOVEMENT 4: MODERN COUNTER-MOVEMENTS, SHIFTING GENERATION ATTITUDES, AND CONCLUSION
+
+[Visual: Younger demographics in cafes, public parks, and social media interfaces.]
+Voiceover: Contemporary attitudes demonstrate noticeable shifts across generations. Emerging counter-movements advocate for body neutrality and natural appearances, challenging uniform aesthetic standards through digital platforms and public discourse. Younger demographics increasingly question institutional pressures, fostering diverse viewpoints on personal identity. Ultimately, South Korea's cosmetic surgery landscape reflects an ongoing dialogue between rapid modernization, institutional structures, and evolving individual expressions.
+
+----------------------------------------
+
+CAVEATS
+
+- Proposed change not applied, needs your approval: Add a planning guideline specifying that the 10-minute script must incorporate concrete institutional and economic anchors (such as corporate recruitment norms and job market competitiveness) while explicitly countering monolithic cultural tropes by presenting varied socioeconomic perspectives.
+- Closed pending your decision on P-007: Unfounded assumption that a 10-minute documentary script can maintain a neutral, analytical tone while relying entirely on broad cultural and economic pressure premises without specific structural anchors.
+- Closed pending your decision on P-007: The premise that a 10-minute documentary script can maintain a strictly neutral tone while exploring a highly sensitive, emotionally charged cultural phenomenon like cosmetic surgery without inviting accusations of bias or oversimplification is fragile.

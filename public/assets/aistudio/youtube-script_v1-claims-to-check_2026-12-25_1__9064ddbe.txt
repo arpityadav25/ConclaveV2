@@ -1,0 +1,22 @@
+Claims to Check — Final Output v1
+Generated from model memory without sources. This is a list of statements to verify, not a fact-check.
+Source: Model audit | Status: complete
+
+Automatic checks
+Automatic word-level checks, no model involved.
+Length: 348 words vs target 130 to 150 (accept 117 to 165) from ledger P-002: long
+Estimated spoken length: 2.3 minutes at 150 wpm
+Hedging phrases: 0 per 1,000 words: ok
+Source attributions: 0 statement(s) credit named sources; verify you supplied them
+Ledger ids: 0 removed, 1 remaining in text
+Requirement parts: 2 of 4 parts found in the text
+  - Not found (R2): A complete 10-minute voiceover-only script exploring the to…
+  - Not found (R7): Reframe the 1,300 to 1,500 word-count range for the 10-minu…
+  - R3: YouTube voiceover-only script — not word-checked (style or format)
+  - R5: Maintain a neutral, analytical documentary tone. — not word-checked (style or format)
+  - R6: Ensure a neutral and objective tone throughout the narrativ… — not word-checked (style or format)
+Requirement part check is word-level and can miss paraphrases.
+
+Summary: The deliverable is a general, high-level script outline without specific unverified statistics, dates, or named sources requiring correction.
+
+No concerns flagged. This is not verification.
