@@ -358,22 +358,46 @@ export async function saveFinalOutputPartEdit(
   if (!trimmed) {
     throw new Error('Section content cannot be empty.');
   }
-  const existing = await db.final_outputs.get(finalOutputId);
-  if (!existing) {
+  const initial = await db.final_outputs.get(finalOutputId);
+  if (!initial) {
     throw new Error('Final output version not found.');
   }
-  const updated: FinalOutputRecord = {
-    ...existing,
-    [part]: trimmed,
-    edited_at: Date.now(),
-    part_status: {
-      ...existing.part_status,
-      [part]: 'complete',
-    },
-  };
-  updated.status = deriveOverallStatus(updated.part_status, { finished: true });
-  await db.final_outputs.put(updated);
-  return updated;
+  const projectId = initial.project_id;
+  return withProjectOperationLock(
+    `final-output:${projectId}`,
+    'Saving manual edit',
+    async () => {
+      let updated!: FinalOutputRecord;
+      await db.transaction('rw', [db.final_outputs], async () => {
+        const existing = await db.final_outputs.get(finalOutputId);
+        if (!existing) {
+          throw new Error('Final output version not found.');
+        }
+        const staleAudit = existing.claims_audit
+          ? {
+              ...existing.claims_audit,
+              stale: true,
+              stale_reason: 'Deliverable edited manually after this audit ran.',
+            }
+          : undefined;
+        const next: FinalOutputRecord = {
+          ...existing,
+          [part]: trimmed,
+          edited_at: Date.now(),
+          part_status: {
+            ...existing.part_status,
+            [part]: 'complete',
+          },
+          ...(staleAudit ? { claims_audit: staleAudit } : {}),
+        };
+        next.status = deriveOverallStatus(next.part_status, { finished: true });
+        await db.final_outputs.put(next);
+        updated = next;
+      });
+      notifyProjectStoresChanged(projectId, ['final_outputs']);
+      return updated;
+    }
+  );
 }
 
 async function loadGenerationContext(projectId: string) {

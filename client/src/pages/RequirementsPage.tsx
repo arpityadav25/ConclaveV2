@@ -15,16 +15,23 @@ import type {
   RequirementsContent,
 } from '@/db/types';
 import {
+  BOILERPLATE_OVERLAP_THRESHOLD,
   approveRequirementsVersion,
   buildApproveDialogDescription,
+  checkDraftThinness,
+  computeTokenOverlap,
   createRevisionDraftFromVersion,
   generateRequirementsDraft,
   getUnconfirmedVersionBannerText,
+  listOrchestratorMessages,
   listRequirementsVersions,
+  sendOrchestratorMessage,
   updateDraftRequirements,
   validateRequirementsContent,
+  type DraftThinnessFlag,
 } from '@/orchestrator';
 import { executeGenerateDraftFlow } from '@/orchestrator/requirementsDraftFlow';
+import { inferFinalOutputMode } from '@/engine/finalOutputLogic';
 import { humanizeErrorMessage } from '@/providers';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadingBlock, LoadingButton } from '@/components/Loading';
@@ -38,6 +45,7 @@ interface RequirementsPageProps {
   focusVersionId?: string | null;
   requirementsLocked?: boolean;
   onRequestChangesInChat: (promptText: string) => void;
+  onOpenChat?: () => void;
   onRefreshWorkspace: () => Promise<void>;
 }
 
@@ -115,6 +123,72 @@ export function UnconfirmedVersionBanner({
   );
 }
 
+export type AssumptionAction = 'confirm' | 'move_to_questions' | 'delete';
+
+export function applyAssumptionAction(
+  content: RequirementsContent,
+  index: number,
+  action: AssumptionAction
+): RequirementsContent {
+  const item = content.assumptions[index];
+  if (item === undefined) return content;
+  const assumptions = content.assumptions.filter((_, i) => i !== index);
+  const important_decisions = [...content.important_decisions];
+  const open_questions = [...content.open_questions];
+
+  if (action === 'confirm') {
+    const confirmedText = `Confirmed by you: ${item}`;
+    if (!important_decisions.includes(confirmedText)) {
+      important_decisions.push(confirmedText);
+    }
+  } else if (action === 'move_to_questions') {
+    if (!open_questions.includes(item)) {
+      open_questions.push(item);
+    }
+  }
+
+  return {
+    ...content,
+    assumptions,
+    important_decisions,
+    open_questions,
+  };
+}
+
+export function buildThinnessFollowUpPrompt(flags: readonly DraftThinnessFlag[]): string {
+  const items = flags.map((f) => f.label).join('; ');
+  return `The current requirements draft looks thin on: ${items}. Please ask me focused questions to cover these gaps before I revise or approve it.`;
+}
+
+export interface DraftThinnessBannerProps {
+  flags: readonly DraftThinnessFlag[];
+  busy: boolean;
+  onAskOrchestrator: () => void;
+}
+
+export function DraftThinnessBanner({
+  flags,
+  busy,
+  onAskOrchestrator,
+}: DraftThinnessBannerProps) {
+  if (flags.length === 0) return null;
+  return (
+    <div className="notice-warn flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm">
+      <span>This draft looks thin: {flags.map((f) => f.label).join(', ')}.</span>
+      <LoadingButton
+        type="button"
+        loading={busy}
+        loadingLabel="Sending..."
+        disabled={busy}
+        onClick={onAskOrchestrator}
+        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+      >
+        Ask the Orchestrator to cover these
+      </LoadingButton>
+    </div>
+  );
+}
+
 function formatDate(ts: number): string {
   return new Date(ts).toLocaleString(undefined, {
     month: 'short',
@@ -156,15 +230,18 @@ export function RequirementsPage({
   focusVersionId,
   requirementsLocked = false,
   onRequestChangesInChat,
+  onOpenChat,
   onRefreshWorkspace,
 }: RequirementsPageProps) {
   const [versions, setVersions] = useState<RequirementRecord[]>([]);
+  const [userCorpus, setUserCorpus] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [cancellingGen, setCancellingGen] = useState(false);
   const [genStatus, setGenStatus] = useState('');
   const [savingDraft, setSavingDraft] = useState(false);
+  const [sendingThinnessPrompt, setSendingThinnessPrompt] = useState(false);
   const [creatingRevision, setCreatingRevision] = useState(false);
   const [approving, setApproving] = useState(false);
   const [confirmApproveOpen, setConfirmApproveOpen] = useState(false);
@@ -209,11 +286,20 @@ export function RequirementsPage({
       const seq = ++loadSeqRef.current;
       setLoading(true);
       try {
-        const rows = await listRequirementsVersions(projectId);
+        const [rows, messages] = await Promise.all([
+          listRequirementsVersions(projectId),
+          listOrchestratorMessages(projectId),
+        ]);
         if (!mountedRef.current || activeProjectIdRef.current !== projectId || loadSeqRef.current !== seq) {
           return;
         }
         setVersions(rows);
+        setUserCorpus(
+          messages
+            .filter((m) => m.author === 'user' && m.event_kind !== 'model_swap')
+            .map((m) => m.content)
+            .join('\n')
+        );
         const match =
           (preferredId ? rows.find((r) => r.id === preferredId) : undefined) ??
           rows[0] ??
@@ -237,6 +323,7 @@ export function RequirementsPage({
     setCancellingGen(false);
     setGenStatus('');
     setSavingDraft(false);
+    setSendingThinnessPrompt(false);
     setCreatingRevision(false);
     setEditing(false);
     setFeedback(null);
@@ -244,6 +331,7 @@ export function RequirementsPage({
       loadSeqRef.current += 1;
       setLoading(false);
       setVersions([]);
+      setUserCorpus('');
       setSelectedId(null);
       return;
     }
@@ -263,6 +351,82 @@ export function RequirementsPage({
     () => versions.find((v) => v.status === 'draft') ?? null,
     [versions]
   );
+
+  const thinnessFlags = useMemo(() => {
+    if (!selected || selected.status !== 'draft') return [];
+    const mode = inferFinalOutputMode(selected.content, project?.name);
+    return checkDraftThinness(selected.content, mode);
+  }, [selected, project?.name]);
+
+  async function handleAskOrchestratorAboutThinness() {
+    if (!project || !selected || selected.status !== 'draft') return;
+    if (thinnessFlags.length === 0 || sendingThinnessPrompt) return;
+    const projectId = project.id;
+    const promptText = buildThinnessFollowUpPrompt(thinnessFlags);
+    setSendingThinnessPrompt(true);
+    setFeedback(null);
+    try {
+      const res = await sendOrchestratorMessage(projectId, promptText, []);
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return;
+      if (res.error) {
+        setFeedback({
+          tone: 'error',
+          message: humanizeErrorMessage(res.error, 'Could not send message to the Orchestrator.'),
+        });
+        return;
+      }
+      onOpenChat?.();
+    } catch (err) {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'error',
+          message: humanizeErrorMessage(err, 'Could not send message to the Orchestrator.'),
+        });
+      }
+    } finally {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setSendingThinnessPrompt(false);
+      }
+    }
+  }
+
+  async function handleAssumptionAction(index: number, action: AssumptionAction) {
+    if (!project || !selected || selected.status !== 'draft') return;
+    if (requirementsLocked || savingDraft) return;
+    const updated = applyAssumptionAction(selected.content, index, action);
+    const validation = validateRequirementsContent(updated);
+    if (!validation.ok) {
+      setFeedback({
+        tone: 'error',
+        message: humanizeErrorMessage(
+          validation.errors.join(' '),
+          'Could not update this assumption.'
+        ),
+      });
+      return;
+    }
+    const projectId = project.id;
+    const targetId = selected.id;
+    setSavingDraft(true);
+    setFeedback(null);
+    try {
+      await updateDraftRequirements(targetId, validation.content);
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return;
+      await loadVersions(projectId, targetId);
+      await onRefreshWorkspace();
+    } catch (err) {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'error',
+          message: humanizeErrorMessage(err, 'Could not update your draft. Please try again.'),
+        });
+      }
+    } finally {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setSavingDraft(false);
+      }
+    }
+  }
 
   function startEditing(record: RequirementRecord) {
     setEditProjectName(record.content.project_overview.project_name);
@@ -724,6 +888,14 @@ export function RequirementsPage({
                 onCreateRevision={() => void handleCreateRevision()}
               />
 
+              {selected.status === 'draft' && (
+                <DraftThinnessBanner
+                  flags={thinnessFlags}
+                  busy={sendingThinnessPrompt}
+                  onAskOrchestrator={() => void handleAskOrchestratorAboutThinness()}
+                />
+              )}
+
               {editing ? (
                 <form onSubmit={saveDraftEdits} className="space-y-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1056,6 +1228,61 @@ export function RequirementsPage({
                     </div>
                     {selected.content.assumptions.length === 0 ? (
                       <p className="opacity-80">None recorded.</p>
+                    ) : selected.status === 'draft' ? (
+                      <ul className="space-y-2">
+                        {selected.content.assumptions.map((item, idx) => {
+                          const ungrounded =
+                            computeTokenOverlap(item, userCorpus) < BOILERPLATE_OVERLAP_THRESHOLD;
+                          return (
+                            <li
+                              key={`${idx}-${item}`}
+                              className="glass-inset flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm"
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <span>{sanitizeModelOutput(item)}</span>
+                                {ungrounded && (
+                                  <div>
+                                    <span className="inline-block rounded-md border border-[var(--warn-border)] px-2 py-0.5 text-[11px] font-medium">
+                                      not found in your messages
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={requirementsLocked || savingDraft}
+                                  title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+                                  onClick={() => void handleAssumptionAction(idx, 'confirm')}
+                                  className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={requirementsLocked || savingDraft}
+                                  title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+                                  onClick={() =>
+                                    void handleAssumptionAction(idx, 'move_to_questions')
+                                  }
+                                  className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                                >
+                                  Move to open questions
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={requirementsLocked || savingDraft}
+                                  title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+                                  onClick={() => void handleAssumptionAction(idx, 'delete')}
+                                  className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
                     ) : (
                       <ul className="list-disc space-y-1.5 pl-5">
                         {selected.content.assumptions.map((item, idx) => (

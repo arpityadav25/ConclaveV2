@@ -359,7 +359,40 @@ function extractGapPartIds(item: LedgerItemRecord): Set<string> {
 export function isExplicitWithdrawalNote(note: string | undefined, refId?: string): boolean {
   if (!note) return false;
   if (!/\bwithdraw(?:n|ing|s)?\b|\bretract(?:ed|ing|s)?\b/i.test(note)) return false;
-  if (/\b(not|n't|never)\b.{0,20}\b(withdraw|retract)/i.test(note)) return false;
+  // Reject explicit negations / refusals.
+  if (
+    /\b(?:not|n't|never|cannot|can't|won't|wouldn't|shouldn't|couldn't|refus(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|without|no\s+longer\s+need\s+to|no\s+need\s+to|instead\s+of)\b.{0,24}\b(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\b/i.test(
+      note
+    )
+  ) {
+    return false;
+  }
+  // Reject hypothetical, conditional, future, interrogative, or request phrasing.
+  if (
+    /\b(?:would|will|'ll|might|may|could|should|shall|willing\s+to|ready\s+to|open\s+to|happy\s+to|prepared\s+to|consider(?:ing)?|propos(?:e|es|ed|ing)|recommend(?:s|ed|ing)?|ask(?:s|ed|ing)?(?:\s+\w+){0,3}\s+to|request(?:s|ed|ing)?(?:\s+\w+){0,3}\s+to)\s+(?:be\s+)?(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\b/i.test(
+      note
+    )
+  ) {
+    return false;
+  }
+  if (
+    /\b(?:if|unless|until|when|once)\b[^.;]{0,60}\b(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\b/i.test(
+      note
+    )
+  ) {
+    return false;
+  }
+  if (/\b(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\b[^.!;]{0,20}\?/i.test(note)) {
+    return false;
+  }
+  // Reject quoted mentions like `"withdraw"` or `'withdrawn'`.
+  if (
+    /["'`][^"'`]{0,24}\b(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\b[^"'`]{0,24}["'`]/i.test(
+      note
+    )
+  ) {
+    return false;
+  }
   if (refId) {
     const normalizedRef = refId.trim().toUpperCase();
     const otherIds = Array.from(note.matchAll(/\b([DIPO]-\d{3,})\b/gi))
@@ -380,6 +413,10 @@ export function isExplicitWithdrawalNote(note: string | undefined, refId?: strin
         const targetsOther = otherIds.some((oid) => {
           const escOther = oid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           return (
+            new RegExp(
+              `\\b(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\\s+(?:the\\s+|my\\s+|their\\s+)?${escOther}\\b`,
+              'i'
+            ).test(note) ||
             new RegExp(
               `\\b${escOther}\\b\\s+(?:is|was|has been|had been|got|were|will be)?\\s*(?:withdraw(?:n|ing|s)?|retract(?:ed|ing|s)?)\\b`,
               'i'
@@ -1055,8 +1092,18 @@ export function applyLedgerOperations(
   const provisionalToRealId = new Map<string, string>();
   const inferredProvisionalItems = assignRoundProvisionalIds(roundAgentOutputs);
   const matchedProvisionalIds = new Set<string>();
+  const normalizeProvisionalIdKey = (rawId: string | null | undefined): string => {
+    if (!rawId) return '';
+    const cleaned = rawId
+      .trim()
+      .replace(/^[\[\(]+|[\]\):.,;]+$/g, '')
+      .trim()
+      .toUpperCase();
+    const m = /^NEW-([PO])0*(\d+)$/.exec(cleaned);
+    return m ? `NEW-${m[1]}${Number(m[2])}` : cleaned;
+  };
   const recordProvisionalBinding = (rawId: string | null | undefined, realId: string): void => {
-    const key = rawId?.trim().toUpperCase();
+    const key = normalizeProvisionalIdKey(rawId);
     if (!key) return;
     provisionalToRealId.set(key, realId);
     matchedProvisionalIds.add(key);
@@ -1071,7 +1118,7 @@ export function applyLedgerOperations(
       (item) =>
         item.type === opType &&
         item.agentId === authorAgent &&
-        !matchedProvisionalIds.has(item.provisionalId.toUpperCase())
+        !matchedProvisionalIds.has(normalizeProvisionalIdKey(item.provisionalId))
     );
     if (candidates.length === 0) return null;
     let best = candidates[0];
@@ -1089,18 +1136,22 @@ export function applyLedgerOperations(
     if (!rawRef) return null;
     const trimmed = rawRef.trim();
     if (!trimmed) return null;
-    return provisionalToRealId.get(trimmed.toUpperCase()) ?? trimmed;
+    const key = normalizeProvisionalIdKey(trimmed);
+    return provisionalToRealId.get(key) ?? provisionalToRealId.get(trimmed.toUpperCase()) ?? trimmed;
   };
+  const pendingReorderedObjectionTargets = new Map<string, string>();
 
   for (const op of createOps) {
     // Create operation
     const { authorAgent, authorName } = resolveAuthorAgent(op.author, agentsById);
     const effectiveProvisionalId =
-      op.provisional_id?.trim() || inferProvisionalId(op.type, authorAgent, op.text ?? '');
+      normalizeProvisionalIdKey(op.provisional_id) ||
+      inferProvisionalId(op.type, authorAgent, op.text ?? '');
 
     if (op.type === 'objection' && op.matches) {
+      const resolvedMatchId = resolveProvisionalRef(op.matches) ?? op.matches;
       const matchIdx = working.findIndex(
-        (i) => i.id === op.matches && i.type === 'objection'
+        (i) => i.id === resolvedMatchId && i.type === 'objection'
       );
       if (matchIdx === -1) {
         rejectedOps.push(
@@ -1257,16 +1308,22 @@ export function applyLedgerOperations(
 
     const resolvedTarget = resolveProvisionalRef(op.target);
     let sanitizedObjectionTarget: string | null = null;
+    let deferredProvisionalTarget: string | null = null;
     if (op.type === 'objection') {
-      const sanitized = sanitizeNewObjectionTarget(
-        resolvedTarget,
-        authorAgent,
-        roundNumber,
-        working
-      );
-      sanitizedObjectionTarget = sanitized.targetId;
-      if (sanitized.rejectedReason) {
-        rejectedOps.push(sanitized.rejectedReason);
+      const targetKey = normalizeProvisionalIdKey(op.target);
+      if (/^NEW-[PO]\d+$/.test(targetKey) && resolvedTarget === op.target?.trim()) {
+        deferredProvisionalTarget = targetKey;
+      } else {
+        const sanitized = sanitizeNewObjectionTarget(
+          resolvedTarget,
+          authorAgent,
+          roundNumber,
+          working
+        );
+        sanitizedObjectionTarget = sanitized.targetId;
+        if (sanitized.rejectedReason) {
+          rejectedOps.push(sanitized.rejectedReason);
+        }
       }
     }
 
@@ -1308,10 +1365,26 @@ export function applyLedgerOperations(
 
     working.push(record);
     appliedCreates.push(newId);
+    if (deferredProvisionalTarget) {
+      pendingReorderedObjectionTargets.set(newId, deferredProvisionalTarget);
+    }
     recordProvisionalBinding(effectiveProvisionalId, newId);
     if (op.type === 'objection' && severity) {
       countedRaisesThisRound.add(`${newId}::${authorAgent}`);
       newObjections.push({ id: newId, severity });
+    }
+  }
+
+  // Resolve objection targets referencing provisional IDs (e.g. NEW-P3) emitted later in createOps.
+  for (const [objId, provKey] of pendingReorderedObjectionTargets.entries()) {
+    const objIdx = working.findIndex((i) => i.id === objId);
+    if (objIdx === -1) continue;
+    const obj = working[objIdx];
+    const resolved = provisionalToRealId.get(provKey) ?? provKey;
+    const sanitized = sanitizeNewObjectionTarget(resolved, obj.author_agent, roundNumber, working);
+    working[objIdx] = { ...obj, target_id: sanitized.targetId };
+    if (sanitized.rejectedReason) {
+      rejectedOps.push(sanitized.rejectedReason);
     }
   }
 

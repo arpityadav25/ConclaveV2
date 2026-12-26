@@ -140,12 +140,13 @@ test('listCoverageRequirementParts removes style/format, length-target, and near
   const wt = loadFixture('War-tactics_run-fixture_2026-12-23_1__78e06105.json');
   assert.equal(listRequirementParts(wt.requirements.content).length, 6);
   const wtCov = listCoverageRequirementParts(wt.requirements.content);
-  assert.equal(wtCov.length, 4);
+  assert.equal(wtCov.length, 5);
   // Subset R4 collapsed into R1 (keeping first)
   assert.ok(wtCov[0].includes('modern operational tactics and overall strategy'));
   assert.ok(!wtCov.some((p) => p === 'Research and analyze modern operational tactics used by the Indian Navy.'));
-  // Length-target parts excluded from coverage list
-  assert.ok(wtCov.every((p) => !/1,500-word|approximately 1,500 words/i.test(p)));
+  // Pure length-target part excluded, while substantive 1,500-word intended outcome stays (Batch 6K)
+  assert.ok(wtCov.some((p) => /strategic challenges, and comparative outlook/i.test(p)));
+  assert.ok(wtCov.every((p) => !/^Target length of approximately 1,500 words\.?$/i.test(p)));
   // Subset R8 ("Rely on open-source defense research.") collapsed into R5
   assert.ok(wtCov.some((p) => p.includes('credible open-source defense research and public domain')));
   assert.ok(!wtCov.some((p) => p === 'Rely on open-source defense research.'));

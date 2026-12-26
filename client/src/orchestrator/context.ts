@@ -15,6 +15,7 @@ import {
   computeRequirementsCoverage,
   formatRequirementsCoverageForContext,
   formatRequirementsForContext,
+  getUncoveredInterviewTopics,
   hasFinalOutputRequirement,
   isFinalOutputConfirmed,
 } from './requirementsLogic';
@@ -400,9 +401,17 @@ export function buildOrchestratorContext(
 
   // Lowest priority: compact Requirements coverage block (dropped first under tight budgets)
   let draftCoverageIncluded = false;
+  const userMessageTexts = chronological
+    .filter((m) => m.author === 'user' && m.event_kind !== 'model_swap')
+    .map((m) => m.content);
+  const uncoveredTopicIds = getUncoveredInterviewTopics(
+    userMessageTexts,
+    latestReqContent
+  ).map((t) => t.id);
   const coverageBlockText = formatRequirementsCoverageForContext(
     computeRequirementsCoverage(latestReqContent),
-    MAX_COVERAGE_BLOCK_CHARS
+    MAX_COVERAGE_BLOCK_CHARS,
+    uncoveredTopicIds
   );
   const coverageSection = wrapUntrustedData('REQUIREMENTS COVERAGE', coverageBlockText);
   const coverageCost = estimateTokens(coverageSection) + 8;

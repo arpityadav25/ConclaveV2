@@ -295,6 +295,10 @@ export function reqDraftPermissionSettingKey(projectId: string): string {
   return `${PROJECT_SCOPED_SETTING_PREFIXES.REQ_DRAFT_PERMISSION}${projectId}`;
 }
 
+export function interviewGateFiredKey(projectId: string): string {
+  return `interview_gate_fired_${projectId}`;
+}
+
 export function projectScopedSettingKeysForProject(projectId: string): string[] {
   return [
     collabRunSettingKey(projectId),

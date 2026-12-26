@@ -27,7 +27,7 @@ import { computeFinalOutputAutoChecks, formatAutoChecksLines } from './deliverab
 import { formatHandoffNotice, type RunFailedModelEntry } from './failover';
 import { getFinalOutputMode } from './finalOutputLogic';
 import { withProjectOperationLock } from './locks';
-import { AGENT_SOURCE_POLICY, CLAIMS_AUDIT_PROTOCOL, CLAIMS_SOFTENING_PROTOCOL } from './prompts';
+import { CLAIMS_AUDIT_PROTOCOL, CLAIMS_SOFTENING_PROTOCOL } from './prompts';
 import {
   getCollabTestMode,
   getRunRequiredLenses,
@@ -206,8 +206,8 @@ export type BuildClaimsAuditContextResult =
 
 /**
  * Pure context builder for the claims audit call.
- * Includes: short approved requirements, capped deliverable text, deterministic
- * scanner candidates, and source-policy reminder. Excludes ledger and transcripts.
+ * Includes: short approved requirements, capped deliverable text, and deterministic
+ * scanner candidates. Excludes ledger, transcripts, and drafting source policy.
  */
 export function buildClaimsAuditContext(
   input: BuildClaimsAuditContextInput
@@ -221,7 +221,7 @@ export function buildClaimsAuditContext(
   const formattedCandidates = formatClaimCandidates(candidates);
   const shortReqs = formatShortRequirementsForAudit(input.approvedReq);
 
-  const systemPrompt = `${CLAIMS_AUDIT_PROTOCOL}\n\n${AGENT_SOURCE_POLICY}`;
+  const systemPrompt = CLAIMS_AUDIT_PROTOCOL;
 
   const sections: string[] = [];
   if (input.handoff) {
@@ -519,6 +519,11 @@ export function formatClaimsAuditText(
     CLAIMS_AUDIT_DISCLAIMER,
     `Source: ${audit.source === 'scan_only' ? 'Automatic scan (fallback)' : 'Model audit'} | Status: ${audit.status}`,
   ];
+  if (audit.stale) {
+    lines.push(
+      `WARNING: Stale audit — ${audit.stale_reason || 'deliverable was edited after this audit ran.'} Re-run Claims audit to refresh.`
+    );
+  }
   if (autoChecks) {
     lines.push('', ...formatAutoChecksLines(autoChecks));
   }
@@ -604,19 +609,25 @@ export async function runClaimsAudit(
     const { auditedText, truncatedNote } = truncateDeliverableForAudit(deliverableText);
 
     const persistAudit = async (audit: ClaimsAuditResult): Promise<ClaimsAuditResult> => {
-      const latest = await db.final_outputs.get(finalOutputId);
-      if (latest && latest.project_id === projectId) {
-        const autoChecks = computeFinalOutputAutoChecks(latest, approvedReq, nowFn(), {
-          ledger,
-          rounds,
-          requiredLenses: runState ? getRunRequiredLenses(runState) : [],
-        });
-        const updated: FinalOutputRecord = {
-          ...latest,
-          claims_audit: audit,
-          auto_checks: autoChecks,
-        };
-        await db.final_outputs.put(updated);
+      let saved = false;
+      await db.transaction('rw', [db.final_outputs], async () => {
+        const latest = await db.final_outputs.get(finalOutputId);
+        if (latest && latest.project_id === projectId) {
+          const autoChecks = computeFinalOutputAutoChecks(latest, approvedReq, nowFn(), {
+            ledger,
+            rounds,
+            requiredLenses: runState ? getRunRequiredLenses(runState) : [],
+          });
+          const updated: FinalOutputRecord = {
+            ...latest,
+            claims_audit: audit,
+            auto_checks: autoChecks,
+          };
+          await db.final_outputs.put(updated);
+          saved = true;
+        }
+      });
+      if (saved) {
         notifyProjectStoresChanged(projectId, ['final_outputs']);
       }
       return audit;
@@ -951,7 +962,7 @@ export function buildClaimsSofteningContext(
       `- ${item.id} [${formatClaimAuditIssueLabel(item.issue)}]: "${item.quote}"\n  Why: ${item.explanation}\n  Suggested direction: ${item.suggested_fix}`
   );
   const { auditedText, truncatedNote } = truncateDeliverableForAudit(cleanDeliverable);
-  const systemPrompt = `${CLAIMS_SOFTENING_PROTOCOL}\n\n${AGENT_SOURCE_POLICY}`;
+  const systemPrompt = CLAIMS_SOFTENING_PROTOCOL;
 
   const sections: string[] = [];
   if (input.handoff) {
@@ -1250,6 +1261,11 @@ export async function softenFlaggedClaims(
     }
     if (record.status !== 'complete') {
       throw new Error('Only completed final output versions can be softened.');
+    }
+    if (record.claims_audit?.stale) {
+      throw new Error(
+        'This claims audit is outdated because the deliverable was edited. Re-run the claims audit first.'
+      );
     }
     const flaggedItems = record.claims_audit?.items ?? [];
     if (flaggedItems.length === 0) {

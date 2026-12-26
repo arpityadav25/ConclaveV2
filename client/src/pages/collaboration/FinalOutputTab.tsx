@@ -1454,7 +1454,7 @@ export function FinalOutputTab({
                       <LoadingButton
                         type="button"
                         loading={softeningRunning}
-                        disabled={!canRunAudit || softeningRunning || auditRunning}
+                        disabled={!canRunAudit || softeningRunning || auditRunning || Boolean(audit.stale)}
                         onClick={() => void handleSoftenClaims()}
                         className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
                       >
@@ -1479,6 +1479,11 @@ export function FinalOutputTab({
 
                 {auditOpen && (
                   <div className="space-y-3 p-4">
+                    {audit?.stale && (
+                      <div className="notice-warn rounded-xl px-3 py-2 text-xs leading-relaxed">
+                        Outdated audit: {audit.stale_reason || 'deliverable was edited after this audit ran.'} Re-run claims audit to refresh.
+                      </div>
+                    )}
                     {autoChecks && (() => {
                       const trace = summarizeRequirementTrace(autoChecks.parts);
                       const lengthIsOk = autoChecks.length.status === 'ok';

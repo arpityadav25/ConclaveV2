@@ -147,6 +147,34 @@ export function hasLengthTargetPattern(text: string): boolean {
   );
 }
 
+const LENGTH_BOILERPLATE_WORDS = new Set([
+  'target', 'length', 'word', 'words', 'count', 'approx', 'approximately', 'about', 'around',
+  'roughly', 'between', 'and', 'no', 'more', 'less', 'than', 'up', 'to', 'under', 'over',
+  'at', 'most', 'least', 'maximum', 'minimum', 'max', 'min', 'of', 'in', 'a', 'an', 'the',
+  'is', 'be', 'keep', 'stay', 'limit', 'limited', 'strictly', 'total', 'overall', 'final',
+  'output', 'deliverable', 'document', 'report', 'draft', 'script', 'article', 'essay',
+  'brief', 'text', 'piece', 'write', 'written', 'produce', 'aim', 'for', 'with',
+]);
+
+/**
+ * True when a requirement part carries a word-count length target AND has little
+ * or no substantive topic content beyond specifying length (so substantive parts
+ * that merely mention "1,500-word" stay in coverage checks).
+ */
+export function isPureLengthTargetPart(text: string): boolean {
+  const source = text.trim().replace(/\s+/g, ' ');
+  if (!hasLengthTargetPattern(source)) return false;
+  let stripped = source;
+  for (const re of Object.values(LENGTH_TARGET_PATTERNS)) {
+    stripped = stripped.replace(new RegExp(re.source, `${re.flags.replace('g', '')}g`), ' ');
+  }
+  const substantiveTokens = stripped
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((tok) => tok.length >= 3 && !/^\d+$/.test(tok) && !LENGTH_BOILERPLATE_WORDS.has(tok));
+  return substantiveTokens.length <= 2;
+}
+
 export interface ListRequirementPartsOptions {
   /** Collapse near-duplicate / subset requirement parts keeping the first in order (default true). */
   deduplicateNearDuplicates?: boolean;
@@ -283,7 +311,7 @@ export function listRequirementParts(
     const cleaned = raw.trim().replace(/\s+/g, ' ');
     if (!cleaned || isPlaceholderRequirementPart(cleaned)) continue;
     if (options?.excludeStyleOrFormat && isStyleOrFormatPart(cleaned)) continue;
-    if (options?.excludeLengthTarget && hasLengthTargetPattern(cleaned)) continue;
+    if (options?.excludeLengthTarget && isPureLengthTargetPart(cleaned)) continue;
     const key = normalizeRequirementPart(cleaned);
     if (seen.has(key)) continue;
     seen.add(key);

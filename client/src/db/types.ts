@@ -686,6 +686,8 @@ export interface ClaimsAuditResult {
   tokens_in?: number;
   tokens_out?: number;
   tokens_thinking?: number;
+  stale?: boolean;
+  stale_reason?: string;
 }
 
 export type LengthTargetKind = 'approx' | 'range' | 'max' | 'min';

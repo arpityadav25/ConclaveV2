@@ -250,7 +250,8 @@ test('ask mode sets pending proposal, persists dismissal, and guards single draf
       return makeGeminiResponse('Great, I have enough details.\nREADY_TO_DRAFT');
     },
     async () => {
-      const turn = await sendOrchestratorMessage(projectId, 'Let us build this', []);
+      // User explicitly asks to proceed so this test exercises ask-mode proposal/dismissal past the interview gate
+      const turn = await sendOrchestratorMessage(projectId, 'Let us build this — go ahead and draft it', []);
       assert.equal(turn.error, null);
       assert.ok(turn.assistantMessage);
       const msgId = turn.assistantMessage!.id;
@@ -313,7 +314,8 @@ test('allowed mode auto-creates exactly one draft with created_by orchestrator a
       return makeGeminiResponse('I captured all requirements.\nREADY_TO_DRAFT');
     },
     async () => {
-      const turn = await sendOrchestratorMessage(projectId, 'Everything is answered.', []);
+      // User explicitly asks to proceed so this test exercises allowed-mode auto-drafting past the interview gate
+      const turn = await sendOrchestratorMessage(projectId, 'Everything is answered, go ahead.', []);
       assert.equal(turn.error, null);
       assert.ok(turn.assistantMessage);
       assert.equal(turn.assistantMessage!.content, 'I captured all requirements.');
@@ -403,7 +405,8 @@ test('drafting failure keeps saved assistant reply intact, marks failed, and suc
       return makeGeminiResponse('Saved chat answer.\nREADY_TO_DRAFT');
     },
     async () => {
-      const turn = await sendOrchestratorMessage(projectId, 'Summarize requirements', []);
+      // User explicitly asks to proceed so this test exercises retry behavior past the interview gate
+      const turn = await sendOrchestratorMessage(projectId, 'Summarize requirements and go ahead', []);
       assert.equal(turn.error, null);
       assert.ok(turn.assistantMessage);
       assert.equal(turn.assistantMessage!.content, 'Saved chat answer.');

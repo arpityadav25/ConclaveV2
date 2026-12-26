@@ -1,8 +1,10 @@
 import type {
+  FinalOutputMode,
   FinalOutputRequirement,
   NonFunctionalRequirementGroup,
   RequirementsContent,
 } from '@/db/types';
+import { parseLengthTarget } from '@/engine/deliverableChecks';
 import { sanitizeModelOutput } from '@/engine/untrusted';
 
 export function hasFinalOutputRequirement(
@@ -447,22 +449,331 @@ export function computeRequirementsCoverage(
 
 export function formatRequirementsCoverageForContext(
   coverage: RequirementsCoverage,
-  maxChars = MAX_COVERAGE_BLOCK_CHARS
+  maxChars = MAX_COVERAGE_BLOCK_CHARS,
+  uncoveredTopics?: readonly string[]
 ): string {
   const safeMax = Math.max(120, maxChars);
-  let text: string;
+  const parts: string[] = [];
+  if (uncoveredTopics && uncoveredTopics.length > 0) {
+    parts.push(`Interview topics not yet covered: ${uncoveredTopics.join(', ')}`);
+  }
   if (!coverage.hasDraft) {
-    text =
-      'No requirements draft or approved version exists yet. Missing: project name, objective, problem, intended outcome, final output, functional requirements, non-functional requirements, constraints, decisions.';
+    parts.push(
+      'No requirements draft or approved version exists yet. Missing: project name, objective, problem, intended outcome, final output, functional requirements, non-functional requirements, constraints, decisions.'
+    );
   } else {
-    const lines = [
+    parts.push(
       `Complete: ${coverage.complete.length > 0 ? coverage.complete.join(', ') : 'none'}`,
       `Missing: ${coverage.missing.length > 0 ? coverage.missing.join(', ') : 'none'}`,
       `Unconfirmed: ${coverage.unconfirmed.length > 0 ? coverage.unconfirmed.join(', ') : 'none'}`,
-      `Counts: ${coverage.assumptionsCount} assumption(s), ${coverage.openQuestionsCount} open question(s), ${coverage.decisionsCount} confirmed decision(s)`,
-    ];
-    text = lines.join('\n');
+      `Counts: ${coverage.assumptionsCount} assumption(s), ${coverage.openQuestionsCount} open question(s), ${coverage.decisionsCount} confirmed decision(s)`
+    );
   }
+  const text = parts.join('\n');
   if (text.length <= safeMax) return text;
   return `${text.slice(0, safeMax - 3).trimEnd()}...`;
+}
+
+export type InterviewTopicId =
+  | 'audience'
+  | 'scope'
+  | 'size'
+  | 'tone'
+  | 'include_avoid'
+  | 'premises'
+  | 'sources'
+  | 'done';
+
+export interface InterviewTopic {
+  id: InterviewTopicId;
+  label: string;
+  question: string;
+  pattern: RegExp;
+}
+
+export const INTERVIEW_TOPICS: readonly InterviewTopic[] = [
+  {
+    id: 'audience',
+    label: 'audience',
+    question: 'Who is the target audience or reader, and how familiar are they with the topic?',
+    pattern:
+      /\b(audience|readers?|viewers?|users?|customers?|listeners?|executives?|beginners?|experts?|engineers?|developers?|stakeholders?|clients?|patients?|students?|non-?technical|general public|target group|who is this for)\b/i,
+  },
+  {
+    id: 'scope',
+    label: 'scope',
+    question: 'What is in scope and out of scope for this deliverable?',
+    pattern:
+      /\b(scope|in[- ]scope|out[- ]of[- ]scope|focus on|only cover|boundaries|exclude|not covering|mvp|phase\s*1|modules?|features?\s*[:\-]|what to cover|what to build)\b/i,
+  },
+  {
+    id: 'size',
+    label: 'size',
+    question:
+      'What target length, duration, or size do you want (e.g., word count, minutes, pages, or number of sections)?',
+    pattern:
+      /\b(\d+\s*(?:words?|pages?|minutes?|mins?|hours?|secs?|seconds?|sections?|slides?|chapters?|bullets?|items?|steps?|screens?|endpoints?|k\s*words?)|length|duration|word count|how long|page count|short-?form|long-?form|brief|concise summary|detailed report|runtime|run time)\b/i,
+  },
+  {
+    id: 'tone',
+    label: 'tone',
+    question:
+      'What tone, style, or voice should it use (e.g., formal, conversational, technical, analytical, playful)?',
+    pattern:
+      /\b(tone|style|voice|formal|informal|casual|conversational|technical|academic|analytical|professional|friendly|playful|direct|blunt|witty|authoritative|plain[- ]language|simple english|persuasive|neutral|objective|editorial|narrative|cinematic|punchy|serious|educational)\b/i,
+  },
+  {
+    id: 'include_avoid',
+    label: 'include_avoid',
+    question: 'Is there anything that must be included, avoided, or treated as a hard limit?',
+    pattern:
+      /\b(must include|should include|include|avoid|do not|don't|never|exclude|no jargon|omit|skip|leave out|stay away from|must not|cannot|can't|forbidden|taboo|required element|hard limit)\b/i,
+  },
+  {
+    id: 'premises',
+    label: 'premises',
+    question:
+      'Are there any underlying premises, constraints, or assumptions you want challenged or treated as fixed?',
+    pattern:
+      /\b(premise|premises|assum\w*|constraint|constraints|budget|deadline|timeline|trade-?off|fixed|given|non-?negotiable|risk|compliance|legal|regulatory|platform|tech stack|limited to|under \$|within \d+)\b/i,
+  },
+  {
+    id: 'sources',
+    label: 'sources',
+    question:
+      'Should this rely on specific sources, data, or attached files, and are there any citation or accuracy rules?',
+    pattern:
+      /\b(source|sources|cite|citation|citations|reference|references|attached|upload\w*|file|files|document|pdf|data|dataset|benchmark|paper|study|studies|link|url|official docs|primary source|proprietary|fact-?check|no hallucinat\w*|verify)\b/i,
+  },
+  {
+    id: 'done',
+    label: 'done',
+    question: 'How will you know this deliverable is done and successful?',
+    pattern:
+      /\b(done|success|successful|outcome|goal|criteria|acceptance|measure|metric|kpi|ready when|ship|publish|approve|pass|sign[- ]off|definition of done|what success looks like|end result)\b/i,
+  },
+];
+
+export const INTERVIEW_GATE_PRIORITY_IDS: readonly InterviewTopicId[] = [
+  'size',
+  'scope',
+  'audience',
+  'tone',
+  'include_avoid',
+  'premises',
+  'sources',
+  'done',
+];
+
+function collectConfirmedDraftText(content: RequirementsContent | null | undefined): string {
+  if (!content) return '';
+  const chunks: string[] = [
+    content.project_overview?.project_name ?? '',
+    content.project_overview?.objective ?? '',
+    content.project_overview?.problem ?? '',
+    content.project_overview?.intended_outcome ?? '',
+    content.final_output?.deliverable ?? '',
+    content.final_output?.structure ?? '',
+    content.final_output?.format ?? '',
+    ...(content.functional_requirements ?? []),
+    ...(content.constraints ?? []),
+    ...(content.important_decisions ?? []),
+  ];
+  for (const group of content.non_functional_requirements ?? []) {
+    chunks.push(group.category ?? '', ...(group.items ?? []));
+  }
+  return chunks.filter(Boolean).join('\n');
+}
+
+export function getUncoveredInterviewTopics(
+  userMessages: readonly string[],
+  draftContent?: RequirementsContent | null
+): InterviewTopic[] {
+  const corpus = [
+    ...userMessages.filter((m) => typeof m === 'string' && m.trim().length > 0),
+    collectConfirmedDraftText(draftContent),
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const hasParsedLength = draftContent ? parseLengthTarget(draftContent) !== null : false;
+
+  return INTERVIEW_TOPICS.filter((topic) => {
+    if (topic.id === 'size' && hasParsedLength) return false;
+    return !topic.pattern.test(corpus);
+  });
+}
+
+const USER_PROCEED_PATTERN =
+  /\b(proceed|go ahead|draft it|just draft|write the draft|create the draft|make the draft|start drafting|that'?s enough|that is enough|that'?s all|move on|skip (?:the )?questions|ready to draft|draft now)\b/i;
+
+export function userAskedToProceed(userMessages: readonly string[]): boolean {
+  return userMessages.some((msg) => USER_PROCEED_PATTERN.test(msg));
+}
+
+export function pickInterviewGateQuestions(
+  uncoveredTopics: readonly InterviewTopic[],
+  limit = 3
+): InterviewTopic[] {
+  const byId = new Map(uncoveredTopics.map((t) => [t.id, t]));
+  const ordered: InterviewTopic[] = [];
+  for (const id of INTERVIEW_GATE_PRIORITY_IDS) {
+    const match = byId.get(id);
+    if (match) ordered.push(match);
+    if (ordered.length >= limit) break;
+  }
+  return ordered;
+}
+
+const OVERLAP_STOPWORDS = new Set([
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'had', 'her', 'was',
+  'one', 'our', 'out', 'has', 'have', 'been', 'from', 'that', 'this', 'with', 'they',
+  'will', 'would', 'there', 'their', 'what', 'about', 'which', 'when', 'make', 'like',
+  'time', 'just', 'know', 'take', 'into', 'your', 'some', 'could', 'them', 'other',
+  'than', 'then', 'only', 'also', 'more', 'very', 'any', 'such', 'over', 'most',
+  'should', 'must', 'does', 'did', 'none', 'being', 'using', 'used', 'based', 'per',
+  'without', 'specific', 'particular', 'general', 'standard', 'typical', 'normal',
+]);
+
+function normalizeContentTokens(text: string): Set<string> {
+  const out = new Set<string>();
+  const matches = text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  for (const raw of matches) {
+    const isNumeric = /^\d+$/.test(raw);
+    if (!isNumeric && raw.length < 3) continue;
+    if (isNumeric && raw.length < 2) continue;
+    if (OVERLAP_STOPWORDS.has(raw)) continue;
+    const stemmed = !isNumeric && raw.length > 4 && raw.endsWith('s') ? raw.slice(0, -1) : raw;
+    out.add(stemmed);
+  }
+  return out;
+}
+
+export function computeTokenOverlap(text: string, corpus: string): number {
+  const textTokens = normalizeContentTokens(text);
+  if (textTokens.size === 0) return 0;
+  const corpusTokens = normalizeContentTokens(corpus);
+  if (corpusTokens.size === 0) return 0;
+  let hits = 0;
+  for (const token of textTokens) {
+    if (corpusTokens.has(token)) hits += 1;
+  }
+  return hits / textTokens.size;
+}
+
+const BOILERPLATE_ASSUMPTION_PATTERNS: readonly RegExp[] = [
+  /\bno (?:strict |specific |hard |formal )?(?:external )?deadlines?\b/i,
+  /\bno (?:strict |specific |hard )?(?:proprietary|external)\b.{0,30}\b(?:sources?|requirements?|data|constraints?)\b/i,
+  /\bno (?:specific|strict|explicit|hard|special) .{0,40}\b(?:requirements?|constraints?|restrictions?|limitations?|deadlines?|budget|preferences?)\b/i,
+  /\bno external (?:dependencies|constraints?|deadlines?|requirements?|sources?)\b/i,
+  /\bassum(?:e|es|ed|ing) (?:no|standard|typical|default|normal)\b/i,
+  /\bunless otherwise specified\b/i,
+  /\bstandard (?:industry |best )?(?:practices?|conventions?|formats?|standards?)\b/i,
+  /\bpublicly available (?:sources?|information|data)\b/i,
+  /\bno (?:strict )?budget(?: constraints?| limits?)?\b/i,
+  /\btypical (?:timeline|turnaround|schedule)\b/i,
+  /\b(?:general|broad) audience\b/i,
+];
+
+export const BOILERPLATE_OVERLAP_THRESHOLD = 0.2;
+
+export function filterBoilerplateAssumptions(
+  content: RequirementsContent,
+  userMessages: readonly string[]
+): { content: RequirementsContent; removed: string[] } {
+  const userCorpus = userMessages.join('\n');
+  const kept: string[] = [];
+  const removed: string[] = [];
+  const openQuestions = [...content.open_questions];
+
+  for (const assumption of content.assumptions) {
+    const isBoilerplate = BOILERPLATE_ASSUMPTION_PATTERNS.some((re) => re.test(assumption));
+    const overlap = computeTokenOverlap(assumption, userCorpus);
+    if (isBoilerplate && overlap < BOILERPLATE_OVERLAP_THRESHOLD) {
+      removed.push(assumption);
+      const q = `Default assumption removed: ${assumption}. Please confirm or state it.`;
+      if (!openQuestions.includes(q)) {
+        openQuestions.push(q);
+      }
+    } else {
+      kept.push(assumption);
+    }
+  }
+
+  if (removed.length === 0) {
+    return { content, removed };
+  }
+
+  return {
+    content: {
+      ...content,
+      assumptions: kept,
+      open_questions: openQuestions,
+    },
+    removed,
+  };
+}
+
+export interface DraftThinnessFlag {
+  id: 'functional_requirements' | 'length_target' | 'tone_style' | 'assumptions' | 'premises_constraints';
+  label: string;
+}
+
+const TONE_PATTERN = INTERVIEW_TOPICS.find((t) => t.id === 'tone')!.pattern;
+const PREMISES_PATTERN = INTERVIEW_TOPICS.find((t) => t.id === 'premises')!.pattern;
+
+export function checkDraftThinness(
+  content: RequirementsContent,
+  mode?: FinalOutputMode
+): DraftThinnessFlag[] {
+  const flags: DraftThinnessFlag[] = [];
+
+  if ((content.functional_requirements ?? []).length < 3) {
+    flags.push({
+      id: 'functional_requirements',
+      label: 'fewer than 3 functional requirements',
+    });
+  }
+
+  if (mode !== 'software_build' && parseLengthTarget(content) === null) {
+    flags.push({
+      id: 'length_target',
+      label: 'no length or size target',
+    });
+  }
+
+  const toneText = [
+    content.final_output?.structure ?? '',
+    content.project_overview?.objective ?? '',
+    content.project_overview?.intended_outcome ?? '',
+    ...(content.constraints ?? []),
+    ...(content.important_decisions ?? []),
+    ...(content.non_functional_requirements ?? []).flatMap((g) => [g.category, ...g.items]),
+  ].join('\n');
+  if (!TONE_PATTERN.test(toneText)) {
+    flags.push({
+      id: 'tone_style',
+      label: 'no tone or style cues',
+    });
+  }
+
+  if ((content.assumptions ?? []).length > 2) {
+    flags.push({
+      id: 'assumptions',
+      label: 'more than 2 unconfirmed assumptions',
+    });
+  }
+
+  const premisesText = [
+    content.project_overview?.problem ?? '',
+    ...(content.important_decisions ?? []),
+  ].join('\n');
+  if ((content.constraints ?? []).length === 0 && !PREMISES_PATTERN.test(premisesText)) {
+    flags.push({
+      id: 'premises_constraints',
+      label: 'no premises or constraints',
+    });
+  }
+
+  return flags;
 }

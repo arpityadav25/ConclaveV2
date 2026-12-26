@@ -731,10 +731,28 @@ export async function generateSingleFinalOutputPart(
                     expReq.messages.reduce((sum, m) => sum + m.content.length, 0) / 3
                   )
                 ),
-              buildRequest: () => ({
-                ok: true,
-                messages: expReq.messages,
-              }),
+              buildRequest: (targetModel) => {
+                const win = resolveContextWindow(targetModel, input.testMode);
+                const budgetTokens = Math.floor(win * 0.8);
+                const estimatedTokens = Math.ceil(
+                  expReq.messages.reduce((sum, m) => sum + m.content.length, 0) / 4
+                );
+                if (estimatedTokens > budgetTokens) {
+                  return {
+                    ok: false as const,
+                    error: `Context window too small for section expansion "${target.label}" (estimated ${estimatedTokens.toLocaleString('en-US')} tokens exceeds budget of ${budgetTokens.toLocaleString('en-US')} tokens).`,
+                  };
+                }
+                return {
+                  ok: true as const,
+                  messages: expReq.messages,
+                  brief: {
+                    estimated_tokens: estimatedTokens,
+                    context_window: win,
+                    trimmed_sections: [],
+                  },
+                };
+              },
             }),
         });
 

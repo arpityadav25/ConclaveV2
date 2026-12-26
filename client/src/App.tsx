@@ -447,6 +447,7 @@ export function App() {
                   setChatPrefill(text);
                   setActiveRoute('chat');
                 }}
+                onOpenChat={() => setActiveRoute('chat')}
                 onRefreshWorkspace={() => refreshWorkspace(activeProjectId)}
               />
             )}
