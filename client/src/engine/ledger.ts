@@ -861,11 +861,13 @@ export function applyLedgerOperations(
   // same batch so objection resolutions citing them aren't rejected due to op ordering.
   const batchResolvedProposalIds = new Set<string>();
   const batchPendingApprovalIds = new Set<string>();
+  const unbackedNewProposalIds = new Set<string>();
   const recordBatchProposalTransition = (
     op: Extract<LedgerOperation, { op: 'update' }>
   ): void => {
     const candidate = working.find((i) => i.id === op.id);
     if (!candidate || candidate.type !== 'proposal') return;
+    if (unbackedNewProposalIds.has(candidate.id)) return;
     const nextText = op.text && op.text.trim() ? op.text.trim() : candidate.text;
     const requiresApproval =
       candidate.requires_user_approval === true || hasRequirementChangePrefix(nextText);
@@ -908,6 +910,12 @@ export function applyLedgerOperations(
         return;
       }
       const isStallRuling = op.source === 'stall_ruling';
+      if (!isStallRuling && unbackedNewProposalIds.has(item.id) && nextStatus !== 'open') {
+        rejectedOps.push(
+          `Update rejected for "${op.id}": cannot set status "${nextStatus}" on a newly created proposal in the same turn without agent review.`
+        );
+        return;
+      }
       const trimmedNote = op.note?.trim() ?? '';
       if (isStallRuling && !trimmedNote) {
         rejectedOps.push(
@@ -1102,6 +1110,9 @@ export function applyLedgerOperations(
     const m = /^NEW-([PO])0*(\d+)$/.exec(cleaned);
     return m ? `NEW-${m[1]}${Number(m[2])}` : cleaned;
   };
+  const knownProvisionalKeys = new Set(
+    inferredProvisionalItems.map((item) => normalizeProvisionalIdKey(item.provisionalId))
+  );
   const recordProvisionalBinding = (rawId: string | null | undefined, realId: string): void => {
     const key = normalizeProvisionalIdKey(rawId);
     if (!key) return;
@@ -1143,10 +1154,26 @@ export function applyLedgerOperations(
 
   for (const op of createOps) {
     // Create operation
-    const { authorAgent, authorName } = resolveAuthorAgent(op.author, agentsById);
+    const resolvedAuthor = resolveAuthorAgent(op.author, agentsById);
     const effectiveProvisionalId =
       normalizeProvisionalIdKey(op.provisional_id) ||
-      inferProvisionalId(op.type, authorAgent, op.text ?? '');
+      inferProvisionalId(op.type, resolvedAuthor.authorAgent, op.text ?? '');
+    const hasExplicitProvisionalId = Boolean(normalizeProvisionalIdKey(op.provisional_id));
+    const isAgentBackedProposal =
+      op.type === 'proposal' &&
+      Boolean(effectiveProvisionalId && knownProvisionalKeys.has(effectiveProvisionalId));
+    const isUnbackedResolvesProposal =
+      op.type === 'proposal' &&
+      !isAgentBackedProposal &&
+      /^(?:REQUIREMENT CHANGE:\s*)?Resolves\s+[OI]-\d+\s*:/i.test((op.text ?? '').trim());
+    const isOrchestratorInventedProposal =
+      op.type === 'proposal' &&
+      !isAgentBackedProposal &&
+      (isUnbackedResolvesProposal ||
+        resolvedAuthor.authorAgent === 'orchestrator' ||
+        hasExplicitProvisionalId);
+    const authorAgent = isUnbackedResolvesProposal ? 'orchestrator' : resolvedAuthor.authorAgent;
+    const authorName = isUnbackedResolvesProposal ? 'Orchestrator' : resolvedAuthor.authorName;
 
     if (op.type === 'objection' && op.matches) {
       const resolvedMatchId = resolveProvisionalRef(op.matches) ?? op.matches;
@@ -1365,6 +1392,9 @@ export function applyLedgerOperations(
 
     working.push(record);
     appliedCreates.push(newId);
+    if (isOrchestratorInventedProposal) {
+      unbackedNewProposalIds.add(newId);
+    }
     if (deferredProvisionalTarget) {
       pendingReorderedObjectionTargets.set(newId, deferredProvisionalTarget);
     }

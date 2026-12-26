@@ -155,6 +155,47 @@ export function applyAssumptionAction(
   };
 }
 
+export function hasFinalOutputContent(content: RequirementsContent): boolean {
+  const fo = content.final_output;
+  if (!fo) return false;
+  return Boolean(fo.deliverable.trim() || fo.structure.trim() || fo.format.trim());
+}
+
+export function applyBulkAssumptionAction(
+  content: RequirementsContent,
+  action: 'confirm_all' | 'delete_all'
+): RequirementsContent {
+  if (content.assumptions.length === 0) return content;
+  const important_decisions = [...content.important_decisions];
+  if (action === 'confirm_all') {
+    for (const item of content.assumptions) {
+      const confirmedText = `Confirmed by you: ${item}`;
+      if (!important_decisions.includes(confirmedText)) {
+        important_decisions.push(confirmedText);
+      }
+    }
+  }
+  return {
+    ...content,
+    assumptions: [],
+    important_decisions,
+  };
+}
+
+export function toggleFinalOutputConfirmed(
+  content: RequirementsContent,
+  confirmed: boolean
+): RequirementsContent {
+  if (!hasFinalOutputContent(content) || !content.final_output) return content;
+  return {
+    ...content,
+    final_output: {
+      ...content.final_output,
+      confirmed,
+    },
+  };
+}
+
 export function buildThinnessFollowUpPrompt(flags: readonly DraftThinnessFlag[]): string {
   const items = flags.map((f) => f.label).join('; ');
   return `The current requirements draft looks thin on: ${items}. Please ask me focused questions to cover these gaps before I revise or approve it.`;
@@ -390,20 +431,20 @@ export function RequirementsPage({
     }
   }
 
-  async function handleAssumptionAction(index: number, action: AssumptionAction) {
-    if (!project || !selected || selected.status !== 'draft') return;
-    if (requirementsLocked || savingDraft) return;
-    const updated = applyAssumptionAction(selected.content, index, action);
-    const validation = validateRequirementsContent(updated);
+  async function saveQuickDraftUpdate(
+    nextContent: RequirementsContent,
+    errorFallback: string,
+    okMessage?: string
+  ) {
+    if (!project || !selected || selected.status !== 'draft') return false;
+    if (requirementsLocked || savingDraft) return false;
+    const validation = validateRequirementsContent(nextContent);
     if (!validation.ok) {
       setFeedback({
         tone: 'error',
-        message: humanizeErrorMessage(
-          validation.errors.join(' '),
-          'Could not update this assumption.'
-        ),
+        message: humanizeErrorMessage(validation.errors.join(' '), errorFallback),
       });
-      return;
+      return false;
     }
     const projectId = project.id;
     const targetId = selected.id;
@@ -411,9 +452,13 @@ export function RequirementsPage({
     setFeedback(null);
     try {
       await updateDraftRequirements(targetId, validation.content);
-      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return;
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return false;
       await loadVersions(projectId, targetId);
       await onRefreshWorkspace();
+      if (okMessage && mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({ tone: 'ok', message: okMessage });
+      }
+      return true;
     } catch (err) {
       if (mountedRef.current && activeProjectIdRef.current === projectId) {
         setFeedback({
@@ -421,11 +466,44 @@ export function RequirementsPage({
           message: humanizeErrorMessage(err, 'Could not update your draft. Please try again.'),
         });
       }
+      return false;
     } finally {
       if (mountedRef.current && activeProjectIdRef.current === projectId) {
         setSavingDraft(false);
       }
     }
+  }
+
+  async function handleAssumptionAction(index: number, action: AssumptionAction) {
+    if (!selected) return;
+    await saveQuickDraftUpdate(
+      applyAssumptionAction(selected.content, index, action),
+      'Could not update this assumption.'
+    );
+  }
+
+  async function handleBulkAssumptionAction(action: 'confirm_all' | 'delete_all') {
+    if (!selected) return;
+    const count = selected.content.assumptions.length;
+    if (count === 0) return;
+    await saveQuickDraftUpdate(
+      applyBulkAssumptionAction(selected.content, action),
+      'Could not update assumptions.',
+      action === 'confirm_all'
+        ? `Moved ${count} assumption${count === 1 ? '' : 's'} to Confirmed decisions.`
+        : `Cleared ${count} assumption${count === 1 ? '' : 's'} from Draft v${selected.version}.`
+    );
+  }
+
+  async function handleToggleFinalOutputConfirmed(confirmed: boolean) {
+    if (!selected) return;
+    await saveQuickDraftUpdate(
+      toggleFinalOutputConfirmed(selected.content, confirmed),
+      'Could not update Final Output confirmation.',
+      confirmed
+        ? `Final Output confirmed on Draft v${selected.version}.`
+        : `Final Output marked as awaiting confirmation on Draft v${selected.version}.`
+    );
   }
 
   function startEditing(record: RequirementRecord) {
@@ -555,6 +633,61 @@ export function RequirementsPage({
     } finally {
       if (genAbortRef.current === controller) {
         genAbortRef.current = null;
+      }
+    }
+  }
+
+  async function handleApproveWithQuickFix(opts: {
+    confirmOutput?: boolean;
+    assumptions?: 'confirm_all' | 'delete_all';
+  }) {
+    if (!project || !selected || selected.status !== 'draft' || approving || savingDraft) return;
+    const projectId = project.id;
+    const targetId = selected.id;
+    let nextContent = selected.content;
+    if (opts.confirmOutput && hasFinalOutputContent(nextContent) && !nextContent.final_output?.confirmed) {
+      nextContent = toggleFinalOutputConfirmed(nextContent, true);
+    }
+    if (opts.assumptions && nextContent.assumptions.length > 0) {
+      nextContent = applyBulkAssumptionAction(nextContent, opts.assumptions);
+    }
+    const validation = validateRequirementsContent(nextContent);
+    if (!validation.ok) {
+      setFeedback({
+        tone: 'error',
+        message: humanizeErrorMessage(
+          validation.errors.join(' '),
+          'Could not update this draft before approving.'
+        ),
+      });
+      return;
+    }
+    setApproving(true);
+    try {
+      await updateDraftRequirements(targetId, validation.content);
+      const approved = await approveRequirementsVersion(targetId, 'user');
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return;
+      setConfirmApproveOpen(false);
+      setEditing(false);
+      await loadVersions(projectId, approved.id);
+      await onRefreshWorkspace();
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'ok',
+          message: `Approved version v${approved.version}. Earlier approved versions stay saved in history.`,
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setFeedback({
+          tone: 'error',
+          message: humanizeErrorMessage(err, 'Could not approve this version. Please try again.'),
+        });
+        setConfirmApproveOpen(false);
+      }
+    } finally {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setApproving(false);
       }
     }
   }
@@ -896,6 +1029,85 @@ export function RequirementsPage({
                 />
               )}
 
+              {confirmApproveOpen &&
+                selected.status === 'draft' &&
+                ((hasFinalOutputContent(selected.content) && !selected.content.final_output?.confirmed) ||
+                  selected.content.assumptions.length > 0) && (() => {
+                  const needsOutputConfirm =
+                    hasFinalOutputContent(selected.content) && !selected.content.final_output?.confirmed;
+                  const assumptionCount = selected.content.assumptions.length;
+                  const parts: string[] = [];
+                  if (needsOutputConfirm) parts.push('Final Output is not confirmed yet');
+                  if (assumptionCount > 0) {
+                    parts.push(
+                      `${assumptionCount} assumption${assumptionCount === 1 ? ' is' : 's are'} still unconfirmed`
+                    );
+                  }
+                  return (
+                    <div
+                      role="region"
+                      aria-label="Approve draft options"
+                      className="notice-warn space-y-3 rounded-xl px-4 py-3 text-sm"
+                    >
+                      <p className="font-medium">
+                        Before approving v{selected.version}: {parts.join(' and ')}.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={approving || savingDraft}
+                          onClick={() =>
+                            void handleApproveWithQuickFix({
+                              confirmOutput: needsOutputConfirm,
+                              assumptions: assumptionCount > 0 ? 'confirm_all' : undefined,
+                            })
+                          }
+                          className="btn-success rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                        >
+                          {needsOutputConfirm && assumptionCount > 0
+                            ? 'Confirm all & approve'
+                            : needsOutputConfirm
+                              ? 'Confirm output & approve'
+                              : 'Confirm assumptions & approve'}
+                        </button>
+                        {assumptionCount > 0 && (
+                          <button
+                            type="button"
+                            disabled={approving || savingDraft}
+                            onClick={() =>
+                              void handleApproveWithQuickFix({
+                                confirmOutput: needsOutputConfirm,
+                                assumptions: 'delete_all',
+                              })
+                            }
+                            className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                          >
+                            {needsOutputConfirm
+                              ? 'Confirm output, clear assumptions & approve'
+                              : 'Clear assumptions & approve'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={approving || savingDraft}
+                          onClick={() => void handleApprove()}
+                          className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                        >
+                          Approve as-is
+                        </button>
+                        <button
+                          type="button"
+                          disabled={approving || savingDraft}
+                          onClick={() => setConfirmApproveOpen(false)}
+                          className="rounded-xl px-2.5 py-1.5 text-xs font-medium opacity-80 hover:opacity-100 disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
               {editing ? (
                 <form onSubmit={saveDraftEdits} className="space-y-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1115,10 +1327,8 @@ export function RequirementsPage({
                       <h3 className="ui-text-muted text-xs font-semibold uppercase tracking-wider">
                         Final Output
                       </h3>
-                      {selected.content.final_output &&
-                        (selected.content.final_output.deliverable.trim() ||
-                          selected.content.final_output.structure.trim() ||
-                          selected.content.final_output.format.trim()) && (
+                      {hasFinalOutputContent(selected.content) && selected.content.final_output && (
+                        <div className="flex flex-wrap items-center gap-2">
                           <span
                             className={`text-xs font-medium ${
                               selected.content.final_output.confirmed
@@ -1130,7 +1340,23 @@ export function RequirementsPage({
                               ? 'Confirmed'
                               : 'Proposed — awaiting confirmation'}
                           </span>
-                        )}
+                          {selected.status === 'draft' && (
+                            <button
+                              type="button"
+                              disabled={requirementsLocked || savingDraft}
+                              title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+                              onClick={() =>
+                                void handleToggleFinalOutputConfirmed(
+                                  !selected.content.final_output?.confirmed
+                                )
+                              }
+                              className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                            >
+                              {selected.content.final_output.confirmed ? 'Unconfirm' : 'Confirm output'}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                     {!selected.content.final_output ||
                     (!selected.content.final_output.deliverable.trim() &&
@@ -1218,13 +1444,37 @@ export function RequirementsPage({
 
                   {/* 5. Assumptions — visibly separated */}
                   <div className="notice-warn space-y-2 rounded-xl p-4">
-                    <div>
-                      <h3 className="text-xs font-semibold uppercase tracking-wider">
-                        5. Assumptions
-                      </h3>
-                      <p className="mt-0.5 text-xs opacity-85">
-                        Kept separate from confirmed requirements until you verify them.
-                      </p>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-semibold uppercase tracking-wider">
+                          5. Assumptions
+                        </h3>
+                        <p className="mt-0.5 text-xs opacity-85">
+                          Kept separate from confirmed requirements until you verify them.
+                        </p>
+                      </div>
+                      {selected.status === 'draft' && selected.content.assumptions.length >= 2 && (
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={requirementsLocked || savingDraft}
+                            title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+                            onClick={() => void handleBulkAssumptionAction('confirm_all')}
+                            className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                          >
+                            Confirm all
+                          </button>
+                          <button
+                            type="button"
+                            disabled={requirementsLocked || savingDraft}
+                            title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
+                            onClick={() => void handleBulkAssumptionAction('delete_all')}
+                            className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                          >
+                            Clear all
+                          </button>
+                        </div>
+                      )}
                     </div>
                     {selected.content.assumptions.length === 0 ? (
                       <p className="opacity-80">None recorded.</p>
@@ -1331,7 +1581,14 @@ export function RequirementsPage({
       )}
 
       <ConfirmDialog
-        open={confirmApproveOpen}
+        open={
+          confirmApproveOpen &&
+          !(
+            selected?.status === 'draft' &&
+            ((hasFinalOutputContent(selected.content) && !selected.content.final_output?.confirmed) ||
+              selected.content.assumptions.length > 0)
+          )
+        }
         title={selected ? `Approve requirements v${selected.version}?` : 'Approve requirements?'}
         description={buildApproveDialogDescription(selected, approvedVersion)}
         confirmLabel="Approve version"

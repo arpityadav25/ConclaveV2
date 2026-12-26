@@ -1,0 +1,24 @@
+Claims to Check — Final Output v1
+Generated from model memory without sources. This is a list of statements to verify, not a fact-check.
+Source: Model audit | Status: complete
+
+Automatic checks
+Automatic word-level checks, no model involved.
+Length: 579 words vs target 500 to 1,000 (accept 450 to 1,100): ok
+Hedging phrases: 2 per 1,000 words: ok
+Source attributions: 0 statement(s) credit named sources; verify you supplied them
+Ledger ids: 0 removed, 0 remaining in text
+Requirement parts: 9 of 9 parts found in the text
+Requirement part check is word-level and can miss paraphrases.
+
+Summary: The report relies on unverified budget assumptions regarding Meta API costs and operational tooling within the 5,000 INR limit.
+
+C-1 [Invented precision | confidence: medium]
+Quote: "To respect the strict 5,000 INR total budget ceiling, the business model combines lean tooling with manual"
+Why: The specific 5,000 INR budget limit is treated as a hard ceiling, but whether official API costs and tools can actually fit within this exact amount is unverified.
+Fix: Label approximate or treat as a hypothetical planning constraint.
+
+C-2 [Unverifiable | confidence: medium]
+Quote: "Official Meta Cloud API provides account stability and compliance, which is evaluated carefully against the 5,000 INR tooling"
+Why: The text assumes Meta API pricing and compliance can be managed within the tight budget without citing specific current rate cards.
+Fix: Ask the user for a source or current Meta pricing schedule.

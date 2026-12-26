@@ -1,0 +1,22 @@
+{
+  "id": "preset-startup-launch-team",
+  "name": "Startup & launch team",
+  "description": "Product strategy and pricing paired with risk and assumption stress-testing for new launches.",
+  "agents": [
+    {
+      "name": "Product Strategist",
+      "primary_tag": "product-strategist",
+      "secondary_tags": ["competitive-analyst"]
+    },
+    {
+      "name": "Pricing Lead",
+      "primary_tag": "pricing-strategist",
+      "secondary_tags": ["cost-reviewer"]
+    },
+    {
+      "name": "Risk Skeptic",
+      "primary_tag": "risk-analyst",
+      "secondary_tags": ["assumption-hunter"]
+    }
+  ]
+}

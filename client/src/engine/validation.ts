@@ -126,6 +126,7 @@ export function parseAndValidateAgentTurn(
   rawText: string,
   options: {
     allowSignOff?: boolean;
+    ownOpenObjectionIds?: readonly string[] | ReadonlySet<string>;
     isFocusedPass?: boolean;
     focusedLens?: FocusedPassLens;
     requirementParts?: readonly string[];
@@ -419,6 +420,30 @@ export function parseAndValidateAgentTurn(
             errors.push(
               'sign_off with verdict "object" requires a "note" with at least 12 non-whitespace characters AND at least one of: a new objection in this turn, a "maintained" entry in position_changes, or a ledger ID (e.g., O-004) in the note.'
             );
+          }
+        } else if (verdict === 'approve' && options.ownOpenObjectionIds) {
+          const ownSet = new Set<string>();
+          for (const id of options.ownOpenObjectionIds) {
+            const norm = id.trim().toUpperCase();
+            if (norm) ownSet.add(norm);
+          }
+          if (ownSet.size > 0) {
+            const conflictingRefs = [
+              ...new Set(
+                position_changes
+                  .filter(
+                    (pc) =>
+                      pc.change === 'maintained' &&
+                      ownSet.has(pc.ref.trim().toUpperCase())
+                  )
+                  .map((pc) => pc.ref.trim().toUpperCase())
+              ),
+            ];
+            if (conflictingRefs.length > 0) {
+              warnings.push(
+                `sign_off "approve" conflicts with maintaining own open objection(s): ${conflictingRefs.join(', ')}. Output "withdrawn" if resolved, or "object" if still blocking exit.`
+              );
+            }
           }
         }
         sign_off = {

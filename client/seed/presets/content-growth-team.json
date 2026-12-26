@@ -1,0 +1,22 @@
+{
+  "id": "preset-content-growth-team",
+  "name": "Content & growth team",
+  "description": "Hook and title ideation, clear script writing, and editorial fact-checking for audience growth.",
+  "agents": [
+    {
+      "name": "Hook Specialist",
+      "primary_tag": "hook-title-specialist",
+      "secondary_tags": ["copywriter"]
+    },
+    {
+      "name": "Script Writer",
+      "primary_tag": "script-writer",
+      "secondary_tags": ["simplifier"]
+    },
+    {
+      "name": "Editor",
+      "primary_tag": "editor",
+      "secondary_tags": ["fact-checker"]
+    }
+  ]
+}

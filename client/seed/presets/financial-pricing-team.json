@@ -1,0 +1,22 @@
+{
+  "id": "preset-financial-pricing-team",
+  "name": "Financial & pricing team",
+  "description": "Unit economics modeling, pricing strategy, and skeptical cost/assumption review.",
+  "agents": [
+    {
+      "name": "Financial Modeler",
+      "primary_tag": "financial-modeler",
+      "secondary_tags": ["cost-reviewer"]
+    },
+    {
+      "name": "Pricing Strategist",
+      "primary_tag": "pricing-strategist",
+      "secondary_tags": ["market-analyst"]
+    },
+    {
+      "name": "Critic",
+      "primary_tag": "critic",
+      "secondary_tags": ["assumption-hunter"]
+    }
+  ]
+}

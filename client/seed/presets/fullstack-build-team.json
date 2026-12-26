@@ -1,0 +1,22 @@
+{
+  "id": "preset-fullstack-build-team",
+  "name": "Full-stack build team",
+  "description": "Frontend UX, backend and database design, and QA edge-case planning for product builds.",
+  "agents": [
+    {
+      "name": "Frontend Lead",
+      "primary_tag": "frontend-specialist",
+      "secondary_tags": ["ux-ui-designer"]
+    },
+    {
+      "name": "Backend Lead",
+      "primary_tag": "backend-specialist",
+      "secondary_tags": ["database-specialist"]
+    },
+    {
+      "name": "QA & Edge Cases",
+      "primary_tag": "qa-test-planner",
+      "secondary_tags": ["edge-case-finder"]
+    }
+  ]
+}

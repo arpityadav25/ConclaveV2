@@ -1,0 +1,22 @@
+{
+  "id": "preset-security-compliance-team",
+  "name": "Security & compliance team",
+  "description": "Security review, legal compliance, and adversarial edge-case auditing before release.",
+  "agents": [
+    {
+      "name": "Security Reviewer",
+      "primary_tag": "security-reviewer",
+      "secondary_tags": ["cloud-infrastructure"]
+    },
+    {
+      "name": "Legal & Compliance",
+      "primary_tag": "legal-compliance-reviewer",
+      "secondary_tags": ["risk-analyst"]
+    },
+    {
+      "name": "Edge-Case Auditor",
+      "primary_tag": "edge-case-finder",
+      "secondary_tags": ["critic"]
+    }
+  ]
+}

@@ -1538,6 +1538,17 @@ async function finalizeRun(
         }
       }
 
+      const extensions = current.round_extensions ?? [];
+      if (extensions.length > 0) {
+        const extParts = extensions.map((n) => `+${n}`).join(', ');
+        const initialCap = current.initial_max_rounds ?? current.max_rounds;
+        const singleOne = extensions.length === 1 && extensions[0] === 1;
+        const extLine = `Extended ${extParts} round${singleOne ? '' : 's'} from initial cap of ${initialCap}.`;
+        finalExplanation = finalExplanation.trim()
+          ? `${finalExplanation.trim()} ${extLine}`
+          : extLine;
+      }
+
       const now = Date.now();
       const exitMessage: MessageRecord = {
         id: `msg-${crypto.randomUUID()}`,
@@ -1563,6 +1574,17 @@ async function finalizeRun(
         attachment_ids: [],
         error: null,
       };
+      const priorExitIds = (
+        await db.messages
+          .where('[project_id+channel]')
+          .equals([state.project_id, 'agent_discussion'])
+          .toArray()
+      )
+        .filter((m) => m.event_kind === 'exit')
+        .map((m) => m.id);
+      if (priorExitIds.length > 0) {
+        await db.messages.bulkDelete(priorExitIds);
+      }
       await putDiscussionMessageInTx(state.project_id, exitMessage);
 
       closeOpenTickerItems(
@@ -2061,6 +2083,8 @@ export async function extendCollaborationRun(
         ...existing,
         status: ENGINE_RUN_STATUS.RUNNING,
         max_rounds: nextMax,
+        initial_max_rounds: existing.initial_max_rounds ?? existing.max_rounds,
+        round_extensions: [...(existing.round_extensions ?? []), actualAdded],
         end_reason: null,
         end_explanation: null,
         ended_at: null,
@@ -2857,11 +2881,25 @@ async function executeCollaborationLoopInner(
             const emptyTurnError =
               'Response contained no content (all arrays empty: agreements, objections, proposals, position_changes). State your position on at least one open item or add a suggestion.';
 
+            const ownOpenObjectionIds = isCrossReview
+              ? ledger
+                  .filter(
+                    (item) =>
+                      item.type === 'objection' &&
+                      item.status === 'open' &&
+                      item.author_agent === agent.id
+                  )
+                  .map((item) => item.id)
+              : undefined;
+
             // Strict validation + ONE controlled repair retry (never run JSON repair on truncated/thought-only replies)
             let isDuplicateCopy =
               isCrossReview && isIdenticalCrossReviewCopy(rawText, firstPassTurn);
             let isEmptyTurn = false;
-            let validation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
+            let validation = parseAndValidateAgentTurn(rawText, {
+              allowSignOff: isCrossReview,
+              ownOpenObjectionIds,
+            });
             if (validation.ok && isDuplicateCopy) {
               validation = { ok: false, errors: [duplicateCopyError] };
             } else if (validation.ok && isEmptyAgentTurn(validation.output)) {
@@ -3023,7 +3061,10 @@ async function executeCollaborationLoopInner(
               activeContextWindow = resolveContextWindow(repairRes.model, false);
               isDuplicateCopy =
                 isCrossReview && isIdenticalCrossReviewCopy(rawText, firstPassTurn);
-              validation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
+              validation = parseAndValidateAgentTurn(rawText, {
+                allowSignOff: isCrossReview,
+                ownOpenObjectionIds,
+              });
               if (validation.ok && isDuplicateCopy) {
                 validation = { ok: false, errors: [duplicateCopyError] };
               } else if (validation.ok && isEmptyAgentTurn(validation.output)) {
@@ -3156,7 +3197,20 @@ async function executeCollaborationLoopInner(
           const firstPassTurn = isCrossReview
             ? round.agent_outputs.find((o) => o.agent_id === agent.id) ?? null
             : null;
-          let testValidation = parseAndValidateAgentTurn(rawText, { allowSignOff: isCrossReview });
+          const ownOpenObjectionIds = isCrossReview
+            ? ledger
+                .filter(
+                  (item) =>
+                    item.type === 'objection' &&
+                    item.status === 'open' &&
+                    item.author_agent === agent.id
+                )
+                .map((item) => item.id)
+            : undefined;
+          let testValidation = parseAndValidateAgentTurn(rawText, {
+            allowSignOff: isCrossReview,
+            ownOpenObjectionIds,
+          });
           if (
             testValidation.ok &&
             isCrossReview &&

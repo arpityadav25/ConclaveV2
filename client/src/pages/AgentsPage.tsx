@@ -63,6 +63,8 @@ interface SlotCardProps {
   onChangePrimaryModel: (agentId: string, modelId: string | null) => Promise<void>;
   onRequestRemove?: (agent: AgentRecord) => void;
   onModelCalled: () => Promise<void>;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 function SlotCard({
@@ -76,6 +78,8 @@ function SlotCard({
   onChangePrimaryModel,
   onRequestRemove,
   onModelCalled,
+  collapsed = false,
+  onToggleCollapse,
 }: SlotCardProps) {
   const isOrchestrator = agent.kind === 'orchestrator';
   const [nameDraft, setNameDraft] = useState(agent.name);
@@ -280,27 +284,74 @@ function SlotCard({
   }
 
   const slotTitleLabel = isOrchestrator ? 'Orchestrator · Lead coordinator' : `Team member ${agent.position}`;
+  const primaryRoleName = agent.primary_tag
+    ? tagsById.get(agent.primary_tag)?.name ?? agent.primary_tag
+    : 'No main role';
+  const assignedModelLabel = assignedModel
+    ? `${assignedModel.display_name}`
+    : 'No model';
 
   return (
     <section
       aria-label={isOrchestrator ? 'Orchestrator slot' : `Agent slot: ${agent.name}`}
-      className={`rounded-2xl p-5 sm:p-6 ${
+      className={`rounded-2xl ${collapsed ? 'px-5 py-3.5 sm:px-6' : 'p-5 sm:p-6'} ${
         isOrchestrator ? 'glass-panel-orchestrator' : 'glass-panel'
       }`}
     >
       {/* Top row: identity + model selector + optional remove */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-        <div className="flex-1 space-y-3.5">
+        <div className={collapsed ? 'flex-1' : 'flex-1 space-y-3.5'}>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium ui-text-muted">
-              {slotTitleLabel}
-            </span>
+            {onToggleCollapse ? (
+              <button
+                type="button"
+                aria-expanded={!collapsed}
+                onClick={onToggleCollapse}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-[var(--text-primary)]"
+              >
+                {collapsed ? (
+                  <ChevronRight className="h-4 w-4 shrink-0 ui-text-muted" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 shrink-0 ui-text-muted" aria-hidden="true" />
+                )}
+                <span className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-xs font-medium ui-text-muted">
+                    {slotTitleLabel}
+                  </span>
+                  {collapsed && (
+                    <>
+                      <span className="text-sm font-semibold ui-text">
+                        {agent.name}
+                      </span>
+                      {!isOrchestrator && (
+                        <span className="text-xs ui-text-secondary">
+                          {primaryRoleName}
+                        </span>
+                      )}
+                      <span className="text-xs ui-text-muted">·</span>
+                      <span className="text-xs ui-text-muted truncate max-w-[16rem]">
+                        {assignedModelLabel}
+                      </span>
+                      {fallbackIds.length > 0 && (
+                        <span className="text-[11px] ui-text-muted tabular-nums">
+                          · {fallbackIds.length} backup{fallbackIds.length === 1 ? '' : 's'}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </span>
+              </button>
+            ) : (
+              <span className="text-xs font-medium ui-text-muted">
+                {slotTitleLabel}
+              </span>
+            )}
             {!isOrchestrator && onRequestRemove && (
               <button
                 type="button"
                 onClick={() => onRequestRemove(agent)}
                 aria-label={`Remove ${agent.name}`}
-                className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium ui-text-muted transition-colors hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)]"
+                className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium ui-text-muted transition-colors hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)]"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>Remove</span>
@@ -308,6 +359,8 @@ function SlotCard({
             )}
           </div>
 
+          {!collapsed && (
+          <>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label
@@ -708,6 +761,8 @@ function SlotCard({
               </div>
             )}
           </form>
+          </>
+          )}
         </div>
       </div>
     </section>
@@ -730,6 +785,7 @@ export function AgentsPage({
   const [agentToRemove, setAgentToRemove] = useState<AgentRecord | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
 
   const tagsById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
 
@@ -781,6 +837,28 @@ export function AgentsPage({
   const orchestrator = agents.find((a) => a.kind === 'orchestrator') ?? null;
   const specialistAgents = agents.filter((a) => a.kind === 'agent');
   const atLimit = specialistAgents.length >= MAX_AGENTS_PER_PROJECT;
+  const allSpecialistsCollapsed =
+    specialistAgents.length > 0 && specialistAgents.every((a) => collapsedIds.has(a.id));
+
+  function toggleAgentCollapse(agentId: string) {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(agentId)) next.delete(agentId);
+      else next.add(agentId);
+      return next;
+    });
+  }
+
+  function handleSetAllSpecialistsCollapsed(collapse: boolean) {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      for (const a of specialistAgents) {
+        if (collapse) next.add(a.id);
+        else next.delete(a.id);
+      }
+      return next;
+    });
+  }
 
   async function handleUpdate(
     agentId: string,
@@ -919,10 +997,21 @@ export function AgentsPage({
 
       {/* Specialist Agent Slots */}
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold ui-text">
-            Team agents
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h2 className="text-sm font-semibold ui-text">
+              Team agents
+            </h2>
+            {specialistAgents.length > 1 && (
+              <button
+                type="button"
+                onClick={() => handleSetAllSpecialistsCollapsed(!allSpecialistsCollapsed)}
+                className="text-xs font-medium ui-text-muted transition-colors hover:text-[var(--text-primary)]"
+              >
+                {allSpecialistsCollapsed ? 'Expand all' : 'Collapse all'}
+              </button>
+            )}
+          </div>
           {atLimit && (
             <span className="text-xs ui-text-muted">
               Maximum of {MAX_AGENTS_PER_PROJECT} team agents reached
@@ -948,6 +1037,8 @@ export function AgentsPage({
               onChangePrimaryModel={handleChangePrimaryModel}
               onRequestRemove={setAgentToRemove}
               onModelCalled={onRefresh}
+              collapsed={collapsedIds.has(agent.id)}
+              onToggleCollapse={() => toggleAgentCollapse(agent.id)}
             />
           ))
         )}

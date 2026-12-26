@@ -34,9 +34,39 @@ export async function ensureDatabaseSeeded(): Promise<void> {
     await db.tags.bulkPut(records);
   }
 
-  const existingPresetCount = await db.team_presets.count();
-  if (existingPresetCount === 0) {
-    await db.team_presets.bulkPut(buildBuiltinPresetRecords(now));
+  const SEEDED_PRESET_IDS_KEY = 'seeded_builtin_preset_ids';
+  const existingPresets = await db.team_presets.toArray();
+  const existingPresetIds = new Set(existingPresets.map((p) => p.id));
+  const trackedRaw = await db.settings.get(SEEDED_PRESET_IDS_KEY);
+  let trackedIds: Set<string> | null = null;
+  if (trackedRaw?.value) {
+    try {
+      const parsed: unknown = JSON.parse(trackedRaw.value);
+      if (Array.isArray(parsed)) {
+        trackedIds = new Set(parsed.filter((v): v is string => typeof v === 'string'));
+      }
+    } catch {
+      trackedIds = null;
+    }
+  }
+  const allBuiltinRecords = buildBuiltinPresetRecords(now);
+  const toInsert = allBuiltinRecords.filter((p) => {
+    if (existingPresetIds.has(p.id)) return false;
+    if (existingPresets.length === 0) return true;
+    return trackedIds ? !trackedIds.has(p.id) : true;
+  });
+  if (toInsert.length > 0) {
+    await db.team_presets.bulkPut(toInsert);
+  }
+  const nextTracked = new Set<string>(trackedIds ?? []);
+  for (const p of allBuiltinRecords) nextTracked.add(p.id);
+  const nextTrackedJson = JSON.stringify(Array.from(nextTracked).sort());
+  if (trackedRaw?.value !== nextTrackedJson) {
+    await db.settings.put({
+      key: SEEDED_PRESET_IDS_KEY,
+      value: nextTrackedJson,
+      updated_at: now,
+    });
   }
 
   const defaults: Array<[string, string]> = [

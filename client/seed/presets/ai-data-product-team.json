@@ -1,0 +1,22 @@
+{
+  "id": "preset-ai-data-product-team",
+  "name": "AI & data product team",
+  "description": "ML and data design, prompt reliability, and system architecture with security guardrails.",
+  "agents": [
+    {
+      "name": "ML & Data Lead",
+      "primary_tag": "data-ml-specialist",
+      "secondary_tags": ["performance-engineer"]
+    },
+    {
+      "name": "Prompt Engineer",
+      "primary_tag": "prompt-engineer",
+      "secondary_tags": ["edge-case-finder"]
+    },
+    {
+      "name": "System Architect",
+      "primary_tag": "system-architect",
+      "secondary_tags": ["security-reviewer"]
+    }
+  ]
+}

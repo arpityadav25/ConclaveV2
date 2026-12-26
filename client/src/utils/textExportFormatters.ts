@@ -15,7 +15,12 @@ import {
   getOpenAuthorObjectionIdsForRound,
   hasRequirementChangePrefix,
 } from '@/engine/ledger';
-import { formatCoverageCheckLine, getRoundCoverageCheckLine } from '@/engine/focusedPass';
+import {
+  formatCoverageCheckLine,
+  getRoundCoverageCheckLine,
+  getTrailingNoFindingsFocusedRounds,
+  selectLatestSubstantiveSummaryRound,
+} from '@/engine/focusedPass';
 import { formatRoundProgressLine } from '@/engine/progress';
 import { hasFinalOutputRequirement } from '@/orchestrator/requirementsLogic';
 import type { DiscussionMessageGroup } from '@/engine/runStore';
@@ -393,8 +398,9 @@ export function formatSummaryPlainText(
     .filter((r) => r.summary.trim().length > 0);
   if (withSummary.length === 0) return '';
 
-  const latest = withSummary[withSummary.length - 1];
+  const latest = selectLatestSubstantiveSummaryRound(withSummary) ?? withSummary[withSummary.length - 1];
   const latestReason = latest.end_reason ?? latest.outcome;
+  const trailingFocused = getTrailingNoFindingsFocusedRounds(withSummary, latest);
 
   const lines: string[] = [
     heading(`${projectName} - Summary`, 1),
@@ -408,6 +414,12 @@ export function formatSummaryPlainText(
     lines.push(`Outcome: ${latestReason.replace(/_/g, ' ')}`);
   }
   lines.push('', markdownToPlainText(latest.summary).trimEnd());
+  if (trailingFocused.length > 0) {
+    lines.push('');
+    for (const r of trailingFocused) {
+      lines.push(`After Round ${r.number}: ${r.summary.trim()}`);
+    }
+  }
 
   if (withSummary.length > 1) {
     lines.push('', heading('All Round Summaries', 2));

@@ -2,7 +2,10 @@ import React from 'react';
 import { Download } from 'lucide-react';
 import type { CollabRunDisplayStatus, RoundRecord } from '@/db/types';
 import { COLLAB_DISPLAY_STATUS, deriveRoundDisplayStatus } from '@/engine';
-import { getRoundCoverageCheckLine } from '@/engine/focusedPass';
+import {
+  getRoundCoverageCheckLine,
+  getTrailingNoFindingsFocusedRounds,
+} from '@/engine/focusedPass';
 import { formatRoundProgressLine } from '@/engine/progress';
 import { buildTextDownloadFilename } from '@/utils/plainText';
 import { formatSummaryPlainText } from '@/utils/textExportFormatters';
@@ -53,6 +56,10 @@ export function RollingSummaryTab({
   const latestEndReason = latestSummaryRound
     ? latestSummaryRound.end_reason ?? latestSummaryRound.outcome
     : null;
+  const trailingFocusedNotes = getTrailingNoFindingsFocusedRounds(
+    rounds,
+    latestSummaryRound
+  );
   const canDownload = rounds.some((r) => r.summary.trim().length > 0);
 
   const handleDownloadTxt = () => {
@@ -88,6 +95,15 @@ export function RollingSummaryTab({
               <MarkdownContent text={latestSummaryRound.summary} />
             </div>
             <RoundMetaLines round={latestSummaryRound} />
+            {trailingFocusedNotes.length > 0 && (
+              <div className="glass-divider mt-3 space-y-1 border-t pt-2.5 text-xs ui-text-muted">
+                {trailingFocusedNotes.map((r) => (
+                  <p key={r.id}>
+                    After Round {r.number}: {r.summary}
+                  </p>
+                ))}
+              </div>
+            )}
           </>
         ) : (
           <p className="ui-text-muted mt-2 text-sm">

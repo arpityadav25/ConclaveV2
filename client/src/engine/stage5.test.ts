@@ -711,14 +711,14 @@ test('export formatters generate safe filenames, full markdown, prompt markdown,
 
 // --- Stage 5 Team Presets tests ---
 
-test('all 4 built-in preset JSON files validate against schema and reference existing starter tag IDs', () => {
+test('all 10 built-in preset JSON files validate against schema and reference existing starter tag IDs', () => {
   const tagsDir = path.resolve('client/seed/tags');
   const tagIds = new Set(
     fs.readdirSync(tagsDir).filter((f) => f.endsWith('.json')).map((f) => f.replace(/\.json$/, ''))
   );
   const presetsDir = path.resolve('client/seed/presets');
   const presetFiles = fs.readdirSync(presetsDir).filter((f) => f.endsWith('.json'));
-  assert.equal(presetFiles.length, 4);
+  assert.equal(presetFiles.length, 10);
 
   for (const file of presetFiles) {
     const raw = JSON.parse(fs.readFileSync(path.join(presetsDir, file), 'utf8'));

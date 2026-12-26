@@ -549,6 +549,8 @@ export interface CollabRunRecord {
   depth?: CollabDepth;
   min_rounds?: number;
   max_rounds: number;
+  initial_max_rounds?: number;
+  round_extensions?: number[];
   engine_rules_version?: number;
   token_budget?: number;
   token_budget_warned?: boolean;

@@ -692,6 +692,49 @@ export function buildEmptyFocusedSummary(lens: FocusedPassLens): string {
   return `Focused pass (${lens}): nothing new`;
 }
 
+const NO_FINDINGS_FOCUSED_SUMMARY_RE =
+  /^Focused pass(?:\s*[:(][^\n)]+[):])?(?:\s*\(beyond round cap\))?:\s*nothing new\b/i;
+
+export function isNoFindingsFocusedSummary(summary: string): boolean {
+  return NO_FINDINGS_FOCUSED_SUMMARY_RE.test(summary.trim());
+}
+
+/**
+ * Picks the latest round carrying a substantive rolling summary, skipping
+ * one-line "nothing new" focused-pass notes unless no substantive summary exists.
+ */
+export function selectLatestSubstantiveSummaryRound(
+  rounds: readonly RoundRecord[]
+): RoundRecord | null {
+  const ordered = [...rounds].sort((a, b) => a.number - b.number);
+  let fallback: RoundRecord | null = null;
+  for (let i = ordered.length - 1; i >= 0; i -= 1) {
+    const text = ordered[i].summary.trim();
+    if (!text) continue;
+    if (!fallback) fallback = ordered[i];
+    if (!isNoFindingsFocusedSummary(text)) return ordered[i];
+  }
+  return fallback;
+}
+
+/**
+ * Returns any "nothing new" focused-pass rounds completed after the chosen
+ * substantive Latest summary round so their status remains visible beneath it.
+ */
+export function getTrailingNoFindingsFocusedRounds(
+  rounds: readonly RoundRecord[],
+  latestSummaryRound: RoundRecord | null
+): RoundRecord[] {
+  if (!latestSummaryRound) return [];
+  return [...rounds]
+    .sort((a, b) => a.number - b.number)
+    .filter(
+      (r) =>
+        r.number > latestSummaryRound.number &&
+        isNoFindingsFocusedSummary(r.summary)
+    );
+}
+
 export function buildEmptyFocusedProgress(ledger: LedgerItemRecord[]): RoundProgress {
   let objections = 0;
   let proposals = 0;

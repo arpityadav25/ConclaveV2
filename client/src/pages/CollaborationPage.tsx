@@ -79,6 +79,7 @@ import {
   type ProjectTokenTotals,
   type RunPrerequisiteReport,
 } from '@/engine';
+import { selectLatestSubstantiveSummaryRound } from '@/engine/focusedPass';
 import {
   clearExpiredCooldowns,
   formatLocalResetTime,
@@ -981,12 +982,10 @@ function CollaborationPageInner({
     return { total: open.length, byType };
   }, [ledger]);
 
-  const latestSummaryRound = useMemo(() => {
-    for (let i = rounds.length - 1; i >= 0; i -= 1) {
-      if (rounds[i].summary.trim()) return rounds[i];
-    }
-    return null;
-  }, [rounds]);
+  const latestSummaryRound = useMemo(
+    () => selectLatestSubstantiveSummaryRound(rounds),
+    [rounds]
+  );
 
   const displayStatus = deriveRunDisplayStatus(runState, runSnapshot);
   const statusMeta = displayStatusMeta(displayStatus);
@@ -1087,7 +1086,7 @@ function CollaborationPageInner({
               </>
             )}
             <span className="mx-2 opacity-60">·</span>
-            <span className="tabular-nums">{totalTokens.toLocaleString()} tokens used</span>
+            <span className="tabular-nums">{totalTokens.toLocaleString('en-US')} tokens used</span>
           </p>
           {projectTokenTotals && (
             <p className="ui-text-muted mt-0.5 text-xs tabular-nums">

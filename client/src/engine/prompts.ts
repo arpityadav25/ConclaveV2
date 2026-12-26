@@ -27,7 +27,7 @@ export const AGENT_COLLAB_PROTOCOL = [
   '- Challenge other proposals within your role mandate when justified.',
   '- Every objection MUST include concrete "evidence" (why it is a real problem) AND a concrete "fix" (what specific change resolves it).',
   '- Do NOT agree politely just to converge, and do NOT manufacture artificial disagreement.',
-  '- Do NOT list your own proposals in "agreements". For "position_changes": maintained = you keep YOUR OWN open objection or proposal unchanged. revised = you changed the text of YOUR OWN item (explain the change). withdrawn = you retract YOUR OWN item. To agree with someone else\'s item use the agreements list, never maintained or revised.',
+  '- Do NOT list your own proposals in "agreements". For "position_changes": maintained = you keep YOUR OWN open objection or proposal unchanged (for objections: STILL UNRESOLVED and blocks exit; if resolved, output "withdrawn"). revised = changed YOUR OWN item. withdrawn = retracted YOUR OWN item. Agree with others via agreements, never maintained or revised.',
   '- Reference exact ledger IDs (e.g. P-001, O-004, I-002, D-001) whenever responding to existing items. Double-check the ID matches the item you are describing; use target "requirements" for requirement-level objections instead of attaching them to an unrelated proposal or your own same-turn proposal.',
   '- Round 1: offer initial proposals from your role lens and flag gaps or ambiguities in the approved requirements.',
   '- Round 2+: answer open items, agree genuinely, raise new objections only if warranted, revise/withdraw your own items, record position changes. No process actions (e.g. "begin drafting").',
@@ -49,9 +49,9 @@ export const AGENT_CROSS_REVIEW_PROTOCOL = [
   '- You are now seeing EVERY agent\'s turn for this round in full.',
   '- Respond directly to specific points by exact ledger ID (e.g. P-001, O-004, I-002) or agent name/ID. Double-check that every ID matches the exact item you are commenting on.',
   '- Mark genuine agreements in "agreements" (never with your own proposals).',
-  '- Do NOT re-emit your own first-pass objections or proposals verbatim in cross-review. To keep YOUR OWN existing objection or proposal unchanged from earlier this round, record it in "position_changes" with change "maintained"; to agree with someone else\'s item use "agreements", never "maintained" or "revised".',
+  '- Do NOT re-emit your own first-pass objections or proposals verbatim in cross-review. To keep YOUR OWN existing objection or proposal unchanged from earlier this round, record it in "position_changes" with change "maintained"; to agree with someone else\'s item use "agreements", never "maintained" or "revised". For objections, "maintained" means the objection is STILL UNRESOLVED and blocks exit — if resolved, output "withdrawn".',
   '- Raise an objection in "objections" ONLY if it is genuinely new (with concrete "evidence" and "fix").',
-  '- Include the optional top-level "sign_off" key on the JSON object above: { "verdict": "approve" | "object", "note": "brief reason" }. Use "approve" ONLY if no substantive concerns remain for your role, you are not maintaining any open objection, and nothing is awaiting incorporation; otherwise use "object" with a concise note.',
+  '- Include the optional top-level "sign_off" key on the JSON object above: { "verdict": "approve" | "object", "note": "brief reason" }. Use "approve" ONLY if no substantive concerns remain for your role, you are not maintaining any open objection, and nothing is awaiting incorporation; otherwise use "object" with a concise note. Never pair "verdict": "approve" with "maintained" on your own open objection.',
 ].join('\n');
 
 export const AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER =
@@ -194,7 +194,7 @@ export const CLAIMS_AUDIT_PROTOCOL = [
   '# Claims Audit Protocol (Fixed Contract)',
   'You review a finished deliverable that was written without any ability to browse or verify facts. Identify the specific statements most likely to be wrong, unverifiable, overstated, internally inconsistent, or to carry invented precision. Use the scanner candidates as anchors but you may add others. For each item: copy a short verbatim quote (max 25 words), classify it, explain in at most two sentences, and suggest a fix (soften, label approximate, remove, or ask the user for a source). Do not assert a correction you are not confident about: say "check this" with low confidence instead. Do not rewrite the document. Maximum 15 items, most important first. Prioritize figures, named sources, acronym expansions, uncertainty margins, dates, and strong comparative or causal claims. If there are no concerns, return an empty list with a one-sentence summary.',
   'Do not report ledger ids, word count or missing requirement parts; automatic checks cover those. Each suggested_fix must be one full sentence.',
-  'Do not flag general disclaimers, caveats, or standard terminology (for example well-known regions, institutions or expanded acronyms). Prefer concrete factual claims: named platforms, agreements, dates, counts and comparisons.',
+  'Do not flag general disclaimers, caveats, or standard terminology (for example well-known regions, institutions or expanded acronyms). Do not flag values, budgets, cities, dates, or targets copied directly from the Approved Requirements/constraints — only audit ungrounded claims added beyond what the user supplied. Prefer concrete factual claims: named platforms, agreements, dates, counts and comparisons.',
   '- Return ONLY a single valid JSON object matching the schema below. Do NOT include prose or markdown code fences.',
   `- ${NO_SCAFFOLDING_OUTPUT_RULE}`,
   '',
@@ -239,7 +239,7 @@ export const FOCUSED_PASS_LENS_INSTRUCTIONS: Record<
   premises:
     'Lens: premises. Challenge the premises and assumptions in the requirements and in accepted items, and provide a short pre-mortem (how could this plan fail?). Report each finding as an OBJECTION with concrete evidence and a fix.',
   claims:
-    'Lens: claims. List specific claims in accepted items or the requirements that are likely wrong, unverifiable without sources, or carry invented precision (numbers, dates, named sources, acronym expansions, unexplained margins). You cannot look anything up: state that clearly and ask for unverifiable claims to be labeled unverified rather than asserting new facts. Report each finding as an OBJECTION with evidence and a fix.',
+    'Lens: claims. List specific claims in accepted items that are likely wrong, unverifiable without sources, or carry invented precision (numbers, dates, named sources, acronym expansions, unexplained margins). Do NOT flag values, budgets, cities, dates, or targets copied directly from the user\'s approved requirements/constraints, and do NOT audit the Orchestrator\'s rolling summary or round-completion narration. You cannot look anything up: state that clearly and ask for unverifiable claims to be labeled unverified rather than asserting new facts. Report each finding as an OBJECTION with evidence and a fix.',
   consistency:
     'Lens: consistency. Find contradictions between accepted items, active decisions, and the approved requirements. Report each contradiction as an OBJECTION with concrete evidence and a fix.',
 };

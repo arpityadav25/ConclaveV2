@@ -1,0 +1,161 @@
+AUTOMATION BUSINESS - DECISIONS & NOTES
+=======================================
+
+Exported: 2026-12-26
+Items: 20
+Engine rules: v16
+
+CONCERNS (7)
+------------
+
+O-001 | resolved | priority: high | R1->R2 | by Skeptic
+Assumes recurring SaaS collection via digital payments is frictionless in Tier 3 cities.
+  Target: P-002
+  Why: Many small kirana and vegetable vendors in Tier 3 locations like Narmadapuram still prefer cash-on-delivery or manual cash settlement, making automated digital recurring billing difficult to enforce without collection friction.
+  Suggested fix: Incorporate manual collection workarounds or pre-paid cash voucher models into the business model options.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 updated (resolved): Resolved by NEW-P1 which successfully integrates manual cash collection and advance quarterly payment workarounds.
+
+O-002 | withdrawn | priority: high | R5->R6 | by Skeptic
+The plan assumes that small shop owners in Tier 3 cities will adopt and pay for WhatsApp automation software out-of-pocket when existing free alternatives (manual voice notes and standard consumer WhatsApp) already satisfy their daily operational needs without friction or cost.
+  Why: Target region specifies Tier 3 cities like Narmadapuram, M.P., focusing on small kirana and vegetable shops with a maximum budget limit of 5,000 INR, while assuming paid feature adoption.
+  Suggested fix: Include a specific field validation step in the research methodology to interview at least 5 local shop owners regarding their willingness to pay for software versus continuing free manual workflows.
+  History:
+  - R5 created (open): Created by Skeptic in round 5
+  - R6 updated (withdrawn): Withdrawn by Skeptic because NEW-P1 and NEW-P3 directly incorporate the required merchant interview validation step.
+
+O-003 | withdrawn | priority: high | R5->R6 | by Skeptic
+The plan assumes that the Official Meta Cloud API can be sustainably implemented and maintained within the strict 5,000 INR budget constraint, ignoring recurring monthly messaging fees, conversation-based pricing, and developer setup costs.
+  Why: Constraint sets a maximum budget of 5,000 INR while P-008 incorporates evaluation of Meta Cloud API vs unofficial tools.
+  Suggested fix: explicitly factor Meta's per-conversation pricing tiers and third-party BSP (Business Solution Provider) onboarding fees into the financial model section of the report.
+  History:
+  - R5 created (open): Created by Skeptic in round 5
+  - R6 updated (withdrawn): Withdrawn by Skeptic because NEW-P3 and team consensus integrate Meta API and tooling cost constraints into the financial model.
+
+O-004 | withdrawn | priority: high | R5->R7 | by Analyst
+The premise that a 5,000 INR maximum budget is sufficient to set up, test, and market a commercial WhatsApp automation business in Tier 3 cities is flawed.
+  Why: Meta Cloud API conversation-based pricing requires a pre-funded Facebook Business Manager account, and unofficial API wrappers risk sudden phone number bans that require constant SIM/number replacement overhead, easily exceeding a 5,000 INR initial outlay when factoring in local acquisition travel and promotional costs.
+  Suggested fix: Explicitly redefine the 5,000 INR budget constraint in the report's business model section as a strict software/tooling operational ceiling for the first month of prototyping rather than an all-inclusive business launch budget.
+  History:
+  - R5 created (open): Created by Analyst in round 5
+  - R7 updated (open): Interpreted as withdrawn from the note
+  - R7 updated (open): withdrawal ignored: not raised by Skeptic
+  - R7 updated (withdrawn): Withdrawn by Analyst and Skeptic as resolved via P-011 and integrated report scoping.
+
+O-005 | withdrawn | priority: critical | R5->R7 | by Analyst
+Pre-mortem failure mode: The project plan assumes Tier 3 kirana and vegetable shop owners will willingly pay a recurring software subscription fee, whereas local merchants heavily resist SaaS models in favor of one-time or zero-cost manual workarounds (like free WhatsApp Business app labels and voice notes).
+  Why: Small retail merchants in Tier 3 locations like Narmadapuram typically operate on razor-thin margins and rely on informal credit (udhar) notebooks, making digital tool adoption dependent on immediate, tangible cash-flow savings rather than efficiency metrics.
+  Suggested fix: Add a dedicated risk mitigation subsection in the report evaluating merchant churn triggers and alternative monetization strategies, such as transactional commission per order instead of flat SaaS fees.
+  History:
+  - R5 created (open): Created by Analyst in round 5
+  - R7 updated (open): Interpreted as withdrawn from the note
+  - R7 updated (open): withdrawal ignored: not raised by Skeptic
+  - R7 updated (withdrawn): Withdrawn by Analyst and Skeptic as resolved via P-011 and alternative pricing/risk integration.
+
+O-006 | resolved | priority: medium | R8->R11 | by Researcher
+The inclusion of specific city names like 'Narmadapuram (Hoshangabad)' as a definitive target region carries invented precision or unverified geographic/demographic assumptions without live source verification.
+  Why: Target region: Tier 3 cities like Narmadapuram (Hoshangabad), M.P.
+  Suggested fix: Label the city reference as an illustrative planning example rather than an empirically verified market segment.
+  History:
+  - R8 created (open): Created by Researcher in round 8
+  - R8 marked unresolved (open): Run ended with item still open (recorded as unresolved).
+  - R9 updated (open): Resolution rejected: author's latest stance is "maintained" (round 9)
+  - R9 marked unresolved (open): Run ended with item still open (recorded as unresolved).
+  - R10 updated (open): revision ignored: not raised by Analyst
+  - R10 updated (open): Resolution rejected: author's latest stance is "maintained" (round 10)
+  - R11 updated (open): Interpreted as withdrawn from the note
+  - R11 updated (resolved): Resolved by accepted proposal P-012, confirming city references are illustrative planning examples as agreed by consensus.
+
+O-007 | resolved | priority: medium | R8->R10 | by Skeptic
+The rolling summary and project history claim that 'all remaining objections and finalized the project scope' and that 'Round 7, the final round of the project' was successfully concluded, which treats future or unverified completion claims as settled facts without external verification of actual report contents.
+  Why: Latest Rolling Summary text states: 'In Round 7, the final round of the project, the team successfully resolved all remaining objections... All agents signed off with an 'approve' verdict...'
+  Suggested fix: Label project completion status and final sign-off claims as unverified planning assumptions rather than completed historical facts until the deliverable is physically reviewed.
+  History:
+  - R8 created (open): Created by Skeptic in round 8
+  - R8 marked unresolved (open): Run ended with item still open (recorded as unresolved).
+  - R9 updated (open): Resolution rejected: author's latest stance is "maintained" (round 9)
+  - R9 marked unresolved (open): Run ended with item still open (recorded as unresolved).
+  - R10 updated (open): revision ignored: not raised by Analyst
+  - R10 updated (resolved): Resolved by accepted proposal P-013.
+
+SUGGESTIONS (13)
+----------------
+
+P-001 | accepted | R1 | by Analyst
+Define a specific beachhead segment within Tier 3 cities (e.g., high-volume grain kirana stores or mid-sized vegetable wholesalers rather than all small shops) to ensure the business model addresses acute order-processing pain points.
+  History:
+  - R1 created (open): Created by Analyst in round 1
+  - R1 updated (accepted): accepted: all agents agreed (round 1)
+
+P-002 | rejected | R1->R2 | by Analyst
+Model unit economics based on a maximum initial setup fee of 1,000 INR and a recurring monthly SaaS/maintenance fee of 300 to 500 INR, aligning with typical Tier 3 merchant software spending capacities.
+  History:
+  - R1 created (open): Created by Analyst in round 1
+  - R2 updated (rejected): Rejected in favor of NEW-P1 incorporating manual cash/UPI collection workarounds.
+
+P-003 | accepted | R1 | by Researcher
+Structure the market analysis around local communication habits (heavy reliance on informal WhatsApp chats for daily orders) and compare official WhatsApp Business API costs against lightweight alternative automation tools to respect the 5,000 INR total budget.
+  History:
+  - R1 created (open): Created by Researcher in round 1
+  - R1 updated (accepted): accepted: all agents agreed (round 1)
+
+P-004 | accepted | R1 | by Skeptic
+Explicitly test or address the merchant digital literacy assumption: evaluate whether shop owners will operate an automation dashboard themselves or require a fully managed done-for-you service.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R1 updated (accepted): accepted: all agents agreed (round 1)
+
+P-005 | accepted | R2 | by Analyst
+Revise the business model to include manual cash collection workarounds or advance quarterly cash/UPI collection via trusted local agents to mitigate recurring SaaS payment friction in Tier 3 cities.
+  History:
+  - R2 created (open): Created by Analyst in round 2
+  - R2 updated (accepted): accepted: all agents agreed (round 2)
+
+P-006 | accepted | R3->R4 | by Orchestrator
+Plan coverage gaps: the accepted plan does not yet explicitly address: R1 (Conduct business research regarding setting up a WhatsApp automation...); R4 (Provide feature suggestions for WhatsApp automation suitable for small shops); R6 (Detail technical requirements and risk assessment)
+  History:
+  - R3 created (open): Added automatically from coverage check in round 3. Coverage gap part IDs: R1, R4, R6
+  - R4 updated (accepted): Resolved by new specific proposals NEW-P1 and NEW-P2 addressing R4 and R6 coverage gaps.
+
+P-007 | accepted | R4 | by Researcher
+Incorporate specific feature suggestions into the research plan: automated order booking via text/voice notes, daily digital ledger summaries, and payment reminder notifications tailored for Tier 3 kirana and vegetable vendors.
+  History:
+  - R4 created (open): Created by Researcher in round 4
+  - R4 updated (accepted): accepted: all agents agreed (round 4)
+
+P-008 | accepted | R4 | by Researcher
+Incorporate technical requirements and risk assessments into the research plan: evaluate Meta Cloud API vs. unofficial automation tools under the 5,000 INR budget constraint, and assess risks of internet connectivity drops and digital literacy gaps.
+  History:
+  - R4 created (open): Created by Researcher in round 4
+  - R4 updated (accepted): accepted: all agents agreed (round 4)
+
+P-009 | withdrawn | R6->R7 | by Analyst
+Incorporate a research methodology step requiring interviews with at least 5 local merchants in Narmadapuram to test willingness-to-pay thresholds against free manual alternatives.
+  History:
+  - R6 created (open): Created by Analyst in round 6
+  - R7 updated (withdrawn): Withdrawn as superseded by comprehensive proposal P-011.
+
+P-010 | withdrawn | R6->R7 | by Analyst
+Adjust the business model section to evaluate transactional or commission-based pricing alongside tiered SaaS to accommodate low merchant willingness-to-pay.
+  History:
+  - R6 created (open): Created by Analyst in round 6
+  - R7 updated (withdrawn): Withdrawn as superseded by comprehensive proposal P-011.
+
+P-011 | accepted | R6->R7 | by Researcher
+Add a structured research methodology section detailing primary data collection steps (merchant interviews on willingness to pay) and financial modeling steps (evaluating Meta API conversation costs against a 5,000 INR tooling ceiling).
+  History:
+  - R6 created (open): Created by Researcher in round 6
+  - R7 updated (accepted): Accepted by unanimous agent consensus as the definitive integrated research methodology and financial modeling framework.
+
+P-012 | accepted | R9 | by Analyst
+Resolves O-006: Label the target city reference ('Narmadapuram (Hoshangabad)') as an illustrative planning example rather than an empirically verified market segment.
+  History:
+  - R9 created (open): Created by Analyst in round 9
+  - R9 updated (accepted): Accepted by unanimous team consensus and sign-off in Round 9.
+
+P-013 | accepted | R9 | by Analyst
+Resolves O-007: Explicitly document project completion status and sign-off claims as unverified planning assumptions rather than completed historical facts.
+  History:
+  - R9 created (open): Created by Analyst in round 9
+  - R9 updated (accepted): Accepted by unanimous team consensus and sign-off in Round 9.

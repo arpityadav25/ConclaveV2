@@ -255,7 +255,7 @@ export function buildClaimsAuditContext(
       '3. Deterministic Scanner Candidates (anchors)',
       formattedCandidates || 'No automated scanner candidates detected.'
     ),
-    'Remember: you cannot browse or verify external sources. Return JSON only: { "items": [...], "summary": "..." }.'
+    'Do not flag values, budgets, places, dates, or targets copied directly from Approved Requirements. Remember: you cannot browse or verify external sources. Return JSON only: { "items": [...], "summary": "..." }.'
   );
 
   const userContent = sections.join('\n\n');

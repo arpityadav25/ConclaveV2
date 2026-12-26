@@ -182,7 +182,7 @@ export function formatDepthSummary(limits: {
   const label = DEPTH_PRESETS[limits.depth].label;
   const capText =
     limits.tokenBudget > 0
-      ? `up to ${limits.tokenBudget.toLocaleString()} tokens`
+      ? `up to ${limits.tokenBudget.toLocaleString('en-US')} tokens`
       : 'no token cap';
   return `${label}: at least ${limits.minRounds} round${limits.minRounds === 1 ? '' : 's'}, up to ${limits.maxRounds}, ${capText}`;
 }
