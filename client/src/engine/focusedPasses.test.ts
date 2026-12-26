@@ -1071,7 +1071,7 @@ test('10. Quick, flag-less runs, maxRounds, and tokenBudget do not trigger focus
   assert.equal(legacyRes.rounds.length, 2);
   assert.ok(legacyRes.rounds.every((r) => r.kind !== 'focused'));
 
-  // maxRounds = 2 (minimum allowed by clampDepthLimits) prevents focused pass after R2
+  // maxRounds = 2 with required coverage lens schedules Round 3 beyond round cap when converged (Batch 6J Part 2)
   const capFix = makeBaseFixture({
     min_rounds: 2,
     max_rounds: 2,
@@ -1087,8 +1087,10 @@ test('10. Quick, flag-less runs, maxRounds, and tokenBudget do not trigger focus
     { round: 2, step: 'orchestrator_update', agent_id: 'orch', agent_name: 'Orchestrator', model_slot: 'model_1', raw_response: makeOrchEmptyRaw('R2 converged at max.') },
   ];
   const capRes = await replayFixture(capFix);
-  assert.equal(capRes.rounds.length, 2);
-  assert.ok(capRes.rounds.every((r) => r.kind !== 'focused'));
+  assert.equal(capRes.rounds.length, 3);
+  assert.equal(capRes.rounds[2].kind, 'focused');
+  assert.equal(capRes.rounds[2].lens, 'coverage');
+  assert.equal(capRes.rounds[2].beyond_round_cap, true);
 
   // Exhausted token budget prevents focused pass
   const budgetFix = makeBaseFixture({ min_rounds: 3, max_rounds: 5, token_budget: 100 });
@@ -1129,7 +1131,7 @@ test('11. buildRunFixture and validateRunFixture accept focused_turns steps and 
   assert.equal(validateRunFixture(exported).ok, true);
 });
 
-// 12. ENGINE_RULES_VERSION === 15
-test('12. ENGINE_RULES_VERSION is 15', () => {
-  assert.equal(ENGINE_RULES_VERSION, 15);
+// 12. ENGINE_RULES_VERSION === 16
+test('12. ENGINE_RULES_VERSION is 16', () => {
+  assert.equal(ENGINE_RULES_VERSION, 16);
 });

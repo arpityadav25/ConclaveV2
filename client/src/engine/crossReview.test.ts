@@ -792,6 +792,8 @@ test('cross-review output identical to first-pass triggers repair retry with pee
       minRounds: 2,
       maxRounds: 2,
       tokenBudget: 200_000,
+      coverageGateEnabled: false,
+      requiredLenses: [],
     });
     assert.equal(
       result.status,
@@ -1382,6 +1384,8 @@ test('empty agent turn triggers one repair retry asking for a position or sugges
       minRounds: 2,
       maxRounds: 2,
       tokenBudget: 200_000,
+      coverageGateEnabled: false,
+      requiredLenses: [],
     });
     assert.equal(result.status, ENGINE_RUN_STATUS.ENDED);
 

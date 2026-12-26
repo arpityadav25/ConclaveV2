@@ -529,7 +529,7 @@ test('5. No budgets, <50% matched, or status long keeps existing whole-document 
   const req = makeReq();
   const shortDraft = makeFourSectionDraft(100, 100, 100, 100);
 
-  // (a) No budgets
+  // (a) No budgets: 4-section short draft with total target derives equal-split budgets (1 draft + 4 expansions = 5 calls)
   let noBudgetCalls = 0;
   const noBudgetRes = await generateSingleFinalOutputPart({
     projectName: 'No Budget',
@@ -555,7 +555,36 @@ test('5. No budgets, <50% matched, or status long keeps existing whole-document 
     },
   });
   assert.equal(noBudgetRes.ok, true);
-  assert.equal(noBudgetCalls, 2);
+  assert.equal(noBudgetCalls, 5);
+
+  // (a2) Fewer than 3 sections with no budgets derives nothing and keeps whole-document retry (2 calls)
+  const twoSectionDraft = '## Part One\n\n' + 'word '.repeat(100).trim() + '\n\n## Part Two\n\n' + 'word '.repeat(100).trim();
+  let twoSecCalls = 0;
+  const twoSecRes = await generateSingleFinalOutputPart({
+    projectName: 'Two Sections',
+    orchestrator: makeOrchestrator(),
+    orchestratorModel: makeModel(),
+    orchestratorPrompt: 'System',
+    approvedReq: req,
+    ledger: [],
+    rounds: [makeRound()],
+    runState: makeRunState(),
+    testMode: false,
+    part: 'architecture',
+    mode: 'document',
+    deps: {
+      callAgentModelDeps: {
+        loadModels: async () => [makeModel()],
+        hasModelKey: () => true,
+        invokeModel: async () => {
+          twoSecCalls += 1;
+          return makeCallResult(twoSectionDraft);
+        },
+      },
+    },
+  });
+  assert.equal(twoSecRes.ok, true);
+  assert.equal(twoSecCalls, 2);
 
   // (b) Fewer than half matched (1 of 4 matched)
   const unmatchedLedger: LedgerItemRecord[] = [
@@ -737,9 +766,9 @@ test('7. A section already within 70% of budget is never expanded; replaceSectio
   );
 });
 
-// 8. ENGINE_RULES_VERSION is 15
-test('8. ENGINE_RULES_VERSION is 15', () => {
-  assert.equal(ENGINE_RULES_VERSION, 15);
+// 8. ENGINE_RULES_VERSION is 16
+test('8. ENGINE_RULES_VERSION is 16', () => {
+  assert.equal(ENGINE_RULES_VERSION, 16);
 });
 
 // 9. Time-range section budgets (e.g. "Act I (Intro, 0:00-2:00)") convert proportionally to word budgets
@@ -847,8 +876,8 @@ test('10. isExplicitWithdrawalNote and mislabel warnings ignore other-ID withdra
   }
 });
 
-// 11. Coverage no_findings rejection includes exact failing part_id reasons
-test('11. coverage no_findings error reports specific failing part_ids and reasons', () => {
+// 11. Coverage no_findings derives false after downgrade with warning (Batch 6J Part 1)
+test('11. coverage no_findings derives false with warning when R2 evidence fails', () => {
   const res = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
@@ -872,12 +901,11 @@ test('11. coverage no_findings error reports specific failing part_ids and reaso
       ]),
     }
   );
-  assert.equal(res.ok, false);
-  if (!res.ok) {
-    assert.ok(
-      res.errors.some((e) => e.includes('R2: evidence not found verbatim in cited item(s) P-002')),
-      `Expected R2 diagnostic, got: ${res.errors.join(' | ')}`
-    );
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.output.no_findings, false);
+    assert.equal(res.output.coverage_check?.find((e) => e.part_id === 'R2')?.status, 'partial');
+    assert.ok((res.output.warnings ?? []).some((w) => w.includes('no_findings corrected from entries')));
   }
 });
 

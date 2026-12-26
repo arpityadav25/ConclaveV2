@@ -281,6 +281,8 @@ export function formatDiscussionPlainText(
               formatRoundProgressLine(msg.round, roundRec.progress, {
                 kind: roundRec.kind,
                 lens: roundRec.lens,
+                beyondRoundCap: roundRec.beyond_round_cap,
+                crossReviewSkippedReason: roundRec.cross_review_skipped_reason,
               })
             );
           }

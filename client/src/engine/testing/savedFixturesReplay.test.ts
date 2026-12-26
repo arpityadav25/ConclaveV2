@@ -231,14 +231,14 @@ test('saved War-tactics fixture rejects legacy 8-part coverage checklist at R4 a
   const rawFixture = loadFixture('War-tactics_run-fixture_2026-12-23_1__78e06105.json');
   const deliverable = loadDeliverable('War-tactics_final-deliverable_2026-12-23_1__d50d690c.txt');
 
-  // Raw legacy fixture: R1-R2 match identically; R3 skips redundant housekeeping cross-review
-  // (causing out-of-order legacy R3 cross_review calls) before R4 rejects old R1..R8 coverage_check.
+  // Batch 6J Part 0: R3 skips redundant housekeeping cross-review (2 out-of-order legacy R3 cross_review
+  // mismatches) and now blocks early_exit instead of jumping into the legacy R4 coverage call.
   const rawResult = await replayFixture(rawFixture, {
     projectId: 'replay-saved-wt-raw',
   });
   assert.equal(rawResult.exhausted, true);
   assert.equal(rawResult.rounds.length, 4);
-  assert.equal(rawResult.mismatches.length, 3);
+  assert.equal(rawResult.mismatches.length, 2);
   assert.ok(rawResult.rounds.find((r) => r.number === 3)?.cross_review_skipped_reason);
   assert.equal(rawResult.ledger.find((i) => i.id === 'O-001')?.status, 'withdrawn');
   assert.equal(rawResult.ledger.find((i) => i.id === 'P-001')?.status, 'accepted');
@@ -262,21 +262,19 @@ test('saved War-tactics fixture rejects legacy 8-part coverage checklist at R4 a
   const tokens = getRunTokens(result.runState);
   const rejectedOps = extractRejectedOps(result.messages);
 
-  // In v14, R4 creates one system-authored consolidated gap proposal (P-005) for any
-  // downgraded/partial substantive entries. Legacy R5 has no matching specialist withdrawal
-  // and keeps the run from exiting silently with an open gap proposal.
+  // Batch 6J Part 0: R3 skips redundant housekeeping cross-review, which now blocks early_exit
+  // and schedules R4 as a normal confirmation round (so the legacy R4 coverage pass does not run
+  // and no P-005 gap proposal is created).
   assert.equal(result.exhausted, true);
   assert.equal(result.endReason, null);
   assert.ok(result.rounds.find((r) => r.number === 3)?.cross_review_skipped_reason);
+  assert.equal(result.rounds.find((r) => r.number === 4)?.kind, 'normal');
   assert.ok(tokens.total > 0 && tokens.total <= 95_000, `Unexpected token total: ${tokens.total}`);
   assert.equal(result.ledger.find((i) => i.id === 'O-001')?.status, 'withdrawn');
   for (const id of ['P-001', 'P-002', 'P-003', 'P-004']) {
     assert.equal(result.ledger.find((i) => i.id === id)?.status, 'accepted');
   }
-  const p5 = result.ledger.find((i) => i.id === 'P-005');
-  assert.equal(p5?.author_agent, 'orchestrator');
-  assert.equal(p5?.status, 'open');
-  assert.match(p5?.text ?? '', /^Plan coverage gaps: the accepted plan does not yet explicitly address:/);
+  assert.equal(result.ledger.find((i) => i.id === 'P-005'), undefined);
 
   const autoChecks = computeFinalOutputAutoChecks(
     {

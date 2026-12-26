@@ -297,6 +297,8 @@ export function AgentDiscussionTab({
                             {formatRoundProgressLine(msg.round, msgRound.progress, {
                               kind: msgRound.kind,
                               lens: msgRound.lens,
+                              beyondRoundCap: msgRound.beyond_round_cap,
+                              crossReviewSkippedReason: msgRound.cross_review_skipped_reason,
                             })}
                           </p>
                         )}

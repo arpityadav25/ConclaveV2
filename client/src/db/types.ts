@@ -490,6 +490,7 @@ export interface RoundRecord {
   stall_ruling_applied?: boolean;
   kind?: RoundKind;
   lens?: FocusedPassLens;
+  beyond_round_cap?: boolean;
   focus_agent_ids?: string[];
   focus_directive?: string | null;
   raw_response?: string;
@@ -566,6 +567,7 @@ export interface CollabRunRecord {
   min_rounds_mode?: MinRoundsMode;
   coverage_gate_enabled?: boolean;
   required_lenses?: FocusedPassLens[];
+  extra_lens_rounds_used?: number;
   test_mode: boolean;
   test_scenario: CollabTestScenario | null;
   approved_requirements_id: string | null;
@@ -715,6 +717,7 @@ export interface LengthCheckResult {
 export interface SectionBudget {
   label: string;
   words: number;
+  derived?: 'time_range' | 'equal_split';
 }
 
 export interface SectionLengthResult {
@@ -722,6 +725,7 @@ export interface SectionLengthResult {
   budget: number;
   actual: number;
   status: 'ok' | 'short';
+  derived?: 'time_range' | 'equal_split';
 }
 
 export interface SpokenLengthEstimate {

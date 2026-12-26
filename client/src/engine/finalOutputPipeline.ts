@@ -15,9 +15,11 @@ import { resolveContextWindow } from './context';
 import {
   checkLength,
   checkSectionBudgets,
+  deriveEqualSplitSectionBudgets,
   extractDeliverableBody,
   findShortDeliverableParagraphs,
   formatLengthRetryInstruction,
+  getLengthTargetMidpoint,
   matchSectionBudgets,
   parseSectionBudgets,
   replaceParagraphSpan,
@@ -601,13 +603,23 @@ export async function generateSingleFinalOutputPart(
     // status is 'short', section budgets exist, >= half matched detected sections,
     // and >= 1 matched section is under 70% of budget, run ONE per-section expansion
     // pass INSTEAD of the whole-document retry.
+    const bodyForSectionBudgets =
+      isDeliverablePart && attempt === 1 && !isTruncated && !input.testMode && lengthCheck?.status === 'short'
+        ? extractDeliverableBody(finalPartText)
+        : '';
     const explicitBudgets =
       isDeliverablePart && attempt === 1 && !isTruncated && !input.testMode && lengthCheck?.status === 'short'
         ? parseSectionBudgets(input.ledger)
         : [];
-    const budgetMatch =
+    const effectiveSectionBudgets =
       explicitBudgets.length > 0
-        ? matchSectionBudgets(explicitBudgets, extractDeliverableBody(finalPartText))
+        ? explicitBudgets
+        : bodyForSectionBudgets
+          ? deriveEqualSplitSectionBudgets(bodyForSectionBudgets, getLengthTargetMidpoint(lengthCheck))
+          : [];
+    const budgetMatch =
+      effectiveSectionBudgets.length > 0
+        ? matchSectionBudgets(effectiveSectionBudgets, bodyForSectionBudgets)
         : null;
     const shouldRunSectionExpansion = Boolean(
       budgetMatch &&

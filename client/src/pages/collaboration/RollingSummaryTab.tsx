@@ -27,6 +27,8 @@ function RoundMetaLines({ round }: { round: RoundRecord }) {
           {formatRoundProgressLine(round.number, round.progress, {
             kind: round.kind,
             lens: round.lens,
+            beyondRoundCap: round.beyond_round_cap,
+            crossReviewSkippedReason: round.cross_review_skipped_reason,
           })}
         </p>
       )}

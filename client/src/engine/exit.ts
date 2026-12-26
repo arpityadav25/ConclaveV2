@@ -197,10 +197,15 @@ export function evaluateExit(
 
   const currentRound = rounds.find((r) => r.number === roundNumber);
   if (currentRound) {
-    // For a focused pass round (or a low-change normal round whose cross-review was skipped),
-    // evaluate sign-off against the latest completed normal round with cross-review outputs.
+    // Only a focused pass round may reuse sign-offs from the latest prior normal round
+    // with cross-review outputs. A normal round that skipped cross-review must NOT
+    // reuse prior sign-offs to satisfy requireCrossReviewSignOff.
+    const crossReviewSkippedThisRound =
+      currentRound.kind !== 'focused' &&
+      Boolean(currentRound.cross_review_skipped_reason) &&
+      (currentRound.cross_review_outputs?.length ?? 0) === 0;
     const canReusePriorSignOff =
-      (currentRound.kind === 'focused' || Boolean(currentRound.cross_review_skipped_reason)) &&
+      currentRound.kind === 'focused' &&
       (currentRound.cross_review_outputs?.length ?? 0) === 0;
     const crossOutputs = canReusePriorSignOff
       ? [...rounds]
@@ -253,41 +258,45 @@ export function evaluateExit(
       }
 
       if (requireCrossReviewSignOff) {
-        const validCross = crossOutputs.filter((t) => t.status === 'valid');
-        const objecting = validCross.filter((t) => t.output?.sign_off?.verdict === 'object');
-        const missing = validCross.filter((t) => !t.output?.sign_off);
-        const conflicted = validCross.filter((t) => {
-          if (t.output?.sign_off?.verdict !== 'approve') return false;
-          const ownOpen = getOpenAuthorObjectionIdsForRound(
-            ledger.filter((item) => !isEscalatedActiveItem(item)),
-            t.agent_id,
-            roundNumber
-          );
-          if (ownOpen.length > 0) return true;
-          const maintainsOpenObjection = (t.output.position_changes ?? []).some((pc) => {
-            if (pc.change !== 'maintained') return false;
-            const ref = pc.ref?.trim();
-            if (!ref) return false;
-            const item = ledger.find((i) => i.id === ref && i.type === 'objection');
-            return item && !isEscalatedActiveItem(item)
-              ? isObjectionOpenAtEndOfRound(item, roundNumber)
-              : false;
+        if (crossReviewSkippedThisRound) {
+          blockParts.push('Confirmation needed: cross-review was skipped this round');
+        } else {
+          const validCross = crossOutputs.filter((t) => t.status === 'valid');
+          const objecting = validCross.filter((t) => t.output?.sign_off?.verdict === 'object');
+          const missing = validCross.filter((t) => !t.output?.sign_off);
+          const conflicted = validCross.filter((t) => {
+            if (t.output?.sign_off?.verdict !== 'approve') return false;
+            const ownOpen = getOpenAuthorObjectionIdsForRound(
+              ledger.filter((item) => !isEscalatedActiveItem(item)),
+              t.agent_id,
+              roundNumber
+            );
+            if (ownOpen.length > 0) return true;
+            const maintainsOpenObjection = (t.output.position_changes ?? []).some((pc) => {
+              if (pc.change !== 'maintained') return false;
+              const ref = pc.ref?.trim();
+              if (!ref) return false;
+              const item = ledger.find((i) => i.id === ref && i.type === 'objection');
+              return item && !isEscalatedActiveItem(item)
+                ? isObjectionOpenAtEndOfRound(item, roundNumber)
+                : false;
+            });
+            if (maintainsOpenObjection) return true;
+            return false;
           });
-          if (maintainsOpenObjection) return true;
-          return false;
-        });
-        if (objecting.length === 1) {
-          blockParts.push(`${objecting[0].agent_name} objected at sign-off`);
-        } else if (objecting.length > 1) {
-          blockParts.push(`${objecting.length} agents objected at sign-off`);
-        }
-        if (missing.length > 0) {
-          blockParts.push(`${missing.length} missing sign-off`);
-        }
-        if (conflicted.length === 1) {
-          blockParts.push(`${conflicted[0].agent_name} approved despite open objection`);
-        } else if (conflicted.length > 1) {
-          blockParts.push(`${conflicted.length} agents approved despite open objections`);
+          if (objecting.length === 1) {
+            blockParts.push(`${objecting[0].agent_name} objected at sign-off`);
+          } else if (objecting.length > 1) {
+            blockParts.push(`${objecting.length} agents objected at sign-off`);
+          }
+          if (missing.length > 0) {
+            blockParts.push(`${missing.length} missing sign-off`);
+          }
+          if (conflicted.length === 1) {
+            blockParts.push(`${conflicted[0].agent_name} approved despite open objection`);
+          } else if (conflicted.length > 1) {
+            blockParts.push(`${conflicted.length} agents approved despite open objections`);
+          }
         }
       }
 
@@ -380,8 +389,14 @@ export function shouldSkipCrossReviewForLowChangeRound(input: {
   phase1Outputs: readonly RoundAgentOutputRecord[];
   ledger: readonly LedgerItemRecord[];
   priorRounds: readonly RoundRecord[];
+  maxRounds?: number;
+  minRounds?: number;
 }): LowChangeCrossReviewDecision {
   if (input.testMode || input.roundNumber < 2) {
+    return { skip: false, reason: null };
+  }
+  // Never skip a round at or past the round cap (it would otherwise end the run).
+  if (typeof input.maxRounds === 'number' && input.roundNumber >= input.maxRounds) {
     return { skip: false, reason: null };
   }
   if (input.phase1Outputs.length < 2) {
@@ -394,6 +409,14 @@ export function shouldSkipCrossReviewForLowChangeRound(input: {
     if (turn.output.objections.length > 0 || turn.output.proposals.length > 0) {
       return { skip: false, reason: null };
     }
+  }
+
+  // Never skip two normal rounds in a row.
+  const prevNormalRound = [...input.priorRounds]
+    .filter((r) => r.number < input.roundNumber && r.kind !== 'focused')
+    .sort((a, b) => b.number - a.number)[0];
+  if (prevNormalRound && Boolean(prevNormalRound.cross_review_skipped_reason)) {
+    return { skip: false, reason: null };
   }
 
   // Require a clean prior normal-round cross-review (no active 'object' verdict).
@@ -430,6 +453,10 @@ export function shouldSkipCrossReviewForLowChangeRound(input: {
   });
 
   if (openItems.length === 0) {
+    // Never skip a round that would otherwise be eligible for early_exit.
+    if (typeof input.minRounds === 'number' && input.roundNumber >= input.minRounds) {
+      return { skip: false, reason: null };
+    }
     return {
       skip: true,
       reason: 'no new objections or proposals and no open items remaining',

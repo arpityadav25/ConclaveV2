@@ -18,7 +18,7 @@ import type {
 } from '@/db/types';
 import {
   formatFocusedPassLensLabel,
-  getWaivedRequiredLenses,
+  getMissingRequiredLenses,
   LENGTH_TARGET_PATTERNS,
   listRequirementParts,
   shouldSkipCoveragePass,
@@ -455,9 +455,64 @@ function parseTimeRangeSectionBudgets(
     return rawSections.map((s) => ({
       label: s.label,
       words: Math.max(20, Math.round((s.seconds / totalSeconds) * effectiveTotalWords)),
+      derived: 'time_range' as const,
     }));
   }
   return [];
+}
+
+/**
+ * Returns the midpoint (or single target/bound) from a length check result.
+ */
+export function getLengthTargetMidpoint(
+  length: Pick<LengthCheckResult, 'target' | 'min' | 'max'> | null | undefined
+): number | null {
+  if (!length) return null;
+  if (typeof length.target === 'number' && Number.isFinite(length.target) && length.target > 0) {
+    return length.target;
+  }
+  if (
+    typeof length.min === 'number' &&
+    Number.isFinite(length.min) &&
+    typeof length.max === 'number' &&
+    Number.isFinite(length.max)
+  ) {
+    return Math.round((length.min + length.max) / 2);
+  }
+  if (typeof length.min === 'number' && Number.isFinite(length.min) && length.min > 0) {
+    return length.min;
+  }
+  if (typeof length.max === 'number' && Number.isFinite(length.max) && length.max > 0) {
+    return length.max;
+  }
+  return null;
+}
+
+/**
+ * Derives equal-split section budgets when no explicit or time-range budgets exist,
+ * a total target word count is known, and at least 3 headed body sections are detected.
+ */
+export function deriveEqualSplitSectionBudgets(
+  bodyText: string,
+  totalTargetWords: number | null | undefined
+): SectionBudget[] {
+  if (
+    typeof totalTargetWords !== 'number' ||
+    !Number.isFinite(totalTargetWords) ||
+    totalTargetWords < 100
+  ) {
+    return [];
+  }
+  const headed = splitDeliverableSections(bodyText).filter(
+    (s) => s.heading.trim().length > 0 && s.words >= 15
+  );
+  if (headed.length < 3) return [];
+  const perSection = Math.max(20, Math.round(totalTargetWords / headed.length));
+  return headed.map((sec) => ({
+    label: sec.heading,
+    words: perSection,
+    derived: 'equal_split' as const,
+  }));
 }
 
 /**
@@ -966,6 +1021,7 @@ export function checkSectionBudgets(
       budget: b.words,
       actual: bestWords,
       status,
+      ...(b.derived ? { derived: b.derived } : {}),
     };
   });
 }
@@ -1594,7 +1650,11 @@ export function computeFinalOutputAutoChecks(
   const remaining = record.source.remaining_ids?.architecture?.length ?? 0;
   const parts = traceRequirementParts(approvedReq, deliverableText);
   const hedging = checkHedging(bodyText);
-  const sectionBudgets = parseSectionBudgets(options.ledger);
+  const explicitOrTimeBudgets = parseSectionBudgets(options.ledger);
+  const sectionBudgets =
+    explicitOrTimeBudgets.length > 0
+      ? explicitOrTimeBudgets
+      : deriveEqualSplitSectionBudgets(bodyText, getLengthTargetMidpoint(length));
   const sections =
     sectionBudgets.length > 0 ? checkSectionBudgets(sectionBudgets, bodyText) : undefined;
   const spoken = estimateSpokenLength(length.actual, approvedReq, options.ledger) ?? undefined;
@@ -1610,7 +1670,7 @@ export function computeFinalOutputAutoChecks(
       : [];
   const waived_lenses =
     options.rounds && effectiveRequiredLenses.length > 0
-      ? getWaivedRequiredLenses(options.rounds, effectiveRequiredLenses)
+      ? getMissingRequiredLenses(options.rounds, effectiveRequiredLenses)
       : undefined;
   const expanded_sections =
     options.expandedSections && options.expandedSections.length > 0
@@ -1709,9 +1769,15 @@ export function formatAutoChecksLines(autoChecks: FinalOutputAutoChecks): string
     ...(autoChecks.sections && autoChecks.sections.length > 0
       ? [
           'Sections:',
-          ...autoChecks.sections.map(
-            (s) => `  - ${s.label}: ${formatInt(s.actual)} vs ~${formatInt(s.budget)} words: ${s.status}`
-          ),
+          ...autoChecks.sections.map((s) => {
+            const derivedTag =
+              s.derived === 'equal_split'
+                ? ' (derived: equal split)'
+                : s.derived === 'time_range'
+                  ? ' (derived)'
+                  : '';
+            return `  - ${s.label}: ${formatInt(s.actual)} vs ~${formatInt(s.budget)} words${derivedTag}: ${s.status}`;
+          }),
         ]
       : []),
     ...(autoChecks.hedging

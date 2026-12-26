@@ -368,7 +368,7 @@ test('3. partial or not_covered entry is valid without an agent proposal (no_fin
   );
   assert.equal(withProp.ok, true);
 
-  // no_findings: true combined with a partial entry is ALWAYS invalid even with a proposal
+  // no_findings: true combined with a partial entry is corrected to false with warning (Batch 6J Part 1)
   const badNoFindings = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
@@ -386,7 +386,11 @@ test('3. partial or not_covered entry is valid without an agent proposal (no_fin
       validLedgerIds: ['P-001'],
     }
   );
-  assert.equal(badNoFindings.ok, false);
+  assert.equal(badNoFindings.ok, true);
+  if (badNoFindings.ok) {
+    assert.equal(badNoFindings.output.no_findings, false);
+    assert.ok((badNoFindings.output.warnings ?? []).some((w) => w.includes('no_findings corrected from entries')));
+  }
 });
 
 // 4. Missing, duplicate, or unknown part_id is invalid; all listed IDs exact-once is valid
@@ -791,7 +795,7 @@ test('8. Replay harness runs gap coverage pass -> normal round -> clean coverage
   assert.equal(res.rounds[3].lens, 'premises');
 });
 
-// 9. ENGINE_RULES_VERSION is 15
-test('9. ENGINE_RULES_VERSION is 15', () => {
-  assert.equal(ENGINE_RULES_VERSION, 15);
+// 9. ENGINE_RULES_VERSION is 16
+test('9. ENGINE_RULES_VERSION is 16', () => {
+  assert.equal(ENGINE_RULES_VERSION, 16);
 });

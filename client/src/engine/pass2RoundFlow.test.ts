@@ -397,7 +397,7 @@ test('shouldSkipCrossReviewForLowChangeRound skips only on safe live convergence
   );
 });
 
-test('evaluateExit reuses prior normal-round cross-review sign-off when cross_review_skipped_reason is set', () => {
+test('evaluateExit blocks early_exit when cross_review_skipped_reason is set (Part 0)', () => {
   const r1Approved = makeRound(
     1,
     [makeTurn(a1), makeTurn(a2)],
@@ -423,8 +423,11 @@ test('evaluateExit reuses prior normal-round cross-review sign-off when cross_re
     requireCrossReviewSignOff: true,
     blockOnOpenItems: true,
   });
-  assert.equal(cleanExit.end, true);
-  assert.equal(cleanExit.reason, 'early_exit');
+  assert.equal(cleanExit.end, false);
+  assert.match(
+    cleanExit.blockedReason ?? '',
+    /Confirmation needed: cross-review was skipped this round/
+  );
 
   const blockedExit = evaluateExit([], [r1Objected, r2Skipped], 2, 6, {
     minRounds: 2,
@@ -432,7 +435,10 @@ test('evaluateExit reuses prior normal-round cross-review sign-off when cross_re
     blockOnOpenItems: true,
   });
   assert.equal(blockedExit.end, false);
-  assert.match(blockedExit.blockedReason ?? '', /sign-off|object/i);
+  assert.match(
+    blockedExit.blockedReason ?? '',
+    /Confirmation needed: cross-review was skipped this round/
+  );
 });
 
 test('provisional IDs assign deterministically and render only when Phase 1 raises new items', () => {

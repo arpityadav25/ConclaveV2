@@ -12,6 +12,7 @@ import { isOpenProposalStatus, isStyleOrFormatPart } from './ledger';
 
 export const MAX_COVERAGE_GATE_PASSES = 2;
 export const MAX_REQUIRED_LENS_ATTEMPTS = MAX_COVERAGE_GATE_PASSES;
+export const MAX_EXTRA_REQUIRED_LENS_ROUNDS = 2;
 export const MAX_COVERAGE_LISTED_PARTS = 15;
 export const COVERAGE_CHECK_FAILED_WARNING = 'Coverage check could not be completed';
 
@@ -21,6 +22,10 @@ export function getLensCheckFailedWarning(lens: FocusedPassLens): string {
 
 export function formatWaivedLensExitSentence(lens: FocusedPassLens): string {
   return `${formatFocusedPassLensLabel(lens)} was not checked (the pass could not be completed).`;
+}
+
+export function formatUncheckedLensExitSentence(lens: FocusedPassLens): string {
+  return `${formatFocusedPassLensLabel(lens)} was not checked (the pass did not complete).`;
 }
 
 export const FOCUSED_PASS_LENS_ORDER: readonly FocusedPassLens[] = [
@@ -445,6 +450,23 @@ export function getWaivedRequiredLenses(
     }
   }
   return waived;
+}
+
+/**
+ * Returns required lenses that have no completed valid focused-pass round
+ * (covers waived 2-failure lenses AND lenses skipped due to cap/budget/early stop).
+ */
+export function getMissingRequiredLenses(
+  rounds: RoundRecord[],
+  requiredLenses: readonly FocusedPassLens[]
+): FocusedPassLens[] {
+  const missing: FocusedPassLens[] = [];
+  for (const lens of requiredLenses) {
+    if (!rounds.some((r) => isValidLensPassRound(r, lens))) {
+      missing.push(lens);
+    }
+  }
+  return missing;
 }
 
 export function getNextUnsatisfiedRequiredLens(

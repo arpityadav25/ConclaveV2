@@ -218,7 +218,7 @@ test('1. coverage_check evidence requires verbatim substring and discriminating 
   };
   const r3Ok = { part_id: 'R3', status: 'covered', ledger_ids: ['P-001'], evidence: 'quarterly briefing summary' };
 
-  // Missing evidence with no_findings: true -> invalid (R1 downgraded to partial)
+  // Missing evidence with no_findings: true -> valid in v16 (R1 downgraded to partial, no_findings derived false with warning)
   const missingEv = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
@@ -234,9 +234,11 @@ test('1. coverage_check evidence requires verbatim substring and discriminating 
     }),
     opts
   );
-  assert.equal(missingEv.ok, false);
-  if (!missingEv.ok) {
-    assert.ok(missingEv.errors.some((e) => /no_findings/i.test(e)));
+  assert.equal(missingEv.ok, true);
+  if (missingEv.ok) {
+    assert.equal(missingEv.output.no_findings, false);
+    assert.equal(missingEv.output.coverage_check?.find((e) => e.part_id === 'R1')?.status, 'partial');
+    assert.ok((missingEv.output.warnings ?? []).some((w) => w.includes('no_findings corrected from entries')));
   }
 
   // Missing evidence without no_findings -> valid, R1 downgraded to partial with standard note
@@ -342,8 +344,8 @@ test('1. coverage_check evidence requires verbatim substring and discriminating 
   assert.equal(trivialRes.ok, true);
 });
 
-// Test 2: Real War tactics fixture round 3 coverage response fails validation when no_findings is true (downgraded entry)
-test('2. Real War tactics round 3 coverage response fails validation when no_findings is true after downgrade', () => {
+// Test 2: Real War tactics fixture round 3 coverage response derives no_findings: false after downgrade (v16 Part 1)
+test('2. Real War tactics round 3 coverage response derives no_findings false with warning after downgrade', () => {
   const fixture = JSON.parse(fs.readFileSync(WAR_TACTICS_FIXTURE_PATH, 'utf8'));
   const parts = listRequirementParts(fixture.requirements.content);
   const r1Orch = JSON.parse(
@@ -364,9 +366,38 @@ test('2. Real War tactics round 3 coverage response fails validation when no_fin
     validLedgerIds: Array.from(ledgerTextById.keys()),
     ledgerTextById,
   });
+  // Unknown part IDs (R7, R8 vs valid R1..R6) must stay invalid under Batch 6J Part 1.
   assert.equal(res.ok, false);
   if (!res.ok) {
-    assert.ok(res.errors.some((e) => e.includes('no_findings')));
+    assert.ok(res.errors.some((e) => e.includes('unknown part_id "R7"')));
+  }
+
+  // With valid R1..R6 part IDs, no_findings: true plus downgraded entry stays valid with derived false.
+  const parsedRaw = JSON.parse(r3Call.raw_response) as {
+    coverage_check: Array<{ part_id: string }>;
+  };
+  const trimmedRes = parseAndValidateAgentTurn(
+    JSON.stringify({
+      ...parsedRaw,
+      coverage_check: parsedRaw.coverage_check.filter((e) =>
+        parts.some((_, idx) => e.part_id === `R${idx + 1}`)
+      ),
+    }),
+    {
+      allowSignOff: false,
+      isFocusedPass: true,
+      focusedLens: 'coverage',
+      requirementParts: parts,
+      validLedgerIds: Array.from(ledgerTextById.keys()),
+      ledgerTextById,
+    }
+  );
+  assert.equal(trimmedRes.ok, true);
+  if (trimmedRes.ok) {
+    assert.equal(trimmedRes.output.no_findings, false);
+    assert.ok(
+      (trimmedRes.output.warnings ?? []).some((w) => w.includes('no_findings corrected from entries'))
+    );
   }
 });
 
@@ -753,7 +784,7 @@ test('7. checkSummaryCountConsistency flags count mismatches and stays quiet on 
   );
 });
 
-// Test 9: ENGINE_RULES_VERSION is 15
-test('9. ENGINE_RULES_VERSION is 15', () => {
-  assert.equal(ENGINE_RULES_VERSION, 15);
+// Test 9: ENGINE_RULES_VERSION is 16
+test('9. ENGINE_RULES_VERSION is 16', () => {
+  assert.equal(ENGINE_RULES_VERSION, 16);
 });

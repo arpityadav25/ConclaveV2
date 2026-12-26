@@ -86,22 +86,26 @@ import {
   ensureCoverageGapProposals,
   ensureObjectionCoverage,
   ensureProposalCoverage,
+  isEscalatedActiveItem,
   isOpenProposalStatus,
   markUnresolvedItemsOnRunEnd,
 } from './ledger';
 import { computeRoundProgress, detectStall } from './progress';
 import {
   COVERAGE_CHECK_FAILED_WARNING,
+  MAX_EXTRA_REQUIRED_LENS_ROUNDS,
   MAX_REQUIRED_LENS_ATTEMPTS,
   buildEmptyFocusedProgress,
   buildEmptyFocusedSummary,
   countCompletedLensPassRounds,
   formatFocusedPassLensLabel,
+  formatUncheckedLensExitSentence,
   formatWaivedLensExitSentence,
   getLastFocusedRound,
   getLensCheckFailedWarning,
   COVERAGE_REQUIREMENT_PART_OPTIONS,
   getListedCoveragePartIds,
+  getMissingRequiredLenses,
   getNextFocusedPassLens,
   getNextUnsatisfiedRequiredLens,
   getRoundCoverageCheckLine,
@@ -208,12 +212,25 @@ function getRunMinRoundsMode(state: CollabRunRecord): MinRoundsMode {
   return state.min_rounds_mode === 'strict' ? 'strict' : 'soft';
 }
 
+function hasBlockingOpenItems(ledger: readonly LedgerItemRecord[]): boolean {
+  return ledger.some((item) => {
+    if (isEscalatedActiveItem(item)) return false;
+    if (item.type === 'objection' && item.status === 'open') return true;
+    if (item.type === 'open_issue' && item.status === 'open') return true;
+    if (item.type === 'proposal' && isOpenProposalStatus(item.status) && !item.requires_user_approval) {
+      return true;
+    }
+    return false;
+  });
+}
+
 function buildNextFocusedRoundRecord(
   projectId: string,
   state: CollabRunRecord,
   roundsForExit: RoundRecord[],
   readyAgents: AgentRecord[],
-  forceLensOrCoverage: boolean | FocusedPassLens
+  forceLensOrCoverage: boolean | FocusedPassLens,
+  options?: { beyondRoundCap?: boolean }
 ): RoundRecord {
   const nextNum = roundsForExit.reduce((max, r) => Math.max(max, r.number), 0) + 1;
   const lens = getNextFocusedPassLens(
@@ -238,6 +255,7 @@ function buildNextFocusedRoundRecord(
     step: 'focused_turns',
     kind: 'focused',
     lens,
+    ...(options?.beyondRoundCap ? { beyond_round_cap: true } : {}),
     focus_agent_ids: focusAgents.map((a) => a.id),
     end_reason: null,
     max_rounds: state.max_rounds,
@@ -1457,78 +1475,116 @@ async function finalizeRun(
     { setLiveStatus: false }
   );
 
-  await db.transaction('rw', [db.settings, db.ledger_items, db.messages], async () => {
-    const raw = await db.settings.get(runKey);
-    const current = parseStoredRunState(state.project_id, raw?.value) ?? createIdleRunState(state.project_id);
+  await db.transaction(
+    'rw',
+    [db.settings, db.ledger_items, db.messages, db.rounds, db.requirements],
+    async () => {
+      const raw = await db.settings.get(runKey);
+      const current = parseStoredRunState(state.project_id, raw?.value) ?? createIdleRunState(state.project_id);
 
-    if (current.status === 'ended' || current.status === 'idle') {
-      resultState = current;
-      return;
-    }
-    if (
-      options.requireRunning &&
-      (current.status !== 'running' || stopRequests.has(state.project_id))
-    ) {
-      resultState = current;
-      return;
-    }
+      if (current.status === 'ended' || current.status === 'idle') {
+        resultState = current;
+        return;
+      }
+      if (
+        options.requireRunning &&
+        (current.status !== 'running' || stopRequests.has(state.project_id))
+      ) {
+        resultState = current;
+        return;
+      }
 
-    const ledger = await db.ledger_items
-      .where('project_id')
-      .equals(state.project_id)
-      .toArray();
-    const { nextLedger, unresolvedIds } = markUnresolvedItemsOnRunEnd(ledger, roundNumber);
-    if (unresolvedIds.length > 0) {
-      await db.ledger_items.bulkPut(nextLedger);
-    }
+      const ledger = await db.ledger_items
+        .where('project_id')
+        .equals(state.project_id)
+        .toArray();
+      const { nextLedger, unresolvedIds } = markUnresolvedItemsOnRunEnd(ledger, roundNumber);
+      if (unresolvedIds.length > 0) {
+        await db.ledger_items.bulkPut(nextLedger);
+      }
 
-    const now = Date.now();
-    const exitMessage: MessageRecord = {
-      id: `msg-${crypto.randomUUID()}`,
-      project_id: state.project_id,
-      channel: 'agent_discussion',
-      author: 'orchestrator',
-      author_agent_id: 'orchestrator',
-      author_name: 'Orchestrator',
-      author_primary_tag: null,
-      event_kind: 'exit',
-      content: [
-        `Run ended: ${reason.replace(/_/g, ' ')}`,
-        explanation,
-        unresolvedIds.length > 0
-          ? `Unresolved open items (${unresolvedIds.length}): ${unresolvedIds.join(', ')}.`
-          : 'No open unresolved items remained.',
-      ].join('\n'),
-      round: roundNumber > 0 ? roundNumber : null,
-      model_used: null,
-      tokens_in: 0,
-      tokens_out: 0,
-      created_at: now,
-      attachment_ids: [],
-      error: null,
-    };
-    await putDiscussionMessageInTx(state.project_id, exitMessage);
+      let finalExplanation = explanation;
+      const baseRequiredLenses = getRunRequiredLenses(current);
+      if (current.depth !== 'quick' && baseRequiredLenses.length > 0) {
+        const roundsForProject = await db.rounds
+          .where('project_id')
+          .equals(state.project_id)
+          .toArray();
+        const reqRecord = current.approved_requirements_id
+          ? await db.requirements.get(current.approved_requirements_id)
+          : undefined;
+        const effectiveRequiredLenses = filterRequiredLensesForRequirements(
+          baseRequiredLenses,
+          reqRecord
+        );
+        if (effectiveRequiredLenses.length > 0) {
+          const waivedLenses = getWaivedRequiredLenses(roundsForProject, effectiveRequiredLenses);
+          const missingLenses = getMissingRequiredLenses(roundsForProject, effectiveRequiredLenses);
+          const extras: string[] = [];
+          for (const lens of missingLenses) {
+            const label = formatFocusedPassLensLabel(lens);
+            if (finalExplanation.includes(`${label} was not checked`)) continue;
+            extras.push(
+              waivedLenses.includes(lens)
+                ? formatWaivedLensExitSentence(lens)
+                : formatUncheckedLensExitSentence(lens)
+            );
+          }
+          if (extras.length > 0) {
+            finalExplanation = finalExplanation.trim()
+              ? `${finalExplanation.trim()} ${extras.join(' ')}`
+              : extras.join(' ');
+          }
+        }
+      }
 
-    closeOpenTickerItems(
-      state.project_id,
-      'problem',
-      reason === 'stopped_by_user' ? 'cancelled' : 'interrupted',
-      now
-    );
-    const ended: CollabRunRecord = withPersistedTicker({
-      ...current,
-      status: ENGINE_RUN_STATUS.ENDED,
-      interrupted: false,
-      current_agent_id: null,
-      current_agent_name: null,
-      end_reason: reason,
-      end_explanation: explanation,
-      deadlocked_objection_ids: deadlockedIds,
-      pause_requested: false,
-      paused_error: null,
-      ended_at: now,
-      updated_at: now,
-    });
+      const now = Date.now();
+      const exitMessage: MessageRecord = {
+        id: `msg-${crypto.randomUUID()}`,
+        project_id: state.project_id,
+        channel: 'agent_discussion',
+        author: 'orchestrator',
+        author_agent_id: 'orchestrator',
+        author_name: 'Orchestrator',
+        author_primary_tag: null,
+        event_kind: 'exit',
+        content: [
+          `Run ended: ${reason.replace(/_/g, ' ')}`,
+          finalExplanation,
+          unresolvedIds.length > 0
+            ? `Unresolved open items (${unresolvedIds.length}): ${unresolvedIds.join(', ')}.`
+            : 'No open unresolved items remained.',
+        ].join('\n'),
+        round: roundNumber > 0 ? roundNumber : null,
+        model_used: null,
+        tokens_in: 0,
+        tokens_out: 0,
+        created_at: now,
+        attachment_ids: [],
+        error: null,
+      };
+      await putDiscussionMessageInTx(state.project_id, exitMessage);
+
+      closeOpenTickerItems(
+        state.project_id,
+        'problem',
+        reason === 'stopped_by_user' ? 'cancelled' : 'interrupted',
+        now
+      );
+      const ended: CollabRunRecord = withPersistedTicker({
+        ...current,
+        status: ENGINE_RUN_STATUS.ENDED,
+        interrupted: false,
+        current_agent_id: null,
+        current_agent_name: null,
+        end_reason: reason,
+        end_explanation: finalExplanation,
+        deadlocked_objection_ids: deadlockedIds,
+        pause_requested: false,
+        paused_error: null,
+        ended_at: now,
+        updated_at: now,
+      });
     await db.settings.put({
       key: runKey,
       value: JSON.stringify(ended),
@@ -1804,7 +1860,7 @@ export async function startCollaborationRun(
 
       const depthLabel = DEPTH_PRESETS[limits.depth].label;
       const budgetNote =
-        limits.tokenBudget > 0 ? `, token cap ${limits.tokenBudget.toLocaleString()}` : '';
+        limits.tokenBudget > 0 ? `, token cap ${limits.tokenBudget.toLocaleString('en-US')}` : '';
       const lensNote =
         resolvedLenses.lenses.length > 0
           ? `, lenses: ${resolvedLenses.lenses.join(', ')}${resolvedLenses.autoAdded.length > 0 ? ` (auto-added: ${resolvedLenses.autoAdded.join(', ')})` : ''}`
@@ -3233,6 +3289,8 @@ async function executeCollaborationLoopInner(
               phase1Outputs: round!.agent_outputs,
               ledger: await listLedgerItems(projectId),
               priorRounds: allRounds.filter((r) => r.number < round!.number),
+              maxRounds: state.max_rounds,
+              minRounds: resolveRunExitOptions(state).minRounds,
             })
           : { skip: false, reason: null };
         const shouldEnterCrossReview =
@@ -3335,10 +3393,13 @@ async function executeCollaborationLoopInner(
           const contextWindow = resolveContextWindow(model, state.test_mode);
 
           const turnKey = `focus-r${round.number}-${agent.id}`;
+          const focusDisplayLabel = round.beyond_round_cap
+            ? `Focused pass: ${lensLabel} (beyond round cap)`
+            : `Focused pass: ${lens}`;
           await emitStatusAndTicker(
             projectId,
-            `Round ${round.number}/${state.max_rounds} · Focused pass: ${lens} (${agent.name})...`,
-            `Focused pass: ${lens} (${agent.name})`,
+            `Round ${round.number}/${state.max_rounds} · ${focusDisplayLabel} (${agent.name})...`,
+            `${focusDisplayLabel} (${agent.name})`,
             'in_progress',
             callbacks,
             { key: turnKey, setLiveStatus: true }
@@ -3600,7 +3661,7 @@ async function executeCollaborationLoopInner(
             const originalModelLabel = modelUsedLabel;
             const repairSchemaNote =
               lens === 'coverage'
-                ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: compare R1..Rn against the accepted ledger items/plan (NOT a finished deliverable draft — no draft exists yet) and include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string, "note"?: string }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs AND include a verbatim "evidence" quote (max 20 words) from one cited item sharing a key word with the requirement part; "partial"/"not_covered" entries may omit proposals (the engine creates gap proposals automatically) and do not include objections; "no_findings": true is allowed ONLY when every entry is "covered" with valid IDs and valid evidence (no "sign_off", no prose, no markdown fences).'
+                ? 'Return ONLY corrected valid JSON matching the Focused Pass Coverage schema: compare R1..Rn against the accepted ledger items/plan (NOT a finished deliverable draft — no draft exists yet) and include "coverage_check": [{ "part_id": "R1", "status": "covered" | "partial" | "not_covered", "ledger_ids": string[], "evidence"?: string, "note"?: string }] (optional short "part" label allowed) covering EVERY listed part_id (R1..Rn) exactly once with no omissions, duplicates, or unknown IDs; every "covered" entry must cite valid existing non-withdrawn/non-rejected ledger IDs AND include a verbatim "evidence" quote (max 20 words) from one cited item sharing a key word with the requirement part; "partial"/"not_covered" entries may omit proposals (the engine creates gap proposals automatically) and do not include objections; "no_findings" is derived by the engine from the entries (no "sign_off", no prose, no markdown fences).'
                 : 'Return ONLY corrected valid JSON matching the Focused Pass Protocol schema: either at least one objection or proposal, OR "no_findings": true (no "sign_off", no prose, no markdown fences). Each objection MUST be { "target": "requirements" | "<ledger-id>", "text": "<concise objection>", "severity": "low" | "medium" | "high" | "critical", "evidence": "<concrete evidence>", "fix": "<concrete fix>", "repeats": null } — the "text" field is required (do NOT use "description" or omit "text").';
             const repairHeader = [
               wrapUntrustedData('JSON Schema Validation Errors', `- ${validation.errors.join('\n- ')}`),
@@ -3823,7 +3884,9 @@ async function executeCollaborationLoopInner(
         // All focused-pass agents complete: skip orchestrator if everyone returned no_findings
         if (isFocusedPassAllNoFindings(round)) {
           const ledger = await listLedgerItems(projectId);
-          const emptySummary = buildEmptyFocusedSummary(lens);
+          const emptySummary = round.beyond_round_cap
+            ? `Focused pass: ${lensLabel} (beyond round cap): nothing new`
+            : buildEmptyFocusedSummary(lens);
           const emptyProgress = buildEmptyFocusedProgress(ledger);
           const completedRound: RoundRecord = {
             ...round,
@@ -3862,13 +3925,17 @@ async function executeCollaborationLoopInner(
           let nextFocusedRound: RoundRecord | null = null;
           let endDecision: ReturnType<typeof evaluateExit> | null = null;
 
+          const extraLensRoundsUsedEmpty =
+            typeof state.extra_lens_rounds_used === 'number'
+              ? state.extra_lens_rounds_used
+              : roundsForExit.filter((r) => r.beyond_round_cap).length;
           if (budgetExhausted) {
             endDecision = {
               end: true,
               reason: 'budget_reached',
               converged: true,
               deadlockedObjectionIds: [],
-              explanation: `Reached token budget (${usedTokens.toLocaleString()} / ${tokenBudget.toLocaleString()} tokens).`,
+              explanation: `Reached token budget (${usedTokens.toLocaleString('en-US')} / ${tokenBudget.toLocaleString('en-US')} tokens).`,
             };
           } else if (
             focusedPassesEnabled &&
@@ -3893,6 +3960,22 @@ async function executeCollaborationLoopInner(
               roundsForExit,
               readyAgents,
               nextRequiredLensEmpty
+            );
+          } else if (
+            nextRequiredLensEmpty !== null &&
+            completedRound.number >= state.max_rounds &&
+            !hasBlockingOpenItems(ledger) &&
+            extraLensRoundsUsedEmpty < MAX_EXTRA_REQUIRED_LENS_ROUNDS &&
+            countCompletedLensPassRounds(roundsForExit, nextRequiredLensEmpty) <
+              MAX_REQUIRED_LENS_ATTEMPTS
+          ) {
+            nextFocusedRound = buildNextFocusedRoundRecord(
+              projectId,
+              state,
+              roundsForExit,
+              readyAgents,
+              nextRequiredLensEmpty,
+              { beyondRoundCap: true }
             );
           } else if (
             focusedPassesEnabled &&
@@ -3946,7 +4029,10 @@ async function executeCollaborationLoopInner(
             await db.rounds.put(completedRound);
             await putDiscussionMessageInTx(projectId, summaryMsg);
             if (nextFocusedRound) {
-              appendTickerEvent(projectId, `Focused pass: ${nextFocusedRound.lens}`, 'done', {
+              const nextLensTicker = nextFocusedRound.beyond_round_cap
+                ? `Focused pass: ${formatFocusedPassLensLabel(nextFocusedRound.lens!)} (beyond round cap)`
+                : `Focused pass: ${nextFocusedRound.lens}`;
+              appendTickerEvent(projectId, nextLensTicker, 'done', {
                 key: `round-start-${nextFocusedRound.number}`,
                 setLiveStatus: true,
               });
@@ -3954,6 +4040,9 @@ async function executeCollaborationLoopInner(
               state = withPersistedTicker({
                 ...state,
                 current_round: nextFocusedRound.number,
+                ...(nextFocusedRound.beyond_round_cap
+                  ? { extra_lens_rounds_used: extraLensRoundsUsedEmpty + 1 }
+                  : {}),
                 current_agent_id: null,
                 current_agent_name: null,
               });
@@ -4901,21 +4990,32 @@ async function executeCollaborationLoopInner(
             setLiveStatus: false,
           });
         }
+        const extraLensRoundsUsed =
+          typeof state.extra_lens_rounds_used === 'number'
+            ? state.extra_lens_rounds_used
+            : roundsForExit.filter((r) => r.beyond_round_cap).length;
+        const canRetryExtraLensRound =
+          !hasBlockingOpenItems(finalLedger) &&
+          extraLensRoundsUsed < MAX_EXTRA_REQUIRED_LENS_ROUNDS;
+        const canRunExtraLensRound = exitEval.converged && canRetryExtraLensRound;
         if (!enterStallRuling && !budgetExhausted) {
           if (
             invalidRequiredLensAttempt &&
             activeRequiredLens &&
             countCompletedLensPassRounds(roundsForExit, activeRequiredLens) <
               MAX_REQUIRED_LENS_ATTEMPTS &&
-            updatedRound.number < state.max_rounds
+            (updatedRound.number < state.max_rounds ||
+              (updatedRound.beyond_round_cap && canRetryExtraLensRound))
           ) {
             // Invalid required lens pass does not satisfy the gate; retry once (max 2 attempts per lens).
+            const isBeyondCapRetry = updatedRound.number >= state.max_rounds;
             nextFocusedRound = buildNextFocusedRoundRecord(
               projectId,
               state,
               roundsForExit,
               readyAgents,
-              activeRequiredLens
+              activeRequiredLens,
+              isBeyondCapRetry ? { beyondRoundCap: true } : undefined
             );
             const lensLabel = formatFocusedPassLensLabel(activeRequiredLens);
             effectiveEnd = {
@@ -4923,7 +5023,7 @@ async function executeCollaborationLoopInner(
               reason: null,
               converged: exitEval.converged,
               deadlockedObjectionIds: [],
-              explanation: `${lensLabel} pass did not produce a valid result; scheduling retry ${activeRequiredLens} pass (round ${nextFocusedRound.number}).`,
+              explanation: `${lensLabel} pass did not produce a valid result; scheduling retry ${activeRequiredLens} pass (round ${nextFocusedRound.number}${isBeyondCapRetry ? ', beyond round cap' : ''}).`,
             };
           } else if (
             !effectiveEnd.end &&
@@ -4965,6 +5065,38 @@ async function executeCollaborationLoopInner(
                 explanation: `${lensLabel} gate: running a focused ${nextRequiredLens} pass (round ${nextFocusedRound.number}) before early exit.`,
               };
             }
+          } else if (
+            effectiveEnd.end &&
+            (effectiveEnd.reason === 'cap_reached' || effectiveEnd.reason === 'early_exit') &&
+            updatedRound.number >= state.max_rounds &&
+            requiredLenses.length > 0 &&
+            canRunExtraLensRound
+          ) {
+            // Rule 2c (Batch 6J): run unsatisfied required lenses beyond maxRounds (at most 2 extra rounds)
+            // when no blocking items are open and token budget allows.
+            const nextRequiredLens = getNextUnsatisfiedRequiredLens(roundsForExit, requiredLenses);
+            if (
+              nextRequiredLens !== null &&
+              countCompletedLensPassRounds(roundsForExit, nextRequiredLens) <
+                MAX_REQUIRED_LENS_ATTEMPTS
+            ) {
+              nextFocusedRound = buildNextFocusedRoundRecord(
+                projectId,
+                state,
+                roundsForExit,
+                readyAgents,
+                nextRequiredLens,
+                { beyondRoundCap: true }
+              );
+              const lensLabel = formatFocusedPassLensLabel(nextRequiredLens);
+              effectiveEnd = {
+                end: false,
+                reason: null,
+                converged: true,
+                deadlockedObjectionIds: [],
+                explanation: `Focused pass: ${lensLabel} (beyond round cap) scheduled as round ${nextFocusedRound.number}.`,
+              };
+            }
           }
         }
 
@@ -4977,6 +5109,9 @@ async function executeCollaborationLoopInner(
           ...state,
           ...nextRunTokensState,
           ...(nextFocusedRound ? { current_round: nextFocusedRound.number } : {}),
+          ...(nextFocusedRound?.beyond_round_cap
+            ? { extra_lens_rounds_used: extraLensRoundsUsed + 1 }
+            : {}),
           token_budget_warned: nextTokenBudgetWarned,
           current_agent_id: null,
           current_agent_name: null,
@@ -4990,7 +5125,9 @@ async function executeCollaborationLoopInner(
         );
         const summaryHeading =
           updatedRound.kind === 'focused' && updatedRound.lens
-            ? `Round ${updatedRound.number} Summary — Focused pass (${updatedRound.lens})`
+            ? updatedRound.beyond_round_cap
+              ? `Round ${updatedRound.number} Summary — Focused pass: ${formatFocusedPassLensLabel(updatedRound.lens)} (beyond round cap)`
+              : `Round ${updatedRound.number} Summary — Focused pass (${updatedRound.lens})`
             : `Round ${updatedRound.number} Summary`;
         const summaryLines = [
           summaryHeading,
@@ -5045,7 +5182,10 @@ async function executeCollaborationLoopInner(
             await db.rounds.put(updatedRound);
             await putDiscussionMessageInTx(projectId, summaryMsg);
             if (nextFocusedRound) {
-              appendTickerEvent(projectId, `Focused pass: ${nextFocusedRound.lens}`, 'done', {
+              const nextLensTicker = nextFocusedRound.beyond_round_cap
+                ? `Focused pass: ${formatFocusedPassLensLabel(nextFocusedRound.lens!)} (beyond round cap)`
+                : `Focused pass: ${nextFocusedRound.lens}`;
+              appendTickerEvent(projectId, nextLensTicker, 'done', {
                 key: `round-start-${nextFocusedRound.number}`,
                 setLiveStatus: true,
               });

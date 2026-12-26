@@ -261,7 +261,7 @@ test('2. Existing coverage rules still hold: covered needs real ledger ID, parti
     assert.equal(noProp.output.coverage_check?.[0].status, 'partial');
   }
 
-  // partial with proposal and no_findings: true -> invalid
+  // partial with proposal and no_findings: true -> valid in v16, no_findings derived false with warning
   const partialNoFindings = parseAndValidateAgentTurn(
     JSON.stringify({
       agreements: [],
@@ -276,7 +276,11 @@ test('2. Existing coverage rules still hold: covered needs real ledger ID, parti
     }),
     opts
   );
-  assert.equal(partialNoFindings.ok, false);
+  assert.equal(partialNoFindings.ok, true);
+  if (partialNoFindings.ok) {
+    assert.equal(partialNoFindings.output.no_findings, false);
+    assert.ok((partialNoFindings.output.warnings ?? []).some((w) => w.includes('no_findings corrected from entries')));
+  }
 
   // partial with proposal and no no_findings -> valid
   const partialOk = parseAndValidateAgentTurn(
@@ -531,6 +535,6 @@ test('13. Plain sentence yields none; cap of 40, deduplication, and formatter tr
   assert.ok(firstLine.length < 260);
 });
 
-test('15. ENGINE_RULES_VERSION is 15', () => {
-  assert.equal(ENGINE_RULES_VERSION, 15);
+test('15. ENGINE_RULES_VERSION is 16', () => {
+  assert.equal(ENGINE_RULES_VERSION, 16);
 });

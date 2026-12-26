@@ -1553,6 +1553,11 @@ export function FinalOutputTab({
                                       <span className="ui-text-primary">
                                         {section.label}: {section.actual.toLocaleString('en-US')} vs ~
                                         {section.budget.toLocaleString('en-US')} words
+                                        {section.derived === 'equal_split'
+                                          ? ' (derived: equal split)'
+                                          : section.derived === 'time_range'
+                                            ? ' (derived)'
+                                            : ''}
                                       </span>
                                       <span
                                         className={`${section.status === 'ok' ? 'notice-ok' : 'notice-warn'} rounded-md px-1.5 py-0.5 text-[11px] font-medium`}

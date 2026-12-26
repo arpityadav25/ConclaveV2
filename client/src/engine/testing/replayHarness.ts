@@ -338,6 +338,7 @@ export async function replayFixture(
   let exhausted = false;
   let exhaustedAt: ReplayExhaustedAt | undefined;
   let callCount = 0;
+  let lastParsedCall: ParsedOutgoingCall | null = null;
 
   const getNextUnconsumedIndex = (): number => {
     for (let i = 0; i < consumed.length; i += 1) {
@@ -363,10 +364,13 @@ export async function replayFixture(
       user = '';
     }
 
-    const parsed = parseOutgoingCall(system, user, {
+    let parsed = parseOutgoingCall(system, user, {
       id: orchAgent.id,
       name: orchAgent.name,
     });
+    if (!parsed && lastParsedCall && user.includes('JSON Schema Validation Errors')) {
+      parsed = lastParsedCall;
+    }
 
     if (!parsed) {
       const nextIdx = getNextUnconsumedIndex();
@@ -391,6 +395,7 @@ export async function replayFixture(
       return makeExhaustedResponse('__REPLAY_EXHAUSTED__: unrecognized outgoing prompt');
     }
 
+    lastParsedCall = parsed;
     const nextIdx = getNextUnconsumedIndex();
     const expectedCall = nextIdx >= 0 ? fixture.calls[nextIdx] : null;
 

@@ -511,7 +511,6 @@ export function parseAndValidateAgentTurn(
         const seenPartIds = new Set<string>();
         let allEntriesCoveredWithValidIds = true;
         let downgradedCount = 0;
-        const noFindingsFailureReasons: string[] = [];
 
         for (let i = 0; i < obj.coverage_check.length; i += 1) {
           const rawEntry = obj.coverage_check[i];
@@ -582,18 +581,14 @@ export function parseAndValidateAgentTurn(
               allEntriesCoveredWithValidIds = false;
             } else {
               let evidenceFailed = false;
-              let evidenceFailureReason = '';
               if (!evidence) {
                 evidenceFailed = true;
-                evidenceFailureReason = `${partId}: missing verbatim evidence quote`;
               } else if (countWords(evidence) > MAX_COVERAGE_EVIDENCE_WORDS) {
                 evidenceFailed = true;
-                evidenceFailureReason = `${partId}: evidence exceeds ${MAX_COVERAGE_EVIDENCE_WORDS} words`;
               } else {
                 const normalizedEvidence = normalizeForCoverageMatch(evidence);
                 if (!normalizedEvidence) {
                   evidenceFailed = true;
-                  evidenceFailureReason = `${partId}: evidence quote is empty after normalization`;
                 } else {
                   if (options.ledgerTextById) {
                     const matchesCitedItem = validCited.some((id) => {
@@ -603,7 +598,6 @@ export function parseAndValidateAgentTurn(
                     });
                     if (!matchesCitedItem) {
                       evidenceFailed = true;
-                      evidenceFailureReason = `${partId}: evidence not found verbatim in cited item(s) ${validCited.join(', ')}`;
                     }
                   }
                   if (!evidenceFailed && discriminatingByPart !== null) {
@@ -620,7 +614,6 @@ export function parseAndValidateAgentTurn(
                       }
                       if (!sharesDiscToken) {
                         evidenceFailed = true;
-                        evidenceFailureReason = `${partId}: evidence shares no key word with ${partId}`;
                       }
                     }
                   }
@@ -632,14 +625,10 @@ export function parseAndValidateAgentTurn(
                 entryNote = STANDARD_COVERAGE_GAP_NOTE;
                 downgradedCount += 1;
                 allEntriesCoveredWithValidIds = false;
-                if (evidenceFailureReason) {
-                  noFindingsFailureReasons.push(evidenceFailureReason);
-                }
               }
             }
           } else {
             allEntriesCoveredWithValidIds = false;
-            noFindingsFailureReasons.push(`${partId}: status is "${effectiveStatus}"`);
           }
 
           parsedEntries.push({
@@ -671,18 +660,13 @@ export function parseAndValidateAgentTurn(
           allEntriesCoveredWithValidIds = false;
         }
 
-        if (no_findings === true && !allEntriesCoveredWithValidIds) {
-          const detail =
-            noFindingsFailureReasons.length > 0
-              ? ` Failing entries: ${noFindingsFailureReasons.join('; ')}.`
-              : '';
-          errors.push(
-            `"no_findings": true on a coverage pass is only valid when every coverage_check entry has status "covered" with valid existing ledger IDs and valid evidence.${detail}`
-          );
-        }
-
         if (errors.length === 0) {
           coverage_check = parsedEntries;
+          const derivedNoFindings = allEntriesCoveredWithValidIds;
+          if (typeof no_findings === 'boolean' && no_findings !== derivedNoFindings) {
+            warnings.push('no_findings corrected from entries');
+          }
+          no_findings = derivedNoFindings;
         }
       }
     }

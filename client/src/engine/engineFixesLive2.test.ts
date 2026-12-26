@@ -605,6 +605,6 @@ test('8. coverage focused pass drops objections with a warning and allows propos
   assert.equal(proposalsOnly.ok, true);
 });
 
-test('9. ENGINE_RULES_VERSION is 15', () => {
-  assert.equal(ENGINE_RULES_VERSION, 15);
+test('9. ENGINE_RULES_VERSION is 16', () => {
+  assert.equal(ENGINE_RULES_VERSION, 16);
 });

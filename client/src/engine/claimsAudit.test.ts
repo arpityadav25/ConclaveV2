@@ -908,6 +908,6 @@ test('8. formatClaimsAuditText includes disclaimer & version; FinalOutputTab ren
   assert.ok(quickNoAuditHtml.includes(CLAIMS_AUDIT_DISCLAIMER));
 });
 
-test('9. ENGINE_RULES_VERSION is 15', () => {
-  assert.equal(ENGINE_RULES_VERSION, 15);
+test('9. ENGINE_RULES_VERSION is 16', () => {
+  assert.equal(ENGINE_RULES_VERSION, 16);
 });

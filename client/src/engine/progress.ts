@@ -178,7 +178,12 @@ export function computeRoundProgress(
 export function formatRoundProgressLine(
   roundNumber: number,
   progress: RoundProgress,
-  options?: { kind?: RoundKind; lens?: FocusedPassLens }
+  options?: {
+    kind?: RoundKind;
+    lens?: FocusedPassLens;
+    beyondRoundCap?: boolean;
+    crossReviewSkippedReason?: string | null;
+  }
 ): string {
   const newCount =
     progress.new_objections_by_severity.low +
@@ -213,9 +218,23 @@ export function formatRoundProgressLine(
     );
   }
   parts.push(`${openCount} open`);
+  if (options?.crossReviewSkippedReason?.trim()) {
+    const raw = options.crossReviewSkippedReason.trim().toLowerCase();
+    const shortNote = raw.includes('housekeeping')
+      ? 'housekeeping'
+      : raw.includes('no new')
+        ? 'no new items'
+        : options.crossReviewSkippedReason.trim();
+    parts.push(`cross-review skipped: ${shortNote}`);
+  }
+  const lensLabel = options?.lens
+    ? `${options.lens.charAt(0).toUpperCase()}${options.lens.slice(1)}`
+    : '';
   const prefix =
     options?.kind === 'focused' && options.lens
-      ? `Focused pass (${options.lens.charAt(0).toUpperCase()}${options.lens.slice(1)}): `
+      ? options.beyondRoundCap
+        ? `Focused pass: ${lensLabel} (beyond round cap): `
+        : `Focused pass (${lensLabel}): `
       : '';
   return `${prefix}Round ${roundNumber} progress: ${parts.join(', ')}`;
 }
