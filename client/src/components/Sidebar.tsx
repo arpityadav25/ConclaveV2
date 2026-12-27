@@ -6,6 +6,7 @@ import {
   GitBranch,
   MessageSquare,
   Moon,
+  Palette,
   Pencil,
   Plus,
   Settings,
@@ -19,7 +20,15 @@ import type { ProjectRecord } from '@/db/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LoadingButton } from './Loading';
 
-export type NavRoute = 'chat' | 'requirements' | 'collab' | 'agents' | 'models' | 'tags' | 'settings';
+export type NavRoute =
+  | 'chat'
+  | 'requirements'
+  | 'collab'
+  | 'agents'
+  | 'models'
+  | 'tags'
+  | 'appearance'
+  | 'settings';
 
 interface SidebarProps {
   activeRoute: NavRoute;
@@ -46,6 +55,7 @@ const NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.ComponentType<
   { id: 'agents', label: 'Agents', icon: Users },
   { id: 'models', label: 'Models', icon: Cpu },
   { id: 'tags', label: 'Tags', icon: Tag },
+  { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 

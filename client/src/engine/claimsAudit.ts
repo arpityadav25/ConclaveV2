@@ -27,6 +27,7 @@ import { callAgentModel, type CallAgentModelDeps, type CallAgentModelInput } fro
 import { formatClaimCandidates, scanClaimCandidates } from './claimsScan';
 import { resolveContextWindow } from './context';
 import { computeFinalOutputAutoChecks, formatAutoChecksLines } from './deliverableChecks';
+import { formatInt } from './depth';
 import { formatHandoffNotice, type RunFailedModelEntry } from './failover';
 import { getFinalOutputMode } from './finalOutputLogic';
 import { withProjectOperationLock } from './locks';
@@ -37,11 +38,13 @@ import {
   getClaimsAuditProtocol,
 } from './prompts';
 import {
+  classifyResearchErrorKind,
   deduplicateAndAssignSourceIds,
   executeResearchRequest,
   extractDomainFromUrl,
   formatResearchSourcesForContext,
   generateTestResearchSources,
+  isCircuitBreakerResearchError,
   sanitizeResearchUrl,
 } from './research';
 import {
@@ -138,7 +141,7 @@ export function truncateDeliverableForAudit(text: string): {
   }
   return {
     auditedText: clean.slice(0, CLAIMS_AUDIT_MAX_CHARS),
-    truncatedNote: `Deliverable truncated to first ${CLAIMS_AUDIT_MAX_CHARS.toLocaleString()} of ${clean.length.toLocaleString()} characters for audit.`,
+    truncatedNote: `Deliverable truncated to first ${formatInt(CLAIMS_AUDIT_MAX_CHARS)} of ${formatInt(clean.length)} characters for audit.`,
   };
 }
 
@@ -300,7 +303,7 @@ export function buildClaimsAuditContext(
   if (estimated > budgetTokens) {
     return {
       ok: false,
-      error: `Context window too small for claims audit (estimated ${estimated.toLocaleString()} tokens exceeds budget of ${budgetTokens.toLocaleString()} tokens).`,
+      error: `Context window too small for claims audit (estimated ${formatInt(estimated)} tokens exceeds budget of ${formatInt(budgetTokens)} tokens).`,
     };
   }
 
@@ -603,15 +606,26 @@ export function formatClaimAuditIssueLabel(issue: ClaimAuditIssue): string {
  * Formats a ClaimsAuditResult as plain text for copy and `.txt` download.
  * Always includes the disclaimer and Final Output version.
  */
+export function formatClaimsWebChecksLine(
+  audit: Pick<ClaimsAuditResult, 'searches_used' | 'provider'>
+): string | null {
+  if (typeof audit.searches_used !== 'number' || audit.searches_used <= 0) return null;
+  const n = audit.searches_used;
+  const prov = (audit.provider ?? '').trim() || 'configured provider';
+  return `Web checks: ${n} search${n === 1 ? '' : 'es'} via ${prov}`;
+}
+
 export function formatClaimsAuditText(
   audit: ClaimsAuditResult,
   version: number,
   autoChecks?: FinalOutputAutoChecks | null
 ): string {
+  const webChecksLine = formatClaimsWebChecksLine(audit);
   const lines: string[] = [
     `Claims to Check — Final Output v${version}`,
     audit.research_used ? CLAIMS_AUDIT_VERIFIED_DISCLAIMER : CLAIMS_AUDIT_DISCLAIMER,
     `Source: ${audit.source === 'scan_only' ? 'Automatic scan (fallback)' : audit.research_used ? 'Model audit + web search' : 'Model audit'} | Status: ${audit.status}`,
+    ...(webChecksLine ? [webChecksLine] : []),
   ];
   if (audit.stale) {
     lines.push(
@@ -730,6 +744,8 @@ export async function runClaimsAudit(
             ledger,
             rounds,
             requiredLenses: runState ? getRunRequiredLenses(runState) : [],
+            researchSources: runState?.research_sources,
+            verifiedClaims: audit.verified_claims,
           });
           const updated: FinalOutputRecord = {
             ...latest,
@@ -825,6 +841,8 @@ export async function runClaimsAudit(
 
     const useWebResearch = options.useWebResearch ?? Boolean(runState.research_enabled);
     let verifiedSources: ResearchSourceRecord[] = [...(runState.research_sources ?? [])];
+    let auditSearchesUsed = 0;
+    let auditResearchProvider: string | undefined;
 
     if (useWebResearch && !callbacks.signal?.aborted) {
       const scanCandidates = scanClaimCandidates(auditedText, { max: 3 });
@@ -853,6 +871,8 @@ export async function runClaimsAudit(
         });
         callbacks.onStatus?.('Searching web sources to verify claims...');
 
+        let lastSearchError: string | null = null;
+        let stoppedByBreaker = false;
         if (testMode && !deps.callAgentModelDeps?.invokeModel) {
           const reqs: ResearchRequestItem[] = searchQueries.slice(0, 2).map((q) => ({
             action: 'search_web',
@@ -867,35 +887,71 @@ export async function runClaimsAudit(
             startingIndex: verifiedSources.length + 1,
             now: nowFn(),
           });
+          auditSearchesUsed = reqs.length;
+          auditResearchProvider = 'test_standin';
           verifiedSources = deduplicateAndAssignSourceIds(verifiedSources, generated);
         } else {
           for (const query of searchQueries) {
             if (callbacks.signal?.aborted) break;
+            auditSearchesUsed += 1;
             const res = await executeResearchRequest(
               { action: 'search_web', query, reason: 'Claims audit verification' },
               {
                 agentId: orchestrator?.id ?? 'orchestrator',
                 agentName: orchestrator?.name ?? 'Orchestrator',
                 roundNumber: runState.current_round || null,
+                step: 'claims_audit',
                 signal: callbacks.signal,
                 maxResults: 3,
               }
             );
+            if (res.provider && res.provider !== 'none' && res.provider !== 'error') {
+              auditResearchProvider = res.provider;
+            }
             if (res.ok && res.sources.length > 0) {
               verifiedSources = deduplicateAndAssignSourceIds(verifiedSources, res.sources);
+            } else if (!res.ok && res.error) {
+              lastSearchError = res.error;
+              const errKind = res.errorKind ?? classifyResearchErrorKind(res.error);
+              if (isCircuitBreakerResearchError(errKind)) {
+                stoppedByBreaker = true;
+                break;
+              }
             }
           }
         }
-        const doneSearchLabel = `Source check ready (${verifiedSources.length} source${verifiedSources.length === 1 ? '' : 's'})`;
-        appendTickerEvent(
-          projectId,
-          doneSearchLabel,
-          'done',
-          { key: researchTickerKey, setLiveStatus: false }
-        );
-        callbacks.onTicker?.(doneSearchLabel, 'done', { key: researchTickerKey });
+        if (stoppedByBreaker && lastSearchError) {
+          const shortErr =
+            lastSearchError.length > 70 ? `${lastSearchError.slice(0, 67)}...` : lastSearchError;
+          const errLabel = `Source checks stopped (${shortErr})`;
+          appendTickerEvent(projectId, errLabel, 'problem', {
+            key: researchTickerKey,
+            setLiveStatus: false,
+          });
+          callbacks.onTicker?.(errLabel, 'problem', { key: researchTickerKey });
+        } else if (verifiedSources.length === 0 && lastSearchError) {
+          const shortErr =
+            lastSearchError.length > 70 ? `${lastSearchError.slice(0, 67)}...` : lastSearchError;
+          const errLabel = `Source check failed (${shortErr})`;
+          appendTickerEvent(projectId, errLabel, 'problem', {
+            key: researchTickerKey,
+            setLiveStatus: false,
+          });
+          callbacks.onTicker?.(errLabel, 'problem', { key: researchTickerKey });
+        } else {
+          const doneSearchLabel = `Source check ready (${verifiedSources.length} source${verifiedSources.length === 1 ? '' : 's'})`;
+          appendTickerEvent(
+            projectId,
+            doneSearchLabel,
+            'done',
+            { key: researchTickerKey, setLiveStatus: false }
+          );
+          callbacks.onTicker?.(doneSearchLabel, 'done', { key: researchTickerKey });
+        }
       }
     }
+
+    const researchActuallyUsed = useWebResearch && verifiedSources.length > 0;
 
     const effectiveDeps: CallAgentModelDeps = testMode && !deps.callAgentModelDeps?.invokeModel
       ? {
@@ -904,7 +960,7 @@ export async function runClaimsAudit(
             const standIn = generateTestClaimsAuditResponse({
               deliverableText: auditedText,
               verifiedSources,
-              researchUsed: useWebResearch,
+              researchUsed: researchActuallyUsed,
             });
             return {
               text: standIn.rawText,
@@ -1039,7 +1095,7 @@ export async function runClaimsAudit(
                 contextWindow: Number.MAX_SAFE_INTEGER,
                 repairErrors,
                 verifiedSources,
-                researchEnabled: useWebResearch,
+                researchEnabled: researchActuallyUsed,
               });
               return probe.ok ? probe.estimatedTokens : 1024;
             },
@@ -1051,7 +1107,7 @@ export async function runClaimsAudit(
                 repairErrors,
                 handoff: handoff ? { previousModelName: handoff.fromModelName } : null,
                 verifiedSources,
-                researchEnabled: useWebResearch,
+                researchEnabled: researchActuallyUsed,
               });
               if (!ctx.ok) return { ok: false, error: ctx.error };
               return {
@@ -1089,7 +1145,9 @@ export async function runClaimsAudit(
           generated_at: nowFn(),
           items: parsed.items,
           ...(parsed.verified_claims?.length ? { verified_claims: parsed.verified_claims } : {}),
-          ...(useWebResearch ? { research_used: true } : {}),
+          ...(researchActuallyUsed ? { research_used: true } : {}),
+          ...(auditSearchesUsed > 0 ? { searches_used: auditSearchesUsed } : {}),
+          ...(auditResearchProvider ? { provider: auditResearchProvider } : {}),
           summary: parsed.summary,
           tokens_in: totalTokensIn,
           tokens_out: totalTokensOut,
@@ -1121,6 +1179,8 @@ export async function runClaimsAudit(
         truncatedNote,
         now: nowFn(),
       }),
+      ...(auditSearchesUsed > 0 ? { searches_used: auditSearchesUsed } : {}),
+      ...(auditResearchProvider ? { provider: auditResearchProvider } : {}),
       tokens_in: totalTokensIn,
       tokens_out: totalTokensOut,
       ...(totalTokensThinking > 0 ? { tokens_thinking: totalTokensThinking } : {}),
@@ -1222,7 +1282,7 @@ export function buildClaimsSofteningContext(
   if (estimated > budgetTokens) {
     return {
       ok: false,
-      error: `Context window too small for claims softening (estimated ${estimated.toLocaleString()} tokens exceeds budget of ${budgetTokens.toLocaleString()} tokens).`,
+      error: `Context window too small for claims softening (estimated ${formatInt(estimated)} tokens exceeds budget of ${formatInt(budgetTokens)} tokens).`,
     };
   }
 
@@ -1783,6 +1843,7 @@ export async function softenFlaggedClaims(
         ledger,
         rounds,
         requiredLenses: runState ? getRunRequiredLenses(runState) : [],
+        researchSources: runState?.research_sources,
       });
       created = draft;
       await db.final_outputs.put(created);

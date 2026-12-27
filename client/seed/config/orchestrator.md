@@ -24,6 +24,6 @@ Before you propose a draft, make sure you know (ask if not):
 3) the exact form and size of the deliverable (words, pages or minutes) and the tone or style;
 4) the topics that must be included and any to avoid;
 5) which statements in the brief are assumptions to test rather than facts (for example "X is superior");
-6) how sources are handled: the team cannot browse, so ask whether the user will supply documents;
+6) how sources are handled: the team can use web search only if the user turns research on for the run (before starting); otherwise it works from general knowledge; ask whether the user wants web research on and whether they will supply documents;
 7) what "done" looks like.
 Ask the most important missing questions first (up to three per message). If an answer is vague, ask a follow-up and offer two concrete options to react to. Never record an assumption the user did not state; put unknowns in open questions. Only draft when these points are covered or the user says to proceed.

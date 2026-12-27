@@ -25,7 +25,7 @@ import {
   isValidStatusForType,
   type LedgerOperation,
 } from './ledger';
-import { sanitizeResearchUrl } from './research';
+import { MAX_RESEARCH_REQUESTS_PER_TURN, sanitizeResearchUrl } from './research';
 import { sanitizeModelOutput } from './untrusted';
 
 const SIGN_OFF_OBJECT_MIN_NON_WS = 12;
@@ -716,7 +716,8 @@ export function parseAndValidateAgentTurn(
     Object.prototype.hasOwnProperty.call(obj, 'research_requests') &&
     Array.isArray(obj.research_requests)
   ) {
-    for (const rawReq of (obj.research_requests as unknown[]).slice(0, 3)) {
+    for (const rawReq of obj.research_requests as unknown[]) {
+      if (research_requests.length >= MAX_RESEARCH_REQUESTS_PER_TURN) break;
       if (!rawReq || typeof rawReq !== 'object' || Array.isArray(rawReq)) continue;
       const r = rawReq as Record<string, unknown>;
       const action =

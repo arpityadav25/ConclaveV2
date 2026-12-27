@@ -13,6 +13,7 @@ import { buildSystemPrompt } from '@/agents/prompt';
 import { estimateTokens } from '@/orchestrator/context';
 import { formatRequirementsForContext } from '@/orchestrator/requirementsLogic';
 import type { ProviderMessage } from '@/providers/types';
+import { formatInt } from './depth';
 import { formatHandoffNotice } from './failover';
 import {
   COVERAGE_REQUIREMENT_PART_OPTIONS,
@@ -163,6 +164,7 @@ export interface BuildAgentTurnContextInput {
   agentCanResearch?: boolean;
   researchBudgetRemaining?: number;
   researchSources?: ResearchSourceRecord[];
+  researchNoSourcesRetrieved?: boolean;
 }
 
 const PRIOR_RUN_MEMORY_SECTION_LABEL = 'Prior Run Memory (non-binding context)';
@@ -678,12 +680,17 @@ export function buildAgentTurnContext(
 
   const priorMemoryBlock = buildPriorRunMemoryBlock(input.priorRunMemory);
   const researchSourcesBlock =
-    researchEnabled || (input.researchSources && input.researchSources.length > 0)
+    input.researchNoSourcesRetrieved
       ? wrapUntrustedData(
           'Verified Research Sources',
-          formatResearchSourcesForContext(input.researchSources ?? [])
+          'No sources were retrieved for your research request(s) (the search/fetch failed or returned no usable results). Complete your turn without citing new external sources, and label any unverified figures clearly.'
         )
-      : null;
+      : researchEnabled || (input.researchSources && input.researchSources.length > 0)
+        ? wrapUntrustedData(
+            'Verified Research Sources',
+            formatResearchSourcesForContext(input.researchSources ?? [])
+          )
+        : null;
   let includeOtherPrevOutputs = true;
   let includeResolvedLedger = true;
   let summaryMode: 'full' | 'short' | 'none' = 'full';
@@ -851,7 +858,7 @@ export function buildAgentTurnContext(
   if (estimated > budgetTokens) {
     return {
       ok: false,
-      error: `Context too small for this model (estimated ${estimated.toLocaleString()} tokens exceeds 80% budget of ${budgetTokens.toLocaleString()} tokens for ${safeWindow.toLocaleString()}-token window). Approved requirements, open objections, and your most recent output cannot be trimmed.`,
+      error: `Context too small for this model (estimated ${formatInt(estimated)} tokens exceeds 80% budget of ${formatInt(budgetTokens)} tokens for ${formatInt(safeWindow)}-token window). Approved requirements, open objections, and your most recent output cannot be trimmed.`,
       estimatedTokens: estimated,
       budgetTokens,
     };
@@ -1214,7 +1221,7 @@ export function buildOrchestratorUpdateContext(
   if (estimated > budgetTokens) {
     return {
       ok: false,
-      error: `Context too small for this model (estimated ${estimated.toLocaleString()} tokens exceeds 80% budget of ${budgetTokens.toLocaleString()} tokens).`,
+      error: `Context too small for this model (estimated ${formatInt(estimated)} tokens exceeds 80% budget of ${formatInt(budgetTokens)} tokens).`,
       estimatedTokens: estimated,
       budgetTokens,
     };
@@ -1433,7 +1440,7 @@ export function buildStallRulingContext(
   if (estimated > budgetTokens) {
     return {
       ok: false,
-      error: `Context too small for stall ruling (estimated ${estimated.toLocaleString()} tokens exceeds 80% budget of ${budgetTokens.toLocaleString()} tokens).`,
+      error: `Context too small for stall ruling (estimated ${formatInt(estimated)} tokens exceeds 80% budget of ${formatInt(budgetTokens)} tokens).`,
       estimatedTokens: estimated,
       budgetTokens,
     };
@@ -1493,6 +1500,7 @@ export interface BuildFocusedPassContextInput {
   agentCanResearch?: boolean;
   researchBudgetRemaining?: number;
   researchSources?: ResearchSourceRecord[];
+  researchNoSourcesRetrieved?: boolean;
 }
 
 /**
@@ -1588,12 +1596,17 @@ export function buildFocusedPassContext(
         })()
       : null;
   const researchSourcesBlock =
-    input.researchSources && input.researchSources.length > 0
+    input.researchNoSourcesRetrieved
       ? wrapUntrustedData(
           'Verified Research Sources',
-          formatResearchSourcesForContext(input.researchSources, 10)
+          'No sources were retrieved for your research request(s) (the search/fetch failed or returned no usable results). Complete your turn without citing new external sources, and label any unverified figures clearly.'
         )
-      : null;
+      : input.researchSources && input.researchSources.length > 0
+        ? wrapUntrustedData(
+            'Verified Research Sources',
+            formatResearchSourcesForContext(input.researchSources, 10)
+          )
+        : null;
   const header = `Focused Pass (${input.lens}) — Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). ${lensInstruction} Return ONLY JSON.`;
 
   let includeResolvedLedger = true;
@@ -1653,7 +1666,7 @@ export function buildFocusedPassContext(
   if (estimated > budgetTokens) {
     return {
       ok: false,
-      error: `Context too small for this model (estimated ${estimated.toLocaleString()} tokens exceeds 80% budget of ${budgetTokens.toLocaleString()} tokens).`,
+      error: `Context too small for this model (estimated ${formatInt(estimated)} tokens exceeds 80% budget of ${formatInt(budgetTokens)} tokens).`,
       estimatedTokens: estimated,
       budgetTokens,
     };

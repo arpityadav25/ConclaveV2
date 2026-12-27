@@ -784,7 +784,7 @@ test('7. checkSummaryCountConsistency flags count mismatches and stays quiet on 
   );
 });
 
-// Test 9: ENGINE_RULES_VERSION is 16
-test('9. ENGINE_RULES_VERSION is 16', () => {
-  assert.equal(ENGINE_RULES_VERSION, 16);
+// Test 9: ENGINE_RULES_VERSION is 17
+test('9. ENGINE_RULES_VERSION is 17', () => {
+  assert.equal(ENGINE_RULES_VERSION, 17);
 });

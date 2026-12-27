@@ -619,6 +619,7 @@ export interface CollabRunRecord {
   research_searches_used?: number;
   research_role_mode?: ResearchRoleMode;
   research_sources?: ResearchSourceRecord[];
+  research_disabled_reason?: string | null;
   paused_error: CollabPausedError | null;
   pause_requested: boolean;
   interrupted?: boolean;
@@ -692,6 +693,16 @@ export interface FinalOutputSource {
   expanded_sections?: Partial<Record<FinalOutputPartKey, ExpandedSectionRecord[]>>;
   softened_from_version?: number;
   softened_claims_count?: number;
+  research_sources?: FinalOutputResearchSourceItem[];
+}
+
+export interface FinalOutputResearchSourceItem {
+  id: string;
+  title: string;
+  url: string;
+  domain: string;
+  provider: string;
+  retrieved_at: number;
 }
 
 export interface ExpandedSectionRecord {
@@ -754,6 +765,8 @@ export interface ClaimsAuditResult {
   items: ClaimAuditItem[];
   verified_claims?: VerifiedClaimAuditItem[];
   research_used?: boolean;
+  searches_used?: number;
+  provider?: string;
   summary: string;
   dropped_quotes?: number;
   truncated_note?: string;
@@ -842,6 +855,9 @@ export interface FinalOutputAutoChecks {
   spoken?: SpokenLengthEstimate;
   expanded_sections?: ExpandedSectionRecord[];
   source_attributions?: number;
+  source_attributions_total?: number;
+  source_attributions_exempt?: number;
+  source_attributions_sources_present?: boolean;
 }
 
 export interface FinalOutputRecord {

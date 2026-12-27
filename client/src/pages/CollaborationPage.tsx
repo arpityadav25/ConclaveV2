@@ -2265,6 +2265,7 @@ function CollaborationPageInner({
             roundOutputLookup={roundOutputLookup}
             rounds={rounds}
             ledger={ledger}
+            researchSources={collectedSources}
             expandedRawIds={expandedRawIds}
             onToggleRaw={toggleRaw}
           />
@@ -2345,6 +2346,7 @@ function CollaborationPageInner({
             researchEnabled={Boolean(runState?.research_enabled)}
             searchesUsed={runState?.research_searches_used ?? 0}
             maxSearches={runState?.research_max_per_run ?? DEFAULT_RESEARCH_MAX_PER_RUN}
+            researchDisabledReason={runState?.research_disabled_reason ?? null}
             loading={loading}
           />
         )}

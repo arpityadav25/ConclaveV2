@@ -14,8 +14,40 @@ import {
   validateRunFixture,
   type RunFixture,
   type RunFixtureRecordedCall,
+  type RunFixtureResearchHop,
   type RunFixtureStep,
 } from '../runFixture';
+import type { ResearchRequestItem } from '../../db/types';
+
+function researchRequestKey(req: ResearchRequestItem): string {
+  if (req.action === 'fetch_page') {
+    return `fetch_page:${(req.url ?? '').trim().toLowerCase()}`;
+  }
+  return `search_web:${(req.query ?? '').trim().toLowerCase()}`;
+}
+
+export function matchRecordedResearchHop(
+  hops: ReadonlyArray<RunFixtureResearchHop>,
+  params: {
+    round: number;
+    step: string;
+    agent_id: string;
+    request: ResearchRequestItem;
+  }
+): RunFixtureResearchHop | null {
+  const targetKey = researchRequestKey(params.request);
+  for (const hop of hops) {
+    if (
+      hop.round === params.round &&
+      hop.step === params.step &&
+      hop.agent_id === params.agent_id &&
+      researchRequestKey(hop.request) === targetKey
+    ) {
+      return hop;
+    }
+  }
+  return null;
+}
 
 export interface ReplayMismatch {
   callIndex: number;
@@ -232,6 +264,7 @@ export async function replayFixture(
   const { listDiscussionMessages, listLedgerItems, listRounds, startCollaborationRun } =
     await import('../runner');
   const { resetAllRunSnapshotsForTests } = await import('../runStore');
+  const { setResearchRequestExecutorForTests } = await import('../research');
   const { loadKeyStore, setModelKey } = await import('../../vault');
 
   replaySeq += 1;
@@ -348,7 +381,14 @@ export async function replayFixture(
   };
 
   const origFetch = globalThis.fetch;
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const urlStr = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+    if (urlStr.includes('/api/research')) {
+      return new Response(JSON.stringify({ ok: false, error: 'not recorded' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     callCount += 1;
 
     let system = '';
@@ -464,6 +504,25 @@ export async function replayFixture(
     );
   }) as typeof globalThis.fetch;
 
+  const recordedHops = fixture.research?.hops ?? [];
+  setResearchRequestExecutorForTests(async (request, execOpts) => {
+    const matched = matchRecordedResearchHop(recordedHops, {
+      round: typeof execOpts.roundNumber === 'number' ? execOpts.roundNumber : 1,
+      step: execOpts.step ?? 'agent_turns',
+      agent_id: execOpts.agentId ?? 'unknown',
+      request,
+    });
+    if (!matched) {
+      return { ok: false, provider: 'replay', sources: [], error: 'not recorded' };
+    }
+    return {
+      ok: matched.result.ok,
+      provider: matched.result.provider || 'replay',
+      sources: matched.result.sources.map((s) => ({ ...s })),
+      ...(matched.result.error ? { error: matched.result.error } : {}),
+    };
+  });
+
   let runState: CollabRunRecord;
   try {
     runState = await startCollaborationRun(projectId, {
@@ -474,9 +533,18 @@ export async function replayFixture(
       focusedPassesEnabled: fixture.config.focused_passes_enabled ?? false,
       minRoundsMode: fixture.config.min_rounds_mode,
       coverageGateEnabled: fixture.config.coverage_gate_enabled ?? false,
+      ...(fixture.research?.config
+        ? {
+            researchEnabled: fixture.research.config.enabled,
+            researchMaxPerRun: fixture.research.config.max_per_run,
+            researchMaxPerRound: fixture.research.config.max_per_round,
+            researchRoleMode: fixture.research.config.role_mode,
+          }
+        : {}),
       ...(options.requiredLensesOverride ? { requiredLenses: options.requiredLensesOverride } : {}),
     });
   } finally {
+    setResearchRequestExecutorForTests(null);
     globalThis.fetch = origFetch;
   }
 

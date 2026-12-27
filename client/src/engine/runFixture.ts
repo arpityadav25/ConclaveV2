@@ -9,6 +9,9 @@ import type {
   ModelRecord,
   RequirementRecord,
   RequirementsContent,
+  ResearchRequestItem,
+  ResearchRoleMode,
+  ResearchSourceRecord,
   RoundRecord,
   RunEndReason,
 } from '@/db/types';
@@ -18,6 +21,7 @@ import {
   clampDepthLimits,
   isCollabDepth,
 } from './depth';
+import { clampResearchConfig } from './research';
 
 export const RUN_FIXTURE_VERSION = 1 as const;
 
@@ -79,6 +83,31 @@ export interface RunFixtureExpected {
   ledger_statuses: Record<string, string>;
 }
 
+export interface RunFixtureResearchConfig {
+  enabled: boolean;
+  max_per_run: number;
+  max_per_round: number;
+  role_mode: ResearchRoleMode;
+}
+
+export interface RunFixtureResearchHop {
+  round: number;
+  step: RunFixtureStep;
+  agent_id: string;
+  request: ResearchRequestItem;
+  result: {
+    ok: boolean;
+    provider: string;
+    sources: Array<Omit<ResearchSourceRecord, 'id'>>;
+    error?: string;
+  };
+}
+
+export interface RunFixtureResearchBlock {
+  config: RunFixtureResearchConfig;
+  hops: RunFixtureResearchHop[];
+}
+
 export interface RunFixture {
   fixture_version: typeof RUN_FIXTURE_VERSION;
   name: string;
@@ -94,6 +123,7 @@ export interface RunFixture {
   model_slots: RunFixtureModelSlot[];
   agents: RunFixtureAgent[];
   calls: RunFixtureRecordedCall[];
+  research?: RunFixtureResearchBlock;
   expected?: RunFixtureExpected;
 }
 
@@ -359,6 +389,107 @@ export function buildRunFixture(input: BuildRunFixtureInput): RunFixture {
     }
   }
 
+  const allRunSources: ResearchSourceRecord[] =
+    input.runState.research_sources && input.runState.research_sources.length > 0
+      ? input.runState.research_sources
+      : sortedRounds.flatMap((r) => r.research_sources ?? []);
+
+  const hasResearchData = Boolean(input.runState.research_enabled) || allRunSources.length > 0;
+  let researchBlock: RunFixtureResearchBlock | undefined;
+  if (hasResearchData) {
+    const rCfg = clampResearchConfig({
+      enabled: Boolean(input.runState.research_enabled),
+      maxPerRun: input.runState.research_max_per_run,
+      maxPerRound: input.runState.research_max_per_round,
+      roleMode: input.runState.research_role_mode,
+    });
+    const roundByNumber = new Map<number, RoundRecord>(
+      sortedRounds.map((r) => [r.number, r])
+    );
+    const matchesOutputResearchRequest = (
+      out: RoundRecord['agent_outputs'][number],
+      reqKey: string
+    ): boolean => {
+      const checkReqList = (list: ResearchRequestItem[] | undefined): boolean => {
+        if (!Array.isArray(list)) return false;
+        return list.some((item) => {
+          const k =
+            item.action === 'fetch_page'
+              ? `fetch_page:${(item.url ?? '').trim().toLowerCase()}`
+              : `search_web:${(item.query ?? '').trim().toLowerCase()}`;
+          return k === reqKey;
+        });
+      };
+      if (checkReqList(out.output?.research_requests)) return true;
+      if (typeof out.raw_response === 'string' && out.raw_response.includes('research_requests')) {
+        try {
+          const parsed = JSON.parse(out.raw_response) as { research_requests?: ResearchRequestItem[] };
+          return checkReqList(parsed.research_requests);
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    };
+    const hopMap = new Map<string, RunFixtureResearchHop>();
+    for (const src of allRunSources) {
+      const roundNum = typeof src.round === 'number' && src.round >= 1 ? src.round : 1;
+      const roundRec = roundByNumber.get(roundNum);
+      const agentId = src.requested_by_agent_id?.trim() || orchestratorAgent?.id || 'unknown';
+      const reqItem: ResearchRequestItem =
+        src.action === 'fetch_page'
+          ? { action: 'fetch_page', url: src.url }
+          : { action: 'search_web', query: src.query ?? src.title ?? '' };
+      const reqKey =
+        reqItem.action === 'fetch_page'
+          ? `fetch_page:${(reqItem.url ?? '').trim().toLowerCase()}`
+          : `search_web:${(reqItem.query ?? '').trim().toLowerCase()}`;
+      const requestedInCrossReview = Boolean(
+        roundRec?.cross_review_outputs?.some(
+          (out) => out.agent_id === agentId && matchesOutputResearchRequest(out, reqKey)
+        )
+      );
+      const requestedInFirstPass = Boolean(
+        roundRec?.agent_outputs?.some(
+          (out) => out.agent_id === agentId && matchesOutputResearchRequest(out, reqKey)
+        )
+      );
+      const step: RunFixtureStep =
+        roundRec?.kind === 'focused'
+          ? 'focused_turns'
+          : requestedInCrossReview && !requestedInFirstPass
+            ? 'cross_review'
+            : 'agent_turns';
+      const hopKey = `${roundNum}|${step}|${agentId}|${reqKey}`;
+      const { id: _ignoredId, ...sourceWithoutId } = src;
+      const existing = hopMap.get(hopKey);
+      if (existing) {
+        existing.result.sources.push(sourceWithoutId);
+      } else {
+        hopMap.set(hopKey, {
+          round: roundNum,
+          step,
+          agent_id: agentId,
+          request: reqItem,
+          result: {
+            ok: true,
+            provider: src.provider,
+            sources: [sourceWithoutId],
+          },
+        });
+      }
+    }
+    researchBlock = {
+      config: {
+        enabled: rCfg.enabled,
+        max_per_run: rCfg.maxPerRun,
+        max_per_round: rCfg.maxPerRound,
+        role_mode: rCfg.roleMode,
+      },
+      hops: Array.from(hopMap.values()),
+    };
+  }
+
   const fixture: RunFixture = {
     fixture_version: RUN_FIXTURE_VERSION,
     name: input.projectName.trim() || 'Untitled Run',
@@ -396,6 +527,7 @@ export function buildRunFixture(input: BuildRunFixtureInput): RunFixture {
     model_slots: modelSlots,
     agents: fixtureAgents,
     calls,
+    ...(researchBlock ? { research: researchBlock } : {}),
     expected: {
       status: input.runState.status,
       end_reason: input.runState.end_reason ?? null,
@@ -628,6 +760,65 @@ export function validateRunFixture(
         errors.push(`calls[${idx}].raw_response must be a string.`);
       }
     });
+  }
+
+  if (value.research !== undefined) {
+    if (!isRecord(value.research)) {
+      errors.push('"research" must be an object when provided.');
+    } else {
+      if (!isRecord(value.research.config)) {
+        errors.push('"research.config" must be an object.');
+      } else {
+        if (typeof value.research.config.enabled !== 'boolean') {
+          errors.push('"research.config.enabled" must be a boolean.');
+        }
+        if (
+          typeof value.research.config.max_per_run !== 'number' ||
+          !Number.isFinite(value.research.config.max_per_run) ||
+          value.research.config.max_per_run < 0
+        ) {
+          errors.push('"research.config.max_per_run" must be a non-negative number.');
+        }
+        if (
+          typeof value.research.config.max_per_round !== 'number' ||
+          !Number.isFinite(value.research.config.max_per_round) ||
+          value.research.config.max_per_round < 0
+        ) {
+          errors.push('"research.config.max_per_round" must be a non-negative number.');
+        }
+        if (
+          value.research.config.role_mode !== 'tagged' &&
+          value.research.config.role_mode !== 'all'
+        ) {
+          errors.push('"research.config.role_mode" must be "tagged" or "all".');
+        }
+      }
+      if (!Array.isArray(value.research.hops)) {
+        errors.push('"research.hops" must be an array.');
+      } else {
+        value.research.hops.forEach((hop, idx) => {
+          if (!isRecord(hop)) {
+            errors.push(`research.hops[${idx}] must be an object.`);
+            return;
+          }
+          if (typeof hop.round !== 'number' || !Number.isInteger(hop.round) || hop.round < 1) {
+            errors.push(`research.hops[${idx}].round must be a positive integer.`);
+          }
+          if (typeof hop.step !== 'string' || !VALID_STEPS.has(hop.step as RunFixtureStep)) {
+            errors.push(`research.hops[${idx}].step is invalid.`);
+          }
+          if (typeof hop.agent_id !== 'string' || !hop.agent_id.trim()) {
+            errors.push(`research.hops[${idx}].agent_id must be a non-empty string.`);
+          }
+          if (!isRecord(hop.request) || (hop.request.action !== 'search_web' && hop.request.action !== 'fetch_page')) {
+            errors.push(`research.hops[${idx}].request must specify action "search_web" or "fetch_page".`);
+          }
+          if (!isRecord(hop.result) || typeof hop.result.ok !== 'boolean' || !Array.isArray(hop.result.sources)) {
+            errors.push(`research.hops[${idx}].result must have boolean ok and sources array.`);
+          }
+        });
+      }
+    }
   }
 
   if (errors.length > 0) {

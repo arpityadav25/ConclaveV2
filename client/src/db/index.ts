@@ -267,6 +267,7 @@ export const SETTING_KEYS = {
   LAST_EXPORT_AT: 'last_export_at',
   ACTIVE_PROJECT_ID: 'active_project_id',
   THEME: 'theme',
+  APPEARANCE: 'appearance',
   CHAT_RETENTION: 'chat_retention',
   COLLAB_TEST_MODE: 'collab_test_mode',
   RESEARCH_PROVIDER: 'research_provider',

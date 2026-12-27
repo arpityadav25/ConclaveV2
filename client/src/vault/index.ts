@@ -7,19 +7,19 @@ let inMemoryAccessToken: string | null = null;
 let cookieSessionAuthenticated = false;
 let loaded = false;
 
-const authInvalidatedListeners = new Set<() => void>();
+const authInvalidatedListeners = new Set<(reason?: string) => void>();
 
-export function onAuthInvalidated(listener: () => void): () => void {
+export function onAuthInvalidated(listener: (reason?: string) => void): () => void {
   authInvalidatedListeners.add(listener);
   return () => {
     authInvalidatedListeners.delete(listener);
   };
 }
 
-export function notifyAuthInvalidated(): void {
+export function notifyAuthInvalidated(reason?: string): void {
   for (const listener of authInvalidatedListeners) {
     try {
-      listener();
+      listener(reason);
     } catch {
       // Ignore listener errors.
     }

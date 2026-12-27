@@ -54,9 +54,6 @@ export const AGENT_CROSS_REVIEW_PROTOCOL = [
   '- Include the optional top-level "sign_off" key on the JSON object above: { "verdict": "approve" | "object", "note": "brief reason" }. Use "approve" ONLY if no substantive concerns remain for your role, you are not maintaining any open objection, and nothing is awaiting incorporation; otherwise use "object" with a concise note. Never pair "verdict": "approve" with "maintained" on your own open objection.',
 ].join('\n');
 
-export const AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER =
-  '- When responding to a factual or numeric objection (cost, time, size, quantity), include a rough concrete estimate (order of magnitude or qualitative range) labeled as an illustrative estimate with stated assumptions — never invent cited stats or numeric uncertainty margins (no web access).';
-
 export const LEDGER_UPDATE_SCHEMA_HINT = `{
   "ledger_operations": [
     {

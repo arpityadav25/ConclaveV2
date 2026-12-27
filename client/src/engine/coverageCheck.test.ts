@@ -795,7 +795,7 @@ test('8. Replay harness runs gap coverage pass -> normal round -> clean coverage
   assert.equal(res.rounds[3].lens, 'premises');
 });
 
-// 9. ENGINE_RULES_VERSION is 16
-test('9. ENGINE_RULES_VERSION is 16', () => {
-  assert.equal(ENGINE_RULES_VERSION, 16);
+// 9. ENGINE_RULES_VERSION is 17
+test('9. ENGINE_RULES_VERSION is 17', () => {
+  assert.equal(ENGINE_RULES_VERSION, 17);
 });

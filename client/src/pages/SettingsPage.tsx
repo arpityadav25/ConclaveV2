@@ -170,6 +170,7 @@ export function SettingsPage({
     setResearchKeyDraft('');
     const existing = getResearchApiKey(next);
     setSavedResearchKeyLast4(existing ? existing.slice(-4) : '');
+    setResearchCseDraft(getResearchCseId() ?? '');
     try {
       await setSetting(SETTING_KEYS.RESEARCH_PROVIDER, next);
       await onRefresh();

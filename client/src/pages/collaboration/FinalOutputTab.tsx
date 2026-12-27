@@ -36,13 +36,16 @@ import {
   buildUnresolvedLedgerList,
   formatClaimAuditIssueLabel,
   formatClaimsAuditText,
+  formatClaimsWebChecksLine,
   formatConsolidatedPromptMarkdown,
   formatFocusedPassLensLabel,
   formatFullResultMarkdown,
   formatExpandedSectionsLine,
   formatHedgingCheckLine,
   formatLengthCheckLine,
+  formatSourceAttributionsLine,
   formatSpokenLengthLine,
+  fetchResearchStatus,
   generateFinalOutput,
   getFinalOutputFailureSummary,
   getFinalOutputMode,
@@ -53,6 +56,7 @@ import {
   getPendingBlockedReason,
   hasWrittenFinalOutputContent,
   regenerateFinalOutputPart,
+  resolvePreferredResearchProvider,
   retryMissingFinalOutputParts,
   runClaimsAudit,
   sanitizeResearchUrl,
@@ -84,6 +88,13 @@ interface FinalOutputTabProps {
   onRefresh: () => Promise<void>;
   onExtendRun?: (extraRounds: number) => void | Promise<void>;
   extendingRun?: boolean;
+}
+
+export function formatClaimsWebSearchNotice(providerLabel?: string | null): string {
+  const cleaned = (providerLabel ?? '').trim();
+  const target =
+    cleaned && cleaned !== 'auto' ? cleaned : 'the configured search provider';
+  return `Sends short excerpts of the deliverable to ${target} as search queries.`;
 }
 
 export function getFinalPlanFailureBannerText(
@@ -157,6 +168,7 @@ export function FinalOutputTab({
   const [cancelling, setCancelling] = useState(false);
   const [auditRunning, setAuditRunning] = useState(false);
   const [useWebResearchAudit, setUseWebResearchAudit] = useState(Boolean(runState?.research_enabled));
+  const [researchProviderLabel, setResearchProviderLabel] = useState<string | null>(null);
   const [softeningRunning, setSofteningRunning] = useState(false);
   const [auditOpen, setAuditOpen] = useState(true);
   const [pendingNav, setPendingNav] = useState<
@@ -193,6 +205,27 @@ export function FinalOutputTab({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    resolvePreferredResearchProvider()
+      .then(async (preferred) => {
+        if (cancelled) return;
+        if (preferred && preferred !== 'auto') {
+          setResearchProviderLabel(preferred);
+          return;
+        }
+        const status = await fetchResearchStatus();
+        if (cancelled) return;
+        setResearchProviderLabel(status?.defaultProvider ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setResearchProviderLabel(null);
+      });
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -1433,25 +1466,30 @@ export function FinalOutputTab({
                     )}
                     {currentRecord.status === 'complete' && (
                       <>
-                        <label
-                          className={`inline-flex items-center gap-1.5 rounded-xl px-2 py-1 text-xs ${
-                            !canRunAudit || softeningRunning
-                              ? 'ui-text-muted cursor-not-allowed opacity-60'
-                              : 'ui-text-secondary cursor-pointer'
-                          }`}
-                          title="Search live web sources to verify numbers, statistics, and citations"
-                        >
-                          <input
-                            type="checkbox"
-                            aria-label="Verify with web search"
-                            checked={useWebResearchAudit}
-                            disabled={!canRunAudit || softeningRunning}
-                            onChange={(e) => setUseWebResearchAudit(e.target.checked)}
-                            className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
-                          />
-                          <Globe className="h-3.5 w-3.5 ui-text-accent shrink-0" aria-hidden="true" />
-                          <span className="whitespace-nowrap">Verify with web search</span>
-                        </label>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <label
+                            className={`inline-flex items-center gap-1.5 rounded-xl px-2 py-1 text-xs ${
+                              !canRunAudit || softeningRunning
+                                ? 'ui-text-muted cursor-not-allowed opacity-60'
+                                : 'ui-text-secondary cursor-pointer'
+                            }`}
+                            title="Search live web sources to verify numbers, statistics, and citations"
+                          >
+                            <input
+                              type="checkbox"
+                              aria-label="Verify with web search"
+                              checked={useWebResearchAudit}
+                              disabled={!canRunAudit || softeningRunning}
+                              onChange={(e) => setUseWebResearchAudit(e.target.checked)}
+                              className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                            />
+                            <Globe className="h-3.5 w-3.5 ui-text-accent shrink-0" aria-hidden="true" />
+                            <span className="whitespace-nowrap">Verify with web search</span>
+                          </label>
+                          <span className="ui-text-muted text-[11px]">
+                            {formatClaimsWebSearchNotice(researchProviderLabel)}
+                          </span>
+                        </div>
                         <LoadingButton
                           type="button"
                           loading={auditRunning}
@@ -1585,7 +1623,7 @@ export function FinalOutputTab({
                                   Source attributions:
                                 </span>
                                 <span className="ui-text-primary">
-                                  {autoChecks.source_attributions} statement(s) credit named sources; verify you supplied them
+                                  {formatSourceAttributionsLine(autoChecks)}
                                 </span>
                               </li>
                             )}
@@ -1642,6 +1680,12 @@ export function FinalOutputTab({
                         ? CLAIMS_AUDIT_VERIFIED_DISCLAIMER
                         : CLAIMS_AUDIT_DISCLAIMER}
                     </p>
+                    {(() => {
+                      const webChecksLine = audit ? formatClaimsWebChecksLine(audit) : null;
+                      return webChecksLine ? (
+                        <p className="ui-text-secondary text-xs font-medium">{webChecksLine}</p>
+                      ) : null;
+                    })()}
 
                     {audit?.truncated_note && (
                       <p className="ui-text-muted text-xs italic">{audit.truncated_note}</p>

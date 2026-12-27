@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronRight, Download } from 'lucide-react';
-import type { LedgerItemRecord, MessageRecord, RoundRecord } from '@/db/types';
+import type { LedgerItemRecord, MessageRecord, ResearchSourceRecord, RoundRecord } from '@/db/types';
 import { getRoundCoverageCheckLine } from '@/engine/focusedPass';
 import { getOpenAuthorObjectionIdsForRound } from '@/engine/ledger';
 import { formatRoundProgressLine } from '@/engine/progress';
@@ -33,6 +33,7 @@ export interface AgentDiscussionTabProps {
   roundOutputLookup: Map<string, RoundRecord['agent_outputs'][number]>;
   rounds?: RoundRecord[];
   ledger?: LedgerItemRecord[];
+  researchSources?: ResearchSourceRecord[];
   expandedRawIds: Set<string>;
   onToggleRaw: (id: string) => void;
 }
@@ -51,6 +52,7 @@ export function AgentDiscussionTab({
   roundOutputLookup,
   rounds = [],
   ledger = [],
+  researchSources = [],
   expandedRawIds,
   onToggleRaw,
 }: AgentDiscussionTabProps) {
@@ -133,6 +135,7 @@ export function AgentDiscussionTab({
     const text = formatDiscussionPlainText(projectName, allGroups, roundOutputLookup, new Date(), {
       rounds,
       ledger,
+      researchSources,
     });
     if (!text) return;
     triggerTextDownload(buildTextDownloadFilename(projectName, 'discussion'), text);

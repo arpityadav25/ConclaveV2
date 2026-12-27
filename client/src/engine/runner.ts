@@ -8,6 +8,7 @@ import {
 } from '@/db';
 import type {
   AgentRecord,
+  AgentStructuredOutput,
   CollabDepth,
   CollabRunRecord,
   CollabTestScenario,
@@ -69,6 +70,7 @@ import {
   DEPTH_PRESETS,
   ENGINE_RULES_VERSION,
   clampDepthLimits,
+  formatInt,
   getEngineRulesVersion,
   isCollabDepth,
   isCrossReviewEnabled,
@@ -151,11 +153,13 @@ import {
   DEFAULT_RESEARCH_MAX_PER_RUN,
   MAX_RESEARCH_REQUESTS_PER_TURN,
   clampResearchConfig,
+  classifyResearchErrorKind,
   deduplicateAndAssignSourceIds,
   executeResearchRequest,
   generateTestResearchSources,
   getRemainingResearchBudget,
   isAgentResearchAllowed,
+  isCircuitBreakerResearchError,
 } from './research';
 import {
   appendTickerEvent,
@@ -1054,13 +1058,21 @@ function countRoundResearchSearchesUsed(round: RoundRecord | null | undefined): 
   return Math.max(round.research_searches_count ?? 0, fromSources);
 }
 
+function isResearchRequestOnlyTurn(output: AgentStructuredOutput): boolean {
+  if (output.no_findings === true) return false;
+  if (Array.isArray(output.coverage_check) && output.coverage_check.length > 0) return false;
+  return isEmptyAgentTurn(output, { allowResearchRequestOnly: false });
+}
+
 async function executeTurnResearchHop(params: {
   projectId: string;
   agent: AgentRecord;
   round: RoundRecord;
   state: CollabRunRecord;
+  step: 'agent_turns' | 'cross_review' | 'focused_turns';
   requests: ResearchRequestItem[];
   remainingBudget: number;
+  priorBreakerErrorCount?: number;
   testMode: boolean;
   signal: AbortSignal;
   callbacks: RunnerCallbacks;
@@ -1069,16 +1081,22 @@ async function executeTurnResearchHop(params: {
   state: CollabRunRecord;
   addedCount: number;
   executedCount: number;
+  allFailed: boolean;
+  breakerErrorsDelta: number;
+  disabledReason?: string | null;
   discardedState?: CollabRunRecord | null;
 }> {
   const cap = Math.max(0, Math.min(MAX_RESEARCH_REQUESTS_PER_TURN, params.remainingBudget));
   const toExecute = params.requests.slice(0, cap);
-  if (toExecute.length === 0) {
+  if (toExecute.length === 0 || params.state.research_disabled_reason) {
     return {
       round: params.round,
       state: params.state,
       addedCount: 0,
       executedCount: 0,
+      allFailed: false,
+      breakerErrorsDelta: 0,
+      disabledReason: params.state.research_disabled_reason ?? null,
     };
   }
 
@@ -1094,7 +1112,12 @@ async function executeTurnResearchHop(params: {
 
   const incomingSources: Array<Omit<ResearchSourceRecord, 'id'>> = [];
   let executedCount = 0;
+  let failedCount = 0;
   let lastError: string | null = null;
+  let breakerErrorsDelta = 0;
+  let disabledReason: string | null = params.state.research_disabled_reason ?? null;
+  const priorBreaker = params.priorBreakerErrorCount ?? 0;
+
   if (params.testMode) {
     executedCount = toExecute.length;
     const generated = generateTestResearchSources({
@@ -1113,16 +1136,37 @@ async function executeTurnResearchHop(params: {
         agentId: params.agent.id,
         agentName: params.agent.name,
         roundNumber: params.round.number,
+        step: params.step,
         signal: params.signal,
       });
       if (res.ok && res.sources.length > 0) {
         incomingSources.push(...res.sources);
-      } else if (!res.ok && res.error) {
-        lastError = res.error;
+      } else if (!res.ok) {
+        failedCount += 1;
+        if (res.error) {
+          lastError = res.error;
+        }
+        const errKind = res.errorKind ?? classifyResearchErrorKind(res.error);
+        if (isCircuitBreakerResearchError(errKind)) {
+          breakerErrorsDelta += 1;
+          if (priorBreaker + breakerErrorsDelta >= 2) {
+            const label =
+              errKind === 'auth'
+                ? 'authentication error'
+                : errKind === 'quota'
+                  ? 'quota exhausted'
+                  : 'rate limit';
+            const rawErr = res.error ?? label;
+            const shortErr = rawErr.length > 90 ? `${rawErr.slice(0, 87)}...` : rawErr;
+            disabledReason = `Search provider returned repeated ${label} errors (${shortErr})`;
+            break;
+          }
+        }
       }
     }
   }
 
+  const allFailed = executedCount > 0 && failedCount === executedCount && incomingSources.length === 0;
   const prevRunSources = params.state.research_sources ?? [];
   const nextRunSources = deduplicateAndAssignSourceIds(prevRunSources, incomingSources);
   const newlyAdded = nextRunSources.slice(prevRunSources.length);
@@ -1133,7 +1177,21 @@ async function executeTurnResearchHop(params: {
     research_searches_count: nextRoundSearchCount,
   };
 
-  if (newlyAdded.length === 0 && lastError) {
+  if (params.signal.aborted || stopRequests.has(params.projectId)) {
+    markTickerItemState(
+      params.projectId,
+      researchKey,
+      'problem',
+      `${params.agent.name}: search cancelled`
+    );
+  } else if (disabledReason && !params.state.research_disabled_reason) {
+    markTickerItemState(
+      params.projectId,
+      researchKey,
+      'problem',
+      `Web research disabled for rest of run: ${disabledReason}`
+    );
+  } else if (newlyAdded.length === 0 && lastError) {
     const shortErr = lastError.length > 70 ? `${lastError.slice(0, 67)}...` : lastError;
     markTickerItemState(
       params.projectId,
@@ -1156,6 +1214,7 @@ async function executeTurnResearchHop(params: {
     ...params.state,
     research_searches_used: (params.state.research_searches_used ?? 0) + executedCount,
     research_sources: nextRunSources,
+    ...(disabledReason ? { research_disabled_reason: disabledReason } : {}),
   });
 
   let discardedState: CollabRunRecord | null = null;
@@ -1181,6 +1240,9 @@ async function executeTurnResearchHop(params: {
       state: params.state,
       addedCount: 0,
       executedCount: 0,
+      allFailed: false,
+      breakerErrorsDelta: 0,
+      disabledReason: params.state.research_disabled_reason ?? null,
       discardedState,
     };
   }
@@ -1191,6 +1253,9 @@ async function executeTurnResearchHop(params: {
     state: nextState,
     addedCount: newlyAdded.length,
     executedCount,
+    allFailed,
+    breakerErrorsDelta,
+    disabledReason,
   };
 }
 
@@ -1355,7 +1420,7 @@ function makeCommitRunModelSwap(
       canCommit: () => !stopRequests.has(projectId),
       buildDiscussionEvent: (swap) => {
         const briefNote = swap.brief
-          ? `Handoff brief: ~${swap.brief.estimated_tokens.toLocaleString()} / ${swap.brief.context_window.toLocaleString()} tokens${swap.brief.trimmed_sections.length > 0 ? ` (trimmed: ${swap.brief.trimmed_sections.join(', ')})` : ''}.`
+          ? `Handoff brief: ~${formatInt(swap.brief.estimated_tokens)} / ${formatInt(swap.brief.context_window)} tokens${swap.brief.trimmed_sections.length > 0 ? ` (trimmed: ${swap.brief.trimmed_sections.join(', ')})` : ''}.`
           : '';
         const lines = [
           `Model swap (${swap.reason.replace(/_/g, ' ')}) on ${swap.agent_name} at round ${roundNumber} (${stepLabel.replace(/_/g, ' ')}): ${swap.from_model_name} → ${swap.to_model_name}.`,
@@ -1790,6 +1855,15 @@ async function finalizeRun(
         finalExplanation = finalExplanation.trim()
           ? `${finalExplanation.trim()} ${extLine}`
           : extLine;
+      }
+
+      if (current.research_disabled_reason) {
+        const cleanedReason = current.research_disabled_reason.trim();
+        const suffix = /[.!?]$/.test(cleanedReason) ? '' : '.';
+        const disabledLine = `Web research was disabled during this run: ${cleanedReason}${suffix}`;
+        finalExplanation = finalExplanation.trim()
+          ? `${finalExplanation.trim()} ${disabledLine}`
+          : disabledLine;
       }
 
       const now = Date.now();
@@ -2472,6 +2546,13 @@ export async function confirmThrashContinue(
   projectId: string,
   callbacks: RunnerCallbacks = {}
 ): Promise<CollabRunRecord> {
+  if (startingProjects.has(projectId) || activeLoops.has(projectId)) {
+    throw new Error('A collaboration run is already active or starting for this project.');
+  }
+  if (await isRunLockHeldElsewhere(projectId)) {
+    throw new Error('This project is already running in another tab.');
+  }
+
   const existing = await getRunState(projectId);
   if (existing.status === 'paused') {
     let nextSwapCount = existing.swap_count ?? 0;
@@ -2503,7 +2584,7 @@ export async function confirmThrashContinue(
             incrementRunSwapCount: true,
             buildDiscussionEvent: (swap) => {
               const briefNote = swap.brief
-                ? `Handoff brief: ~${swap.brief.estimated_tokens.toLocaleString()} / ${swap.brief.context_window.toLocaleString()} tokens${swap.brief.trimmed_sections.length > 0 ? ` (trimmed: ${swap.brief.trimmed_sections.join(', ')})` : ''}.`
+                ? `Handoff brief: ~${formatInt(swap.brief.estimated_tokens)} / ${formatInt(swap.brief.context_window)} tokens${swap.brief.trimmed_sections.length > 0 ? ` (trimmed: ${swap.brief.trimmed_sections.join(', ')})` : ''}.`
                 : '';
               const lines = [
                 `Model swap confirmed after thrash guard (${swap.reason.replace(/_/g, ' ')}) on ${swap.agent_name}: ${swap.from_model_name} → ${swap.to_model_name}.`,
@@ -2526,6 +2607,11 @@ export async function confirmThrashContinue(
             setLiveStatus: false,
             changedStores: ['swaps', 'messages', 'run_state'],
           });
+        } else {
+          swapSkippedNote = `Pending backup "${pending.to_model_name}" could not be applied.`;
+          appendTickerEvent(projectId, `Skipped backup ${pending.to_model_name}`, 'problem', {
+            setLiveStatus: false,
+          });
         }
       } else {
         swapSkippedNote = !targetModel
@@ -2542,26 +2628,31 @@ export async function confirmThrashContinue(
     }
 
     const fresh = await getRunState(projectId);
-    await saveRunState({
+    const nextState: CollabRunRecord = withPersistedTicker({
       ...fresh,
       thrash_confirmed_at_count: Math.max(fresh.swap_count ?? 0, nextSwapCount),
       pending_thrash_swap: null,
       paused_error: null,
-      ...(swapSkippedNote && pending
-        ? {
-            last_swap_notice: {
-              agent_id: pending.agent_id,
-              agent_name: pending.agent_name,
-              from_model_name: pending.from_model_name,
-              to_model_name: pending.to_model_name,
-              reason: pending.reason,
-              detail: pending.detail || null,
-              round: pending.round,
-              at: Date.now(),
-            },
-          }
-        : {}),
     });
+    if (swapSkippedNote && pending) {
+      const skipMsg = buildDiscussionEventMessage(
+        projectId,
+        pending.round,
+        null,
+        `Continued after thrash guard without switching ${pending.agent_name} from ${pending.from_model_name}. ${swapSkippedNote}`
+      );
+      await db.transaction('rw', [db.settings, db.messages], async () => {
+        const now = Date.now();
+        await db.settings.put({
+          key: collabRunSettingKey(projectId),
+          value: JSON.stringify({ ...nextState, updated_at: now }),
+          updated_at: now,
+        });
+        await putDiscussionMessageInTx(projectId, skipMsg);
+      });
+    } else {
+      await saveRunState(nextState);
+    }
     await emitStoreUpdate(projectId, ['swaps', 'messages', 'run_state', 'workspace'], callbacks);
   }
   return resumeCollaborationRun(projectId, callbacks);
@@ -2657,6 +2748,7 @@ async function executeCollaborationLoopInner(
   signal: AbortSignal,
   callbacks: RunnerCallbacks
 ): Promise<CollabRunRecord> {
+  let researchBreakerErrors = 0;
   while (true) {
     let state = await getRunState(projectId);
     if (signal.aborted || stopRequests.has(projectId) || state.status !== 'running') {
@@ -2909,7 +3001,8 @@ async function executeCollaborationLoopInner(
           const ownPreviousOutputs = collectAgentOwnOutputs(allRounds, round, agent.id, isCrossReview);
           const useFailoverStandIn =
             state.test_mode && isFailoverTestScenario(state.test_scenario);
-          const runResearchEnabled = Boolean(state.research_enabled);
+          const runResearchEnabled =
+            Boolean(state.research_enabled) && !state.research_disabled_reason;
           const agentCanResearch =
             runResearchEnabled &&
             isAgentResearchAllowed(agent, state.research_role_mode ?? 'tagged', readyAgents);
@@ -2922,6 +3015,7 @@ async function executeCollaborationLoopInner(
                 searchesUsedInRound: countRoundResearchSearchesUsed(round),
               })
             : 0;
+          let turnNoSourcesRetrieved = false;
 
           let rawText = '';
           let tokensIn = 0;
@@ -2965,6 +3059,7 @@ async function executeCollaborationLoopInner(
               agentCanResearch: agentCanResearch && turnResearchBudget > 0,
               researchBudgetRemaining: turnResearchBudget,
               researchSources: state.research_sources ?? [],
+              ...(turnNoSourcesRetrieved ? { researchNoSourcesRetrieved: true } : {}),
               handoff: handoff
                 ? {
                     previousModelName: handoff.fromModelName,
@@ -3048,13 +3143,16 @@ async function executeCollaborationLoopInner(
                 agent,
                 round: round!,
                 state,
+                step: isCrossReview ? 'cross_review' : 'agent_turns',
                 requests: firstCheck.output.research_requests,
                 remainingBudget: turnResearchBudget,
+                priorBreakerErrorCount: researchBreakerErrors,
                 testMode: true,
                 signal,
                 callbacks,
               });
               if (hopRes.discardedState) return hopRes.discardedState;
+              researchBreakerErrors += hopRes.breakerErrorsDelta;
               round = hopRes.round;
               state = hopRes.state;
               turnResearchBudget = 0;
@@ -3493,62 +3591,73 @@ async function executeCollaborationLoopInner(
                 agent: activeAgent,
                 round: round!,
                 state,
+                step: isCrossReview ? 'cross_review' : 'agent_turns',
                 requests: validation.output.research_requests,
                 remainingBudget: turnResearchBudget,
+                priorBreakerErrorCount: researchBreakerErrors,
                 testMode: Boolean(useFailoverStandIn),
                 signal,
                 callbacks,
               });
               if (hopRes.discardedState) return hopRes.discardedState;
+              if (signal.aborted || stopRequests.has(projectId)) return getRunState(projectId);
+              researchBreakerErrors += hopRes.breakerErrorsDelta;
               round = hopRes.round;
               state = hopRes.state;
               turnResearchBudget = 0;
 
-              const followUpOutcome = await runLiveTurnAttempt(false);
-              if (
-                followUpOutcome.retryRes.kind === 'aborted' ||
-                signal.aborted ||
-                stopRequests.has(projectId)
-              ) {
-                return getRunState(projectId);
-              }
-              if (followUpOutcome.retryRes.kind === 'error') {
-                return pauseRunForWrapperResult(
-                  projectId,
-                  state,
-                  activeAgent,
-                  followUpOutcome.retryRes.failure,
-                  callbacks,
-                  {
-                    in: tokensIn + followUpOutcome.retryRes.tokensIn,
-                    out: tokensOut + followUpOutcome.retryRes.tokensOut,
-                    thinking: tokensThinking + followUpOutcome.retryRes.tokensThinking,
-                  }
-                );
-              }
-              const fRes = followUpOutcome.retryRes;
-              activeAgent = fRes.agent;
-              activeModel = fRes.model;
-              agentsById.set(activeAgent.id, activeAgent);
-              rawText = fRes.rawText;
-              tokensIn += fRes.tokensIn;
-              tokensOut += fRes.tokensOut;
-              tokensThinking += fRes.tokensThinking;
-              latencyMs += fRes.latencyMs;
-              modelUsedLabel = fRes.modelUsedLabel;
-              wasTruncated = fRes.wasTruncated;
-              thoughtOnly = fRes.thoughtOnly;
-              lastBudgetUsed = fRes.budgetUsed;
-              lastTokensOut = fRes.lastTokensOut;
-              lastTokensThinking = fRes.lastTokensThinking;
-              tokenBreakdown = [...tokenBreakdown, ...fRes.tokenBreakdown];
+              const shouldSkipFollowUp =
+                hopRes.allFailed && !isResearchRequestOnlyTurn(validation.output);
+              if (!shouldSkipFollowUp) {
+                if (hopRes.allFailed) {
+                  turnNoSourcesRetrieved = true;
+                }
+                const followUpOutcome = await runLiveTurnAttempt(false);
+                if (
+                  followUpOutcome.retryRes.kind === 'aborted' ||
+                  signal.aborted ||
+                  stopRequests.has(projectId)
+                ) {
+                  return getRunState(projectId);
+                }
+                if (followUpOutcome.retryRes.kind === 'error') {
+                  return pauseRunForWrapperResult(
+                    projectId,
+                    state,
+                    activeAgent,
+                    followUpOutcome.retryRes.failure,
+                    callbacks,
+                    {
+                      in: tokensIn + followUpOutcome.retryRes.tokensIn,
+                      out: tokensOut + followUpOutcome.retryRes.tokensOut,
+                      thinking: tokensThinking + followUpOutcome.retryRes.tokensThinking,
+                    }
+                  );
+                }
+                const fRes = followUpOutcome.retryRes;
+                activeAgent = fRes.agent;
+                activeModel = fRes.model;
+                agentsById.set(activeAgent.id, activeAgent);
+                rawText = fRes.rawText;
+                tokensIn += fRes.tokensIn;
+                tokensOut += fRes.tokensOut;
+                tokensThinking += fRes.tokensThinking;
+                latencyMs += fRes.latencyMs;
+                modelUsedLabel = fRes.modelUsedLabel;
+                wasTruncated = fRes.wasTruncated;
+                thoughtOnly = fRes.thoughtOnly;
+                lastBudgetUsed = fRes.budgetUsed;
+                lastTokensOut = fRes.lastTokensOut;
+                lastTokensThinking = fRes.lastTokensThinking;
+                tokenBreakdown = [...tokenBreakdown, ...fRes.tokenBreakdown];
 
-              if (signal.aborted || stopRequests.has(projectId)) {
-                return getRunState(projectId);
+                if (signal.aborted || stopRequests.has(projectId)) {
+                  return getRunState(projectId);
+                }
+                const valOutcome2 = await validateAndMaybeRepair(false);
+                if (valOutcome2.kind !== 'done') return valOutcome2.state;
+                validation = valOutcome2.validation;
               }
-              const valOutcome2 = await validateAndMaybeRepair(false);
-              if (valOutcome2.kind !== 'done') return valOutcome2.state;
-              validation = valOutcome2.validation;
             }
             void activeContextWindow;
 
@@ -3969,7 +4078,8 @@ async function executeCollaborationLoopInner(
           let lastTokensOut = 0;
           let lastTokensThinking = 0;
 
-          const runResearchEnabledFocused = Boolean(state.research_enabled);
+          const runResearchEnabledFocused =
+            Boolean(state.research_enabled) && !state.research_disabled_reason;
           const agentCanResearchFocused =
             runResearchEnabledFocused &&
             isAgentResearchAllowed(agent, state.research_role_mode ?? 'tagged', readyAgents);
@@ -3982,6 +4092,7 @@ async function executeCollaborationLoopInner(
                 searchesUsedInRound: countRoundResearchSearchesUsed(round),
               })
             : 0;
+          let focusedNoSourcesRetrieved = false;
 
           const buildFocusedForModel = (
             targetModel: ModelRecord | null,
@@ -4003,6 +4114,7 @@ async function executeCollaborationLoopInner(
               agentCanResearch: agentCanResearchFocused && focusedResearchBudget > 0,
               researchBudgetRemaining: focusedResearchBudget,
               researchSources: state.research_sources ?? [],
+              ...(focusedNoSourcesRetrieved ? { researchNoSourcesRetrieved: true } : {}),
               handoff: handoff
                 ? {
                     previousModelName: handoff.fromModelName,
@@ -4356,16 +4468,27 @@ async function executeCollaborationLoopInner(
               agent: activeAgent,
               round: round!,
               state,
+              step: 'focused_turns',
               requests: validation.output.research_requests,
               remainingBudget: focusedResearchBudget,
+              priorBreakerErrorCount: researchBreakerErrors,
               testMode: false,
               signal,
               callbacks,
             });
             if (hopRes.discardedState) return hopRes.discardedState;
+            if (signal.aborted || stopRequests.has(projectId)) return getRunState(projectId);
+            researchBreakerErrors += hopRes.breakerErrorsDelta;
             round = hopRes.round;
             state = hopRes.state;
             focusedResearchBudget = 0;
+
+            const shouldSkipFocusedFollowUp =
+              hopRes.allFailed && !isResearchRequestOnlyTurn(validation.output);
+            if (!shouldSkipFocusedFollowUp) {
+              if (hopRes.allFailed) {
+                focusedNoSourcesRetrieved = true;
+              }
 
             const canSwapGuard = async () => {
               if (signal.aborted || stopRequests.has(projectId)) return false;
@@ -4488,6 +4611,7 @@ async function executeCollaborationLoopInner(
             const focusedOutcome2 = await repairFocusedIfNeeded(false);
             if (focusedOutcome2.kind !== 'done') return focusedOutcome2.state;
             validation = focusedOutcome2.validation;
+            }
           }
 
           const finalValidationError = validation.ok
@@ -5661,14 +5785,14 @@ async function executeCollaborationLoopInner(
               reason: 'budget_reached',
               converged: exitEval.converged,
               deadlockedObjectionIds: [],
-              explanation: `Reached token budget (${usedTokens.toLocaleString()} / ${tokenBudget.toLocaleString()} tokens).`,
+              explanation: `Reached token budget (${formatInt(usedTokens)} / ${formatInt(tokenBudget)} tokens).`,
             };
           } else if (usedTokens >= tokenBudget * 0.8 && !nextTokenBudgetWarned) {
             nextTokenBudgetWarned = true;
             const pct = Math.min(99, Math.round((usedTokens / tokenBudget) * 100));
             appendTickerEvent(
               projectId,
-              `Token budget at ${pct}% (${usedTokens.toLocaleString()} / ${tokenBudget.toLocaleString()})`,
+              `Token budget at ${pct}% (${formatInt(usedTokens)} / ${formatInt(tokenBudget)})`,
               'waiting',
               {
                 key: 'token-budget-80',
@@ -6651,7 +6775,7 @@ async function executeCollaborationLoopInner(
           const ended = await finalizeRun(
             state,
             'budget_reached',
-            `Reached token budget (${usedTokensAfterRuling.toLocaleString()} / ${tokenBudget.toLocaleString()} tokens).`,
+            `Reached token budget (${formatInt(usedTokensAfterRuling)} / ${formatInt(tokenBudget)} tokens).`,
             [],
             completedRound.number,
             { requireRunning: true }

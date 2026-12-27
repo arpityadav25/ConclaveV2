@@ -25,7 +25,6 @@ import {
 } from './context';
 import {
   AGENT_COLLAB_PROTOCOL,
-  AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER,
   AGENT_CROSS_REVIEW_NO_RESTATE_OR_DUPLICATE_ONE_LINER,
   AGENT_CROSS_REVIEW_PROTOCOL,
   AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER,
@@ -679,7 +678,6 @@ test('factual-objection protocol constants are appended without changing AGENT_C
   );
   assert.ok(AGENT_FACTUAL_OBJECTION_PROTOCOL.includes('concrete estimate'));
   assert.ok(AGENT_FACTUAL_OBJECTION_PROTOCOL.includes('no web access'));
-  assert.ok(AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER.includes('estimate'));
 
   const initial = buildAgentTurnContext({
     agent: baseAgent,
@@ -719,11 +717,6 @@ test('factual-objection protocol constants are appended without changing AGENT_C
   if (cross.ok) {
     assert.ok(cross.messages[0].content.includes(AGENT_FACTUAL_OBJECTION_PROTOCOL));
     assert.ok(cross.messages[0].content.includes(AGENT_REQUIREMENT_CHANGE_PROTOCOL));
-    assert.equal(
-      cross.messages[0].content.includes(AGENT_CROSS_REVIEW_FACTUAL_ONE_LINER),
-      false,
-      'Consolidated cross-review prompt must not repeat the factual one-liner'
-    );
     assert.equal(
       cross.messages[0].content.includes(AGENT_CROSS_REVIEW_REQUIREMENT_CHANGE_ONE_LINER),
       false,

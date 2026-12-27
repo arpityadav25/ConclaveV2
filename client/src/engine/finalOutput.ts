@@ -8,17 +8,19 @@ import type {
   FinalOutputPartKey,
   FinalOutputPartStatus,
   FinalOutputRecord,
+  FinalOutputResearchSourceItem,
   FinalOutputStatus,
   MessageRecord,
   ModelRecord,
   PartTokenUsage,
+  ResearchSourceRecord,
 } from '@/db/types';
 import { resolveRunRequirements } from '@/orchestrator/requirements';
 import { getModelKey, isVaultUnlocked } from '@/vault';
 import { DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
 import { runClaimsAudit } from './claimsAudit';
 import { computeFinalOutputAutoChecks } from './deliverableChecks';
-import { isClaimsAuditEnabled } from './depth';
+import { formatInt, isClaimsAuditEnabled } from './depth';
 import {
   earliestCooldownEnd,
   formatCooldownTimestamp,
@@ -96,6 +98,21 @@ function defaultHasModelKey(model: ModelRecord): boolean {
   return Boolean(getModelKey(model.id));
 }
 
+function toFinalOutputResearchSources(
+  sources?: ReadonlyArray<ResearchSourceRecord> | null,
+  maxSources = 15
+): FinalOutputResearchSourceItem[] | undefined {
+  if (!sources || sources.length === 0) return undefined;
+  return sources.slice(-maxSources).map((s) => ({
+    id: s.id,
+    title: s.title,
+    url: s.url,
+    domain: s.domain,
+    provider: s.provider,
+    retrieved_at: s.retrieved_at,
+  }));
+}
+
 function buildFinalOutputSwapMessage(
   projectId: string,
   roundNumber: number | null,
@@ -109,7 +126,7 @@ function buildFinalOutputSwapMessage(
   }
 ): MessageRecord {
   const briefNote = swap.brief
-    ? `Handoff brief: ~${swap.brief.estimated_tokens.toLocaleString()} / ${swap.brief.context_window.toLocaleString()} tokens${swap.brief.trimmed_sections.length > 0 ? ` (trimmed: ${swap.brief.trimmed_sections.join(', ')})` : ''}.`
+    ? `Handoff brief: ~${formatInt(swap.brief.estimated_tokens)} / ${formatInt(swap.brief.context_window)} tokens${swap.brief.trimmed_sections.length > 0 ? ` (trimmed: ${swap.brief.trimmed_sections.join(', ')})` : ''}.`
     : '';
   const lines = [
     `Model swap (${swap.reason.replace(/_/g, ' ')}) on ${swap.agent_name} during final output generation: ${swap.from_model_name} → ${swap.to_model_name}.`,
@@ -578,6 +595,7 @@ export async function generateFinalOutput(
       const remainingIdsByPart: Partial<Record<FinalOutputPartKey, string[]>> = {};
       const tokenUsageByPart: Partial<Record<FinalOutputPartKey, PartTokenUsage>> = {};
       const expandedSectionsByPart: Partial<Record<FinalOutputPartKey, ExpandedSectionRecord[]>> = {};
+      const persistedSources = toFinalOutputResearchSources(ctx.runState.research_sources, 15);
       const buildMeta = () => ({
         ...sourceMeta,
         sanitized_ids: { ...sanitizedIdsByPart },
@@ -586,6 +604,7 @@ export async function generateFinalOutput(
         ...(Object.keys(expandedSectionsByPart).length > 0
           ? { expanded_sections: { ...expandedSectionsByPart } }
           : {}),
+        ...(persistedSources ? { research_sources: persistedSources } : {}),
       });
 
       let activeOrchestrator = ctx.orchestrator;
@@ -797,6 +816,7 @@ export async function generateFinalOutput(
               ledger: ctx.ledger,
               rounds: ctx.rounds,
               requiredLenses: getRunRequiredLenses(ctx.runState),
+              researchSources: ctx.runState.research_sources,
             });
           }
 
@@ -1159,6 +1179,7 @@ export async function regenerateFinalOutputPart(
               ledger: ctx.ledger,
               rounds: ctx.rounds,
               requiredLenses: getRunRequiredLenses(ctx.runState),
+              researchSources: ctx.runState.research_sources,
             }
           );
         }
@@ -1504,6 +1525,7 @@ export async function retryMissingFinalOutputParts(
               ledger: ctx.ledger,
               rounds: ctx.rounds,
               requiredLenses: getRunRequiredLenses(ctx.runState),
+              researchSources: ctx.runState.research_sources,
             });
           }
 

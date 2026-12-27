@@ -5,6 +5,7 @@ import type {
   MessageRecord,
   ProjectFileRecord,
   RequirementRecord,
+  ResearchSourceRecord,
   RoundRecord,
 } from '@/db/types';
 import {
@@ -89,6 +90,7 @@ export function formatDiscussionPlainText(
   options: {
     rounds?: RoundRecord[];
     ledger?: LedgerItemRecord[];
+    researchSources?: ResearchSourceRecord[];
   } = {}
 ): string {
   const totalMessages = groups.reduce((sum, g) => sum + g.items.length, 0);
@@ -300,6 +302,25 @@ export function formatDiscussionPlainText(
             lines.push(`Consistency note: ${sanitizeModelOutput(consistencyNote)}`);
           }
         }
+      }
+    }
+  }
+
+  const retrievedSources: ResearchSourceRecord[] =
+    options.researchSources && options.researchSources.length > 0
+      ? options.researchSources
+      : (options.rounds ?? []).flatMap((r) => r.research_sources ?? []);
+
+  if (retrievedSources.length > 0) {
+    lines.push('', heading('Sources retrieved', 2));
+    for (const s of retrievedSources) {
+      const meta: string[] = [s.id];
+      if (typeof s.round === 'number') meta.push(`Round ${s.round}`);
+      if (s.requested_by_name) meta.push(`by ${s.requested_by_name}`);
+      lines.push('', `[${meta.join(' | ')}] ${sanitizeModelOutput(s.title || s.domain || 'Source')}`);
+      lines.push(`URL: ${s.url}`);
+      if (s.query) {
+        lines.push(`Query: ${sanitizeModelOutput(s.query)}`);
       }
     }
   }

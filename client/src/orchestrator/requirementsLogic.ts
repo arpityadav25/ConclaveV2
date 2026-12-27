@@ -541,9 +541,9 @@ export const INTERVIEW_TOPICS: readonly InterviewTopic[] = [
     id: 'sources',
     label: 'sources',
     question:
-      'Should this rely on specific sources, data, or attached files, and are there any citation or accuracy rules?',
+      'Should the team use web research (you can turn it on before the run), will you provide documents or links, or should it use general knowledge only?',
     pattern:
-      /\b(source|sources|cite|citation|citations|reference|references|attached|upload\w*|file|files|document|pdf|data|dataset|benchmark|paper|study|studies|link|url|official docs|primary source|proprietary|fact-?check|no hallucinat\w*|verify)\b/i,
+      /\b(source|sources|cite|citation|citations|reference|references|attached|upload\w*|file|files|document|pdf|data|dataset|benchmark|paper|study|studies|link|url|official docs|primary source|proprietary|fact-?check|no hallucinat\w*|verify|web|search|browse|online|research|internet)\b/i,
   },
   {
     id: 'done',

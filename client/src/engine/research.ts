@@ -7,10 +7,12 @@ import type {
   ResearchSourceRecord,
 } from '@/db/types';
 import {
+  clearAccessToken,
   getAccessToken,
   getResearchApiKey,
   getResearchCseId,
   notifyAuthInvalidated,
+  setCookieSessionAuthenticated,
 } from '@/vault';
 
 export const DEFAULT_RESEARCH_MAX_PER_RUN = 6;
@@ -175,7 +177,14 @@ export function deduplicateAndAssignSourceIds(
   const existingKeys = new Set(
     existing.map((s) => `${s.action}:${s.url.toLowerCase()}:${(s.query ?? '').toLowerCase()}`)
   );
-  let nextNum = existing.length + 1;
+  let nextNum = 1;
+  for (const s of existing) {
+    const m = /^S-(\d+)$/i.exec(s.id);
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n >= nextNum) nextNum = n + 1;
+    }
+  }
   for (const item of incoming) {
     const safeUrl = sanitizeResearchUrl(item.url);
     if (!safeUrl) continue;
@@ -324,11 +333,17 @@ export async function fetchResearchStatus(): Promise<ResearchBackendStatus | nul
     }
     const res = await fetch('/api/research/status', {
       method: 'GET',
-      credentials: 'include',
+      credentials: 'same-origin',
       headers,
     });
     if (res.status === 401) {
-      notifyAuthInvalidated();
+      setCookieSessionAuthenticated(false);
+      if (accessToken && accessToken.trim().length > 0) {
+        clearAccessToken();
+      }
+      notifyAuthInvalidated(
+        'Your session expired or browser cookies were blocked. Enter your access token again to continue.'
+      );
       return null;
     }
     if (!res.ok) return null;
@@ -344,25 +359,87 @@ export async function fetchResearchStatus(): Promise<ResearchBackendStatus | nul
   }
 }
 
+export type ResearchErrorKind = 'auth' | 'quota' | 'rate_limit' | 'network' | 'other';
+
+/**
+ * Classifies a research error message/status into auth, quota, rate_limit, network, or other.
+ */
+export function classifyResearchErrorKind(
+  error?: string | null,
+  httpStatus?: number | null
+): ResearchErrorKind {
+  if (httpStatus === 401 || httpStatus === 403) return 'auth';
+  if (httpStatus === 402) return 'quota';
+  if (httpStatus === 429) return 'rate_limit';
+  const msg = (error ?? '').toLowerCase();
+  if (
+    /\b(401|403|unauthorized|forbidden|invalid api key|authentication required|auth failed|bad api key|key rejected)\b/.test(
+      msg
+    )
+  ) {
+    return 'auth';
+  }
+  if (
+    /\b(402|payment required|quota|billing|credits? exhausted|usage limit|monthly limit|exceeded your current quota|out of credits|insufficient balance)\b/.test(
+      msg
+    )
+  ) {
+    return 'quota';
+  }
+  if (/\b(429|rate limit|rate-limit|too many requests|throttl\w*)\b/.test(msg)) {
+    return 'rate_limit';
+  }
+  if (/\b(network|fetch failed|econn|etimedout|timeout|timed out|abort\w*|offline|dns)\b/.test(msg)) {
+    return 'network';
+  }
+  return 'other';
+}
+
+export function isCircuitBreakerResearchError(kind: ResearchErrorKind): boolean {
+  return kind === 'auth' || kind === 'quota' || kind === 'rate_limit';
+}
+
 export interface ExecuteResearchResult {
   ok: boolean;
   provider: string;
   sources: Array<Omit<ResearchSourceRecord, 'id'>>;
   error?: string;
+  errorKind?: ResearchErrorKind;
+}
+
+export interface ExecuteResearchOptions {
+  provider?: ResearchProviderId;
+  agentId?: string | null;
+  agentName?: string | null;
+  roundNumber?: number | null;
+  step?: string | null;
+  signal?: AbortSignal;
+  maxResults?: number;
+  fetchImpl?: typeof fetch;
+}
+
+type ResearchExecutorFn = (
+  request: ResearchRequestItem,
+  options: ExecuteResearchOptions
+) => Promise<ExecuteResearchResult>;
+
+let researchExecutorOverride: ResearchExecutorFn | null = null;
+
+/**
+ * Installs a deterministic research executor (used by fixture replay and tests).
+ * Pass null to restore default /api/research proxy behavior.
+ */
+export function setResearchRequestExecutorForTests(fn: ResearchExecutorFn | null): void {
+  researchExecutorOverride = fn;
 }
 
 export async function executeResearchRequest(
   request: ResearchRequestItem,
-  options: {
-    provider?: ResearchProviderId;
-    agentId?: string | null;
-    agentName?: string | null;
-    roundNumber?: number | null;
-    signal?: AbortSignal;
-    maxResults?: number;
-    fetchImpl?: typeof fetch;
-  } = {}
+  options: ExecuteResearchOptions = {}
 ): Promise<ExecuteResearchResult> {
+  if (researchExecutorOverride) {
+    return researchExecutorOverride(request, options);
+  }
   if (request.action === 'search_web') {
     const q = (request.query ?? '').trim();
     if (!q) {
@@ -397,15 +474,27 @@ export async function executeResearchRequest(
     const fetchFn = options.fetchImpl ?? fetch;
     const res = await fetchFn('/api/research', {
       method: 'POST',
-      credentials: 'include',
+      credentials: 'same-origin',
       headers,
       body: JSON.stringify(body),
       signal: options.signal,
     });
 
     if (res.status === 401) {
-      notifyAuthInvalidated();
-      return { ok: false, provider: 'none', sources: [], error: 'Authentication required for /api/research.' };
+      setCookieSessionAuthenticated(false);
+      if (getAccessToken()) {
+        clearAccessToken();
+      }
+      notifyAuthInvalidated(
+        'Your session expired or browser cookies were blocked. Enter your access token again to continue.'
+      );
+      return {
+        ok: false,
+        provider: 'none',
+        sources: [],
+        error: 'Authentication required for /api/research.',
+        errorKind: 'auth',
+      };
     }
 
     const payload = (await res.json().catch(() => null)) as {
@@ -420,11 +509,13 @@ export async function executeResearchRequest(
     } | null;
 
     if (!res.ok || !payload || payload.ok !== true) {
+      const errorMsg = payload?.error ?? `Research proxy failed with HTTP ${res.status}.`;
       return {
         ok: false,
         provider: payload?.provider ?? 'error',
         sources: [],
-        error: payload?.error ?? `Research proxy failed with HTTP ${res.status}.`,
+        error: errorMsg,
+        errorKind: classifyResearchErrorKind(errorMsg, res.status),
       };
     }
 
@@ -481,11 +572,13 @@ export async function executeResearchRequest(
       sources,
     };
   } catch (err) {
+    const errorMsg = err instanceof Error ? err.message : 'Research request failed.';
     return {
       ok: false,
       provider: 'error',
       sources: [],
-      error: err instanceof Error ? err.message : 'Research request failed.',
+      error: errorMsg,
+      errorKind: classifyResearchErrorKind(errorMsg, null),
     };
   }
 }

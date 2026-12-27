@@ -9,6 +9,7 @@ export interface SourcesTabProps {
   researchEnabled: boolean;
   searchesUsed: number;
   maxSearches: number;
+  researchDisabledReason?: string | null;
   loading?: boolean;
 }
 
@@ -26,6 +27,7 @@ export function SourcesTab({
   researchEnabled,
   searchesUsed,
   maxSearches,
+  researchDisabledReason = null,
   loading = false,
 }: SourcesTabProps) {
   const [roundFilter, setRoundFilter] = useState<string>('all');
@@ -83,6 +85,12 @@ export function SourcesTab({
           {filteredSources.length} source{filteredSources.length === 1 ? '' : 's'}
         </span>
       </div>
+
+      {researchDisabledReason && (
+        <div role="status" className="notice-warn rounded-xl px-3 py-2 text-xs leading-relaxed">
+          Web research disabled for the rest of this run: {researchDisabledReason}
+        </div>
+      )}
 
       {loading ? (
         <LoadingBlock label="Loading retrieved sources..." size="md" variant="inset" />

@@ -1,6 +1,6 @@
 import { db } from '@/db';
 import type { CollabRunRecord, FinalOutputPartKey, FinalOutputRecord, MessageRecord } from '@/db/types';
-import { totalRunTokens } from './depth';
+import { formatInt, totalRunTokens } from './depth';
 import { FINAL_OUTPUT_PART_KEYS } from './finalOutputLogic';
 import { getRunState } from './runner';
 
@@ -52,7 +52,9 @@ export function computeProjectTokenTotals(input: {
     const audit = out.claims_audit;
     if (audit) {
       const hasUsage =
-        typeof audit.tokens_in === 'number' || typeof audit.tokens_out === 'number';
+        typeof audit.tokens_in === 'number' ||
+        typeof audit.tokens_out === 'number' ||
+        typeof audit.tokens_thinking === 'number';
       if (hasUsage) {
         claimsAudit += sumUsageFields(audit);
       } else if (audit.source === 'model') {
@@ -93,13 +95,13 @@ export async function getProjectTokenTotals(projectId: string): Promise<ProjectT
  */
 export function formatProjectTokensLine(totals: ProjectTokenTotals): string {
   const breakdownParts = [
-    `run ${totals.run.toLocaleString()}`,
-    `final output ${totals.finalOutput.toLocaleString()}`,
-    `claims audit ${totals.claimsAudit.toLocaleString()}`,
+    `run ${formatInt(totals.run)}`,
+    `final output ${formatInt(totals.finalOutput)}`,
+    `claims audit ${formatInt(totals.claimsAudit)}`,
   ];
   if (totals.orchestratorChat > 0) {
-    breakdownParts.push(`chat ${totals.orchestratorChat.toLocaleString()}`);
+    breakdownParts.push(`chat ${formatInt(totals.orchestratorChat)}`);
   }
   const suffix = totals.partial ? ' · partial' : '';
-  return `Project tokens: ${totals.total.toLocaleString()} (${breakdownParts.join(', ')})${suffix}`;
+  return `Project tokens: ${formatInt(totals.total)} (${breakdownParts.join(', ')})${suffix}`;
 }

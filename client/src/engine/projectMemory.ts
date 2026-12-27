@@ -17,6 +17,7 @@ import type {
 } from '@/db/types';
 import { callModel } from '@/providers';
 import type { CallModelResult, ProviderMessage } from '@/providers/types';
+import { getModelKey, isVaultUnlocked } from '@/vault';
 import { isAgentModelReady } from './failover';
 import { sanitizeModelOutput } from './untrusted';
 
@@ -457,7 +458,20 @@ export async function refreshProjectMemoryFromRun(
       ]);
       const orchestrator = agents.find((a) => a.kind === 'orchestrator');
       const orchReadiness = orchestrator
-        ? isAgentModelReady(orchestrator, models, Date.now())
+        ? isAgentModelReady(
+            orchestrator,
+            models,
+            Date.now(),
+            options.invokeModel
+              ? undefined
+              : {
+                  hasModelKey: (m) => {
+                    if (!m.has_key) return false;
+                    if (!isVaultUnlocked()) return true;
+                    return Boolean(getModelKey(m.id));
+                  },
+                }
+          )
         : null;
       if (orchReadiness?.ready && orchReadiness.model) {
         const systemPrompt = [

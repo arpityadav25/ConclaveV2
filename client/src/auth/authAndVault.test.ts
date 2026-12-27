@@ -232,3 +232,94 @@ test('client unlock, session check, cookie-only callModel, and sign out never pe
     restoreWindow();
   }
 });
+
+test('when browser drops session cookie (e.g. cross-site iframe), unlock falls back to in-memory bearer so Settings status check does not log out', async () => {
+  await db.delete();
+  await db.open();
+
+  const ls = installMockLocalStorage();
+  const origFetch = globalThis.fetch;
+  const secretToken = 'iframe-fallback-token-456';
+  let statusCalls = 0;
+  let lastStatusAuth: string | undefined;
+  let lastStatusCreds: RequestCredentials | undefined;
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers);
+    const authHeader = headers.get('authorization') ?? undefined;
+
+    if (url === '/api/auth/login') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { token?: string };
+      if (body.token === secretToken) {
+        // Simulate browser silently dropping Set-Cookie inside a cross-site iframe
+        return new Response(
+          JSON.stringify({ ok: true, authenticated: true, via: 'cookie', remembered: true, expiresAt: Date.now() + 86_400_000 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: 'Invalid' }), { status: 401 });
+    }
+
+    if (url === '/api/auth/session') {
+      if (authHeader === `Bearer ${secretToken}`) {
+        return new Response(JSON.stringify({ authenticated: true, via: 'bearer', tokenConfigured: true }), { status: 200 });
+      }
+      // No cookie was stored/sent
+      return new Response(JSON.stringify({ authenticated: false, tokenConfigured: true }), { status: 401 });
+    }
+
+    if (url === '/api/research/status') {
+      statusCalls += 1;
+      lastStatusAuth = authHeader;
+      lastStatusCreds = init?.credentials;
+      if (authHeader === `Bearer ${secretToken}`) {
+        return new Response(
+          JSON.stringify({
+            serverSearchConfigured: false,
+            configuredProviders: [],
+            defaultProvider: 'wikipedia',
+            publicFallbackAvailable: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
+    }
+
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const { fetchResearchStatus } = await import('@/engine/research');
+    const { onAuthInvalidated } = await import('@/vault');
+    let invalidated = false;
+    const unsub = onAuthInvalidated(() => {
+      invalidated = true;
+    });
+
+    try {
+      const unlockRes = await unlockWithToken(secretToken, true);
+      assert.equal(unlockRes.ok, true);
+      assert.equal(unlockRes.state.via, 'bearer');
+      assert.equal(isCookieSessionAuthenticated(), false);
+      assert.equal(getAccessToken(), secretToken);
+      assert.equal(await db.vault_entries.get(ACCESS_TOKEN_ENTRY_ID), undefined);
+      assert.equal(JSON.stringify(ls.snapshot()).includes(secretToken), false);
+
+      const status = await fetchResearchStatus();
+      assert.equal(statusCalls, 1);
+      assert.equal(lastStatusCreds, 'same-origin');
+      assert.equal(lastStatusAuth, `Bearer ${secretToken}`);
+      assert.ok(status);
+      assert.equal(status.publicFallbackAvailable, true);
+      assert.equal(invalidated, false);
+    } finally {
+      unsub();
+    }
+  } finally {
+    clearAccessToken();
+    globalThis.fetch = origFetch;
+    ls.restore();
+  }
+});

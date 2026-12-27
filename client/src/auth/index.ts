@@ -141,17 +141,54 @@ export async function unlockWithToken(
       expiresAt?: unknown;
     };
 
-    // Cookie now carries authorization safely in HttpOnly storage; keep no raw token in client storage.
-    clearAccessToken();
-    setCookieSessionAuthenticated(true);
+    // Confirm the browser actually persisted and sends the HttpOnly session cookie.
+    // In cross-site iframes (or strict third-party cookie settings), browsers may
+    // silently drop SameSite=Lax cookies even after a 200 login response, which
+    // otherwise causes an immediate 401 logout when opening Settings.
+    let cookiePersisted = true;
+    try {
+      const verifyRes = await fetch('/api/auth/session', {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      if (verifyRes.status === 401) {
+        cookiePersisted = false;
+      }
+    } catch {
+      // Transient network error: assume cookie may have succeeded rather than keeping token in memory.
+      cookiePersisted = true;
+    }
+
+    if (cookiePersisted) {
+      // Cookie carries authorization safely in HttpOnly storage; keep no raw token in client storage.
+      clearAccessToken();
+      setCookieSessionAuthenticated(true);
+
+      return {
+        ok: true,
+        state: {
+          authenticated: true,
+          via: 'cookie',
+          remembered: data.remembered === true,
+          expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : null,
+          tokenConfigured: true,
+          networkError: null,
+        },
+      };
+    }
+
+    // Cookie was dropped/blocked by the browser: hold the verified token strictly
+    // in memory for this tab (never persisted to IndexedDB, localStorage, or backups).
+    await setAccessToken(trimmed);
+    setCookieSessionAuthenticated(false);
 
     return {
       ok: true,
       state: {
         authenticated: true,
-        via: 'cookie',
-        remembered: data.remembered === true,
-        expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : null,
+        via: 'bearer',
+        remembered: false,
+        expiresAt: null,
         tokenConfigured: true,
         networkError: null,
       },

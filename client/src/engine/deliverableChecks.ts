@@ -15,7 +15,9 @@ import type {
   SectionBudget,
   SectionLengthResult,
   SpokenLengthEstimate,
+  VerifiedClaimAuditItem,
 } from '@/db/types';
+import { formatInt } from './depth';
 import {
   formatFocusedPassLensLabel,
   getMissingRequiredLenses,
@@ -25,6 +27,7 @@ import {
 } from './focusedPass';
 import { scanClaimCandidates } from './claimsScan';
 import { isStyleOrFormatPart } from './ledger';
+import { extractDomainFromUrl } from './research';
 
 export type LedgerSourceItem = Pick<
   LedgerItemRecord,
@@ -735,9 +738,6 @@ function getStatedRangeBounds(source: string | undefined): [number, number] | nu
   return [a, b];
 }
 
-function formatInt(value: number): string {
-  return value.toLocaleString('en-US');
-}
 
 function describeTargetPhrase(target: {
   kind?: LengthTarget['kind'];
@@ -1627,11 +1627,89 @@ export function formatHedgingCheckLine(hedging: HedgingCheckResult): string {
   return `${formatInt(hedging.per_1000_words)} per 1,000 words: ${hedging.status}`;
 }
 
+export interface AttributionSourceHint {
+  id?: string | null;
+  title?: string | null;
+  url?: string | null;
+  domain?: string | null;
+}
+
+const TITLE_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'about', 'into', 'over',
+  'under', 'are', 'was', 'were', 'has', 'have', 'had', 'not', 'but', 'all', 'can',
+  'will', 'its', 'our', 'your', 'their', 'new', 'how', 'why', 'what', 'when',
+]);
+
+const SOURCE_MARKER_RE = /\[\s*S-\d+\s*\]/i;
+
+const GENERIC_SINGLE_TITLE_TOKENS = new Set([
+  'report', 'study', 'guide', 'pricing', 'overview', 'home', 'index', 'docs',
+  'documentation', 'news', 'blog', 'paper', 'article', 'page', 'wiki',
+  'wikipedia', 'summary', 'faq', 'about', 'help', 'support',
+]);
+
+function escapeRegexForDomain(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function tokenizeTitleForOverlap(title: string): string[] {
+  return title
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((tok) => tok.length >= 3 && !TITLE_STOPWORDS.has(tok));
+}
+
+export function isAttributionExemptBySources(
+  sentence: string,
+  sources: readonly AttributionSourceHint[]
+): boolean {
+  if (!sources || sources.length === 0) return false;
+  if (SOURCE_MARKER_RE.test(sentence)) return true;
+
+  const lowerSentence = sentence.toLowerCase();
+  const sentenceTokens = new Set(tokenizeTitleForOverlap(sentence));
+
+  for (const src of sources) {
+    const rawUrl = (src.url ?? '').trim().toLowerCase().replace(/\/+$/, '');
+    if (rawUrl && lowerSentence.includes(rawUrl)) return true;
+
+    const rawDomain = (src.domain ?? (src.url ? extractDomainFromUrl(src.url) : ''))
+      .trim()
+      .toLowerCase()
+      .replace(/^www\./, '');
+    if (rawDomain && rawDomain.includes('.')) {
+      const domainRe = new RegExp(`(?<![a-z0-9.-])${escapeRegexForDomain(rawDomain)}(?![a-z0-9.-])`, 'i');
+      if (domainRe.test(sentence)) return true;
+    }
+
+    const title = (src.title ?? '').trim();
+    if (title) {
+      const titleTokens = Array.from(new Set(tokenizeTitleForOverlap(title)));
+      if (
+        titleTokens.length === 1 &&
+        GENERIC_SINGLE_TITLE_TOKENS.has(titleTokens[0])
+      ) {
+        continue;
+      }
+      if (titleTokens.length > 0) {
+        let matched = 0;
+        for (const tok of titleTokens) {
+          if (sentenceTokens.has(tok)) matched += 1;
+        }
+        if (matched / titleTokens.length >= 0.5) return true;
+      }
+    }
+  }
+  return false;
+}
+
 export interface ComputeAutoChecksOptions {
   ledger?: readonly LedgerSourceItem[] | null;
   rounds?: RoundRecord[] | null;
   requiredLenses?: readonly FocusedPassLens[] | null;
   expandedSections?: readonly ExpandedSectionRecord[] | null;
+  researchSources?: readonly AttributionSourceHint[] | null;
+  verifiedClaims?: readonly VerifiedClaimAuditItem[] | null;
 }
 
 /**
@@ -1658,9 +1736,27 @@ export function computeFinalOutputAutoChecks(
   const sections =
     sectionBudgets.length > 0 ? checkSectionBudgets(sectionBudgets, bodyText) : undefined;
   const spoken = estimateSpokenLength(length.actual, approvedReq, options.ledger) ?? undefined;
-  const source_attributions = scanClaimCandidates(bodyText, { max: 200 }).filter(
+
+  const attributionSources: AttributionSourceHint[] = [
+    ...(options.researchSources ?? record.source.research_sources ?? []),
+    ...(options.verifiedClaims ?? []).map((v) => ({
+      title: v.source_title,
+      url: v.source_url,
+      domain: extractDomainFromUrl(v.source_url),
+    })),
+  ];
+  const sourcesPresent = attributionSources.length > 0;
+  const attributionCandidates = scanClaimCandidates(bodyText, { max: 200 }).filter(
     (c) => c.kind === 'attribution'
-  ).length;
+  );
+  const source_attributions_total = attributionCandidates.length;
+  const source_attributions_exempt = sourcesPresent
+    ? attributionCandidates.filter((c) =>
+        isAttributionExemptBySources(c.sentence, attributionSources)
+      ).length
+    : 0;
+  const source_attributions = source_attributions_total - source_attributions_exempt;
+
   const skipCoverage = approvedReq ? shouldSkipCoveragePass(approvedReq) : false;
   const effectiveRequiredLenses =
     options.requiredLenses && options.requiredLenses.length > 0
@@ -1687,11 +1783,35 @@ export function computeFinalOutputAutoChecks(
     parts,
     hedging,
     source_attributions,
+    ...(sourcesPresent
+      ? {
+          source_attributions_total,
+          source_attributions_exempt,
+          source_attributions_sources_present: true,
+        }
+      : {}),
     ...(waived_lenses && waived_lenses.length > 0 ? { waived_lenses } : {}),
     ...(sections && sections.length > 0 ? { sections } : {}),
     ...(spoken ? { spoken } : {}),
     ...(expanded_sections ? { expanded_sections } : {}),
   };
+}
+
+export function formatSourceAttributionsLine(
+  autoChecks: Pick<
+    FinalOutputAutoChecks,
+    'source_attributions' | 'source_attributions_total' | 'source_attributions_sources_present'
+  >
+): string {
+  const count = autoChecks.source_attributions ?? 0;
+  if (!autoChecks.source_attributions_sources_present) {
+    return `${count} statement(s) credit named sources; verify you supplied them`;
+  }
+  const total = autoChecks.source_attributions_total ?? count;
+  if (count === 0 && total > 0) {
+    return `all ${total} credit sources retrieved in this run`;
+  }
+  return `${count} statement(s) credit sources not found in this run's retrieved sources; verify them`;
 }
 
 /**
@@ -1784,9 +1904,7 @@ export function formatAutoChecksLines(autoChecks: FinalOutputAutoChecks): string
       ? [`Hedging phrases: ${formatHedgingCheckLine(autoChecks.hedging)}`]
       : []),
     ...(typeof autoChecks.source_attributions === 'number'
-      ? [
-          `Source attributions: ${autoChecks.source_attributions} statement(s) credit named sources; verify you supplied them`,
-        ]
+      ? [`Source attributions: ${formatSourceAttributionsLine(autoChecks)}`]
       : []),
     `Ledger ids: ${autoChecks.ids.removed} removed, ${autoChecks.ids.remaining} remaining in text`,
     `Requirement parts: ${trace.found} of ${trace.checked} parts found in the text`,

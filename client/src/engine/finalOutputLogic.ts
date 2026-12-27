@@ -5,6 +5,7 @@ import type {
   FinalOutputMode,
   FinalOutputPartKey,
   FinalOutputRecord,
+  FinalOutputResearchSourceItem,
   FinalOutputSource,
   LedgerItemRecord,
   LedgerItemType,
@@ -15,6 +16,7 @@ import type {
   RoundRecord,
   RunEndReason,
 } from '@/db/types';
+import { formatInt } from './depth';
 import { estimateTokens } from '@/orchestrator/context';
 import {
   formatRequirementsForContext,
@@ -484,6 +486,7 @@ export function buildFinalOutputSource(
     sanitized_ids?: Partial<Record<FinalOutputPartKey, string[]>>;
     remaining_ids?: Partial<Record<FinalOutputPartKey, string[]>>;
     token_usage?: Partial<Record<FinalOutputPartKey, PartTokenUsage>>;
+    research_sources?: FinalOutputResearchSourceItem[];
   }
 ): FinalOutputSource {
   const unresolvedItems = buildUnresolvedLedgerList(ledger);
@@ -552,6 +555,9 @@ export function buildFinalOutputSource(
     ...(Object.keys(nonEmptySanitized).length > 0 ? { sanitized_ids: nonEmptySanitized } : {}),
     ...(Object.keys(nonEmptyRemaining).length > 0 ? { remaining_ids: nonEmptyRemaining } : {}),
     ...(Object.keys(nonEmptyTokenUsage).length > 0 ? { token_usage: nonEmptyTokenUsage } : {}),
+    ...(meta?.research_sources && meta.research_sources.length > 0
+      ? { research_sources: meta.research_sources }
+      : {}),
   };
 }
 
@@ -1118,7 +1124,7 @@ export function buildFinalOutputPartContext(
   if (estimated > budgetTokens) {
     return {
       ok: false,
-      error: `Context window too small for final output generation (estimated ${estimated.toLocaleString()} tokens exceeds 80% budget of ${budgetTokens.toLocaleString()} tokens). Requirements, active decisions, and unresolved ledger items cannot be trimmed.`,
+      error: `Context window too small for final output generation (estimated ${formatInt(estimated)} tokens exceeds 80% budget of ${formatInt(budgetTokens)} tokens). Requirements, active decisions, and unresolved ledger items cannot be trimmed.`,
       estimatedTokens: estimated,
       budgetTokens,
     };
@@ -1517,6 +1523,23 @@ export function formatFullResultMarkdown(
       ? `## Part 3: ${labels.development_prompt}`
       : '## Part 3: Consolidated Prompt for Google AI Studio';
 
+  const sourcesUsed = record.source.research_sources ?? [];
+  const sourcesAppendix =
+    sourcesUsed.length > 0
+      ? [
+          '',
+          '---',
+          '',
+          '## Sources used',
+          '',
+          ...sourcesUsed.map((s) => {
+            const safeTitle = sanitizeModelOutput(s.title).replace(/\s+/g, ' ').trim() || s.domain || 'Source';
+            const safeUrl = sanitizeModelOutput(s.url).replace(/\s+/g, '').trim();
+            return `- [${s.id}] ${safeTitle} (${safeUrl})`;
+          }),
+        ]
+      : [];
+
   return [
     header,
     '',
@@ -1537,6 +1560,7 @@ export function formatFullResultMarkdown(
     part3Heading,
     '',
     sanitizeModelOutput(record.development_prompt) || '_Not generated._',
+    ...sourcesAppendix,
     '',
   ].join('\n');
 }
@@ -1584,6 +1608,11 @@ export interface StructuredResultsExport {
     round: number | null;
     step: ModelSwapRecord['step'];
     at: number;
+  }>;
+  sources_used?: Array<{
+    id: string;
+    title: string;
+    url: string;
   }>;
 }
 
@@ -1637,6 +1666,15 @@ export function buildStructuredExportJson(
       step: s.step,
       at: s.at,
     })),
+    ...(record.source.research_sources && record.source.research_sources.length > 0
+      ? {
+          sources_used: record.source.research_sources.map((s) => ({
+            id: s.id,
+            title: sanitizeModelOutput(s.title).replace(/\s+/g, ' ').trim(),
+            url: sanitizeModelOutput(s.url).replace(/\s+/g, '').trim(),
+          })),
+        }
+      : {}),
   };
   return JSON.stringify(payload, null, 2);
 }

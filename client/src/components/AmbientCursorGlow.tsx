@@ -1,16 +1,22 @@
 import { useEffect, useRef } from 'react';
 
+interface AmbientCursorGlowProps {
+  userEnabled?: boolean;
+}
+
 /**
  * Smooth cursor-following ambient spotlight behind the frosted-glass canvas.
- * Uses rAF interpolation and zero React re-renders; hidden under reduced motion.
+ * Uses rAF interpolation and zero React re-renders.
  */
-export function AmbientCursorGlow() {
+export function AmbientCursorGlow({ userEnabled = false }: AmbientCursorGlowProps) {
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof window === 'undefined') return;
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    if (!userEnabled && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
 
     let tx = window.innerWidth * 0.5;
     let ty = window.innerHeight * 0.35;
@@ -19,11 +25,15 @@ export function AmbientCursorGlow() {
     let raf: number | null = null;
     let active = false;
 
+    const applyCoords = (x: number, y: number) => {
+      el.style.setProperty('--cx', `${x.toFixed(1)}px`);
+      el.style.setProperty('--cy', `${y.toFixed(1)}px`);
+    };
+
     const tick = () => {
-      cx += (tx - cx) * 0.085;
-      cy += (ty - cy) * 0.085;
-      el.style.setProperty('--cx', `${cx.toFixed(1)}px`);
-      el.style.setProperty('--cy', `${cy.toFixed(1)}px`);
+      cx += (tx - cx) * 0.12;
+      cy += (ty - cy) * 0.12;
+      applyCoords(cx, cy);
 
       if (Math.abs(tx - cx) > 0.4 || Math.abs(ty - cy) > 0.4) {
         raf = window.requestAnimationFrame(tick);
@@ -42,6 +52,9 @@ export function AmbientCursorGlow() {
       ty = e.clientY;
       if (!active) {
         active = true;
+        cx = tx;
+        cy = ty;
+        applyCoords(cx, cy);
         el.dataset.active = 'true';
       }
       schedule();
@@ -59,7 +72,14 @@ export function AmbientCursorGlow() {
       document.removeEventListener('pointerleave', onLeave);
       if (raf !== null) window.cancelAnimationFrame(raf);
     };
-  }, []);
+  }, [userEnabled]);
 
-  return <div ref={ref} className="ambient-cursor-glow" aria-hidden="true" />;
+  return (
+    <div
+      ref={ref}
+      className="ambient-cursor-glow"
+      data-user-enabled={userEnabled ? 'true' : undefined}
+      aria-hidden="true"
+    />
+  );
 }

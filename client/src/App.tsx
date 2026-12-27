@@ -38,6 +38,15 @@ import { Sidebar, type NavRoute } from '@/components/Sidebar';
 import { LoadingBlock, Spinner } from '@/components/Loading';
 import { UnlockScreen } from '@/components/UnlockScreen';
 import { AmbientCursorGlow } from '@/components/AmbientCursorGlow';
+import { BackgroundAnimation } from '@/components/BackgroundAnimation';
+import {
+  loadAppearanceFromStorage,
+  normalizeAppearance,
+  parseAppearance,
+  saveAppearanceToStorage,
+  serializeAppearance,
+  type AppearanceSettings,
+} from '@/utils/appearance';
 import { AgentsPage } from '@/pages/AgentsPage';
 import { humanizeErrorMessage } from '@/providers';
 
@@ -46,6 +55,9 @@ const ModelsPage = lazy(() =>
 );
 const TagsPage = lazy(() =>
   import('@/pages/TagsPage').then((m) => ({ default: m.TagsPage }))
+);
+const AppearancePage = lazy(() =>
+  import('@/pages/AppearancePage').then((m) => ({ default: m.AppearancePage }))
 );
 const SettingsPage = lazy(() =>
   import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
@@ -65,6 +77,9 @@ export function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [authState, setAuthState] = useState<AuthSessionState | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
+    loadAppearanceFromStorage()
+  );
   const selectSeqRef = useRef(0);
   const lockCheckSeqRef = useRef(0);
   const activeProjectIdRef = useRef<string | null>(null);
@@ -205,14 +220,20 @@ export function App() {
     try {
       await ensureDatabaseSeeded();
       await loadKeyStore();
-      const [savedTheme, session] = await Promise.all([
+      const [savedTheme, savedAppearance, session] = await Promise.all([
         getSetting(SETTING_KEYS.THEME),
+        getSetting(SETTING_KEYS.APPEARANCE),
         checkAuthSession(),
         clearExpiredCooldowns(),
         runAutoChatCleanup(),
       ]);
       if (!isCancelled()) {
         applyTheme(savedTheme === 'light' ? 'light' : 'dark');
+        if (savedAppearance) {
+          const parsed = parseAppearance(savedAppearance);
+          setAppearance(parsed);
+          saveAppearanceToStorage(parsed);
+        }
         setAuthState(session);
       }
       const existing = await listProjects();
@@ -248,22 +269,32 @@ export function App() {
   }, [bootWorkspace]);
 
   useEffect(() => {
-    return onAuthInvalidated(() => {
+    return onAuthInvalidated((reason) => {
       setAuthState((prev) => ({
         authenticated: false,
         via: null,
         remembered: false,
         expiresAt: null,
         tokenConfigured: prev?.tokenConfigured ?? true,
-        networkError: null,
+        networkError: reason ?? null,
       }));
     });
   }, []);
 
-  async function handleToggleTheme() {
-    const next = theme === 'dark' ? 'light' : 'dark';
+  async function handleSetTheme(next: 'dark' | 'light') {
     applyTheme(next);
     await setSetting(SETTING_KEYS.THEME, next);
+  }
+
+  async function handleToggleTheme() {
+    await handleSetTheme(theme === 'dark' ? 'light' : 'dark');
+  }
+
+  function handleChangeAppearance(next: AppearanceSettings) {
+    const normalized = normalizeAppearance(next);
+    setAppearance(normalized);
+    saveAppearanceToStorage(normalized);
+    void setSetting(SETTING_KEYS.APPEARANCE, serializeAppearance(normalized));
   }
 
   const syncRequirementsLock = useCallback(async (projectId: string) => {
@@ -384,8 +415,17 @@ export function App() {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
   return (
-    <div className="app-canvas relative flex min-h-dvh">
-      <AmbientCursorGlow />
+    <div
+      className="app-canvas relative flex min-h-dvh"
+      data-bg-animated={appearance.animation !== 'none' ? 'true' : undefined}
+    >
+      <BackgroundAnimation
+        theme={theme}
+        animation={appearance.animation}
+        intensity={appearance.intensity}
+        speed={appearance.speed}
+      />
+      {appearance.cursorGlow && <AmbientCursorGlow userEnabled />}
       <Sidebar
         activeRoute={activeRoute}
         onNavigate={setActiveRoute}
@@ -498,6 +538,15 @@ export function App() {
               <TagsPage
                 tags={tags}
                 onRefresh={() => refreshWorkspace(activeProjectId)}
+              />
+            )}
+
+            {activeRoute === 'appearance' && (
+              <AppearancePage
+                theme={theme}
+                onSetTheme={(next) => void handleSetTheme(next)}
+                appearance={appearance}
+                onChangeAppearance={handleChangeAppearance}
               />
             )}
 

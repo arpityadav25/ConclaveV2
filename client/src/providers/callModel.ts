@@ -181,7 +181,9 @@ async function sendOnce(
 
       if (response.status === 401 && (!accessToken || accessToken.trim().length === 0)) {
         setCookieSessionAuthenticated(false);
-        notifyAuthInvalidated();
+        notifyAuthInvalidated(
+          'Your session expired or browser cookies were blocked. Enter your access token again to continue.'
+        );
       }
     }
 

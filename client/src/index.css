@@ -301,6 +301,10 @@ td,
   color: var(--text-primary);
 }
 
+.app-canvas[data-bg-animated='true'] {
+  background: var(--bg-base);
+}
+
 /* Smooth cursor-following ambient light behind frosted glass */
 .ambient-cursor-glow {
   position: fixed;
@@ -309,19 +313,19 @@ td,
   z-index: 0;
   opacity: 0;
   background: radial-gradient(
-    560px circle at var(--cx, 50%) var(--cy, 50%),
-    rgba(255, 252, 245, 0.34),
-    rgba(167, 173, 137, 0.14) 36%,
+    580px circle at var(--cx, 50%) var(--cy, 50%),
+    rgba(255, 252, 245, 0.56),
+    rgba(167, 173, 137, 0.24) 36%,
     transparent 68%
   );
-  transition: opacity 420ms ease;
+  transition: opacity 280ms ease;
 }
 
 .dark .ambient-cursor-glow {
   background: radial-gradient(
-    600px circle at var(--cx, 50%) var(--cy, 50%),
-    rgba(134, 184, 210, 0.22),
-    rgba(86, 124, 141, 0.12) 38%,
+    620px circle at var(--cx, 50%) var(--cy, 50%),
+    rgba(154, 206, 234, 0.36),
+    rgba(86, 124, 141, 0.18) 38%,
     transparent 70%
   );
 }
@@ -1181,7 +1185,7 @@ td,
     animation: none !important;
   }
 
-  .ambient-cursor-glow {
+  .ambient-cursor-glow:not([data-user-enabled='true']) {
     display: none !important;
   }
 

@@ -13,6 +13,7 @@ import {
 } from '@/providers/adapters';
 import type { ThinkingEffort } from '@/providers/types';
 import type { CallAgentModelResult } from './callAgentModel';
+import { formatInt } from './depth';
 import {
   FINAL_OUTPUT_MAX_TOKENS,
   GEMINI_FINAL_OUTPUT_MAX_TOKENS,
@@ -135,9 +136,9 @@ export function buildTruncationPauseMessage(params: {
   tokensThinking: number;
   thoughtOnly: boolean;
 }): string {
-  const budgetStr = params.budgetUsed.toLocaleString();
-  const outStr = params.tokensOut.toLocaleString();
-  const thinkStr = params.tokensThinking.toLocaleString();
+  const budgetStr = formatInt(params.budgetUsed);
+  const outStr = formatInt(params.tokensOut);
+  const thinkStr = formatInt(params.tokensThinking);
   if (params.thoughtOnly) {
     return `Model used its whole budget thinking on ${params.stepLabel} (budget ${budgetStr} tokens, ${outStr} visible output, ${thinkStr} thinking tokens). Raise the model's max output tokens or switch to another model.`;
   }
@@ -267,9 +268,9 @@ export async function executeWithTruncationRetries(
         attemptIndex,
         activeModel
       );
-      const retryLabel = `Retrying with more room (${currentBudget.toLocaleString()} tokens)`;
+      const retryLabel = `Retrying with more room (${formatInt(currentBudget)} tokens)`;
       input.onStatus?.(
-        `${input.stepLabel}: hit token limit — retrying with ${currentBudget.toLocaleString()} tokens (${attemptIndex}/${maxRetries})...`
+        `${input.stepLabel}: hit token limit — retrying with ${formatInt(currentBudget)} tokens (${attemptIndex}/${maxRetries})...`
       );
       input.onTicker?.(retryLabel, 'waiting', {
         key: input.tickerKey ?? `trunc-retry-${input.stepKind}`,
