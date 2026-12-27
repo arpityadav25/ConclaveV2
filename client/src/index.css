@@ -1240,16 +1240,16 @@ html[data-icon-style='bold'] .brand-mark ellipse {
 }
 
 html[data-icon-style='comic'] .brand-mark {
-  filter: drop-shadow(2px 2px 0 var(--comic-pop));
   transform: rotate(-5deg);
 }
 
 html[data-icon-style='comic'] .brand-mark ellipse {
   stroke-width: 2.2;
+  stroke-opacity: 0.95;
 }
 
 html[data-icon-style='scifi'] .brand-mark {
-  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--focus-ring) 60%, transparent));
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--focus-ring) 50%, transparent));
 }
 
 html[data-icon-style='scifi'] .brand-mark-hud {
@@ -1260,14 +1260,18 @@ html[data-icon-style='scifi'] nav .nav-item-3d[aria-current='page'] {
   box-shadow: inset 2px 0 0 var(--focus-ring), inset 0 1px 0 var(--glass-highlight);
 }
 
-html[data-icon-style='sketch'] .brand-mark svg {
-  filter: url(#conclave-icon-sketch);
+html[data-icon-style='sketch'] .brand-mark {
   transform: rotate(-4deg);
 }
 
-html[data-icon-style='pixel'] .brand-mark svg {
-  shape-rendering: crispEdges;
-  filter: drop-shadow(1.5px 1.5px 0 var(--icon-pixel-shadow));
+html[data-icon-style='sketch'] .brand-mark ellipse {
+  stroke-width: 1.85;
+  stroke-opacity: 0.9;
+}
+
+html[data-icon-style='pixel'] .brand-mark ellipse {
+  stroke-width: 1.9;
+  stroke-opacity: 0.95;
 }
 
 /* Glass finish translucency & surface optics (beats scheme selector specificity) */
@@ -1583,13 +1587,18 @@ td,
 }
 
 html[data-icon-style='comic'] .brand-lockup:hover .brand-mark {
-  filter: drop-shadow(2px 2px 0 var(--comic-pop)) drop-shadow(0 0 9px var(--cursor-glow-mid));
+  filter: drop-shadow(0 0 9px var(--cursor-glow-mid));
   transform: rotate(-5deg) scale(1.06);
+}
+
+html[data-icon-style='sketch'] .brand-lockup:hover .brand-mark {
+  filter: drop-shadow(0 0 9px var(--cursor-glow-mid));
+  transform: rotate(-4deg) scale(1.06);
 }
 
 html[data-icon-style='scifi'] .brand-lockup:hover .brand-mark {
   filter:
-    drop-shadow(0 0 7px color-mix(in srgb, var(--focus-ring) 65%, transparent))
+    drop-shadow(0 0 5px color-mix(in srgb, var(--focus-ring) 60%, transparent))
     drop-shadow(0 0 10px var(--cursor-glow-mid));
 }
 
