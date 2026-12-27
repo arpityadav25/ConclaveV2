@@ -161,6 +161,7 @@ export function FinalOutputTab({
   const [exportingKey, setExportingKey] = useState<string | null>(null);
   const [exportWarning, setExportWarning] = useState<string | null>(null);
   const [moreFormatsOpen, setMoreFormatsOpen] = useState(false);
+  const [moreFormatsAlign, setMoreFormatsAlign] = useState<'left' | 'right'>('left');
   const [editingPart, setEditingPart] = useState<FinalOutputPartKey | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
@@ -1089,7 +1090,15 @@ export function FinalOutputTab({
                   type="button"
                   aria-expanded={moreFormatsOpen}
                   aria-haspopup="menu"
-                  onClick={() => setMoreFormatsOpen((prev) => !prev)}
+                  onClick={() => {
+                    if (!moreFormatsOpen && moreMenuRef.current) {
+                      const rect = moreMenuRef.current.getBoundingClientRect();
+                      const menuWidth = 190;
+                      const fitsRight = rect.left + menuWidth <= window.innerWidth - 16;
+                      setMoreFormatsAlign(fitsRight ? 'left' : 'right');
+                    }
+                    setMoreFormatsOpen((prev) => !prev);
+                  }}
                   className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
                 >
                   <span>More formats</span>
@@ -1098,7 +1107,9 @@ export function FinalOutputTab({
                 {moreFormatsOpen && (
                   <div
                     role="menu"
-                    className="glass-modal absolute right-0 z-30 mt-1.5 min-w-[190px] space-y-0.5 rounded-xl p-1.5 sm:left-0 sm:right-auto"
+                    className={`glass-modal absolute z-30 mt-1.5 min-w-[190px] max-w-[calc(100vw-2rem)] space-y-0.5 rounded-xl p-1.5 ${
+                      moreFormatsAlign === 'right' ? 'right-0' : 'left-0'
+                    }`}
                   >
                     <button
                       type="button"

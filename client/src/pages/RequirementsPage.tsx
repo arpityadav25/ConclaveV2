@@ -1305,7 +1305,7 @@ export function RequirementsPage({
                         type="checkbox"
                         checked={editOutputConfirmed}
                         onChange={(e) => setEditOutputConfirmed(e.target.checked)}
-                        className="h-4 w-4 rounded border-slate-500/50"
+                        className="h-4 w-4 rounded accent-[var(--accent)]"
                       />
                       <span>I confirm these Final Output expectations</span>
                     </label>

@@ -674,13 +674,13 @@ export function SettingsPage({
                     value={tokenDraft}
                     onChange={(e) => setTokenDraft(e.target.value)}
                     placeholder="Enter your access token"
-                    className="glass-input w-full rounded-xl py-2 pl-3 pr-10 font-mono text-sm placeholder:font-sans"
+                    className="glass-input w-full rounded-xl py-2 pl-3 pr-11 font-mono text-sm placeholder:font-sans"
                   />
                   <button
                     type="button"
                     aria-label={showToken ? 'Hide access token' : 'Show access token'}
                     onClick={() => setShowToken((v) => !v)}
-                    className="ui-text-muted hover:ui-text absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1"
+                    className="ui-text-muted hover:ui-text absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-xl"
                   >
                     {showToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
@@ -903,13 +903,13 @@ export function SettingsPage({
                       : `Enter ${researchProvider} API key`
                   }
                   aria-label="Personal search API key"
-                  className="glass-input w-full rounded-xl py-2 pl-3 pr-10 font-mono text-xs placeholder:font-sans"
+                  className="glass-input w-full rounded-xl py-2 pl-3 pr-11 font-mono text-xs placeholder:font-sans"
                 />
                 <button
                   type="button"
                   aria-label={showResearchKey ? 'Hide search API key' : 'Show search API key'}
                   onClick={() => setShowResearchKey((v) => !v)}
-                  className="ui-text-muted hover:ui-text absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1"
+                  className="ui-text-muted hover:ui-text absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-xl"
                 >
                   {showResearchKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
