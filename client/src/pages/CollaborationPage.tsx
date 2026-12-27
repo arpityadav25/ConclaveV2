@@ -1139,15 +1139,32 @@ function CollaborationPageInner({
     [rounds]
   );
 
+  const latestAuditedOutput = useMemo(() => {
+    return [...finalOutputs]
+      .sort((a, b) => b.version - a.version)
+      .find((o) => Boolean(o.claims_audit));
+  }, [finalOutputs]);
+
   const collectedSources = useMemo<ResearchSourceRecord[]>(() => {
-    if (runState?.research_sources && runState.research_sources.length > 0) {
-      return runState.research_sources;
-    }
-    return deduplicateAndAssignSourceIds(
-      [],
-      rounds.flatMap((r) => r.research_sources ?? [])
-    );
-  }, [runState?.research_sources, rounds]);
+    const baseSources =
+      runState?.research_sources && runState.research_sources.length > 0
+        ? runState.research_sources
+        : deduplicateAndAssignSourceIds(
+            [],
+            rounds.flatMap((r) => r.research_sources ?? [])
+          );
+    const seenIds = new Set(baseSources.map((s) => s.id.toUpperCase()));
+    const latestAuditSources = latestAuditedOutput?.claims_audit?.retrieved_sources ?? [];
+    const extras = latestAuditSources
+      .filter((s) => !seenIds.has(s.id.toUpperCase()))
+      .map((s) => ({ ...s, source_origin: 'claims_audit' as const }));
+    return extras.length > 0 ? [...baseSources, ...extras] : baseSources;
+  }, [runState?.research_sources, rounds, latestAuditedOutput]);
+
+  const claimsAuditSearchesUsed = latestAuditedOutput?.claims_audit?.searches_used ?? 0;
+  const claimsAuditSourcesMissing =
+    claimsAuditSearchesUsed > 0 &&
+    (latestAuditedOutput?.claims_audit?.retrieved_sources?.length ?? 0) === 0;
 
   const displayStatus = deriveRunDisplayStatus(runState, runSnapshot);
   const statusMeta = displayStatusMeta(displayStatus);
@@ -1654,6 +1671,12 @@ function CollaborationPageInner({
                   </li>
                 ))}
               </ul>
+            )}
+
+            {prereq?.modelDiversityWarning && (
+              <p className="notice-info rounded-xl px-3 py-2 text-xs leading-relaxed">
+                {prereq.modelDiversityWarning}
+              </p>
             )}
 
             {prereq && prereq.skippedAgents.length > 0 && (
@@ -2347,6 +2370,8 @@ function CollaborationPageInner({
             researchEnabled={Boolean(runState?.research_enabled)}
             searchesUsed={runState?.research_searches_used ?? 0}
             maxSearches={runState?.research_max_per_run ?? DEFAULT_RESEARCH_MAX_PER_RUN}
+            claimsAuditSearchesUsed={claimsAuditSearchesUsed}
+            claimsAuditSourcesMissing={claimsAuditSourcesMissing}
             researchDisabledReason={runState?.research_disabled_reason ?? null}
             loading={loading}
           />

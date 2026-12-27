@@ -1323,6 +1323,42 @@ export function applyLedgerOperations(
       }
     }
 
+    if (op.type === 'objection') {
+      const dupObj = findBestMatchingObjection(working, trimmedOpText, authorAgent, op.evidence);
+      if (dupObj) {
+        const dupItem = working[dupObj.index];
+        const normIncoming = normalizeObjectionText(trimmedOpText);
+        const existingPaired = dupItem.paired_norm_texts ?? [];
+        const nextPaired =
+          dupItem.author_agent === authorAgent && !existingPaired.includes(normIncoming)
+            ? [...existingPaired, normIncoming]
+            : existingPaired;
+        const note = `Duplicate of ${dupItem.id} suppressed in round ${roundNumber} (no new evidence) [overlap ${dupObj.overlap.toFixed(2)}, jaccard ${dupObj.jaccard.toFixed(2)}]`;
+        const alreadyLogged = (dupItem.history ?? []).some(
+          (h) => h.round === roundNumber && h.action === 'merged_raise' && h.note === note
+        );
+        if (!alreadyLogged) {
+          working[dupObj.index] = {
+            ...dupItem,
+            ...(nextPaired.length > 0 ? { paired_norm_texts: nextPaired } : {}),
+            history: [
+              ...(dupItem.history ?? []),
+              {
+                round: roundNumber,
+                action: 'merged_raise',
+                status: dupItem.status,
+                note,
+                at: now,
+              },
+            ],
+          };
+        }
+        mergedObjections.push(dupItem.id);
+        recordProvisionalBinding(effectiveProvisionalId, dupItem.id);
+        continue;
+      }
+    }
+
     const newId = nextLedgerId(working, op.type);
     const defaultStatus: LedgerItemStatus = op.type === 'decision' ? 'active' : 'open';
     const severity: LedgerSeverity | null =
@@ -1646,6 +1682,48 @@ function findBestMatchingProposal(
     if (item.type !== 'proposal') continue;
     const metrics = computeProposalDuplicateMetrics(item.text, text);
     if (metrics.isDuplicate && (!best || metrics.jaccard > best.jaccard)) {
+      best = { index: i, jaccard: metrics.jaccard, overlap: metrics.overlap };
+    }
+  }
+  return best;
+}
+
+function findBestMatchingObjection(
+  ledger: LedgerItemRecord[],
+  text: string,
+  authorAgent: string,
+  incomingEvidence?: string | null
+): { index: number; jaccard: number; overlap: number } | null {
+  const incomingEv = incomingEvidence?.trim() ?? '';
+  let best: { index: number; jaccard: number; overlap: number } | null = null;
+  for (let i = 0; i < ledger.length; i += 1) {
+    const item = ledger[i];
+    if (item.type !== 'objection') continue;
+    // Match strictly within the same author so paired_norm_texts keeps
+    // ensureObjectionCoverage consistent and avoids phantom re-creation.
+    if (item.author_agent !== authorAgent) continue;
+    const metrics = computeProposalDuplicateMetrics(item.text, text);
+    const isStrongMatch = metrics.isDuplicate;
+    const isResolvedSameAuthorRepeat =
+      (item.status === 'resolved' || item.status === 'withdrawn') &&
+      metrics.overlap >= 0.55 &&
+      metrics.jaccard >= 0.16 &&
+      metrics.minTokens >= 8;
+    if (!isStrongMatch && !isResolvedSameAuthorRepeat) continue;
+
+    // Allow genuinely new evidence to reopen/register an objection.
+    const existingEv = item.evidence?.trim() ?? '';
+    if (
+      item.status !== 'open' &&
+      incomingEv.length > 0 &&
+      existingEv.length > 0 &&
+      computeSuggestionSimilarity(incomingEv, existingEv) < 0.25 &&
+      !isStrongMatch
+    ) {
+      continue;
+    }
+
+    if (!best || metrics.overlap > best.overlap || (metrics.overlap === best.overlap && metrics.jaccard > best.jaccard)) {
       best = { index: i, jaccard: metrics.jaccard, overlap: metrics.overlap };
     }
   }

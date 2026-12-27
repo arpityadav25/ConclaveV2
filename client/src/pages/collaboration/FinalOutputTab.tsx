@@ -1633,13 +1633,23 @@ export function FinalOutputTab({
                               </li>
                             )}
                             {typeof autoChecks.source_attributions === 'number' && (
-                              <li className="flex flex-wrap items-center gap-2">
-                                <span className="ui-text-secondary font-medium">
-                                  Source attributions:
-                                </span>
-                                <span className="ui-text">
-                                  {formatSourceAttributionsLine(autoChecks)}
-                                </span>
+                              <li className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="ui-text-secondary font-medium">
+                                    Source attributions:
+                                  </span>
+                                  <span className="ui-text">
+                                    {formatSourceAttributionsLine(autoChecks)}
+                                  </span>
+                                </div>
+                                {autoChecks.source_attribution_examples &&
+                                  autoChecks.source_attribution_examples.length > 0 && (
+                                    <ul className="ui-text-muted ml-4 list-disc space-y-0.5 text-[11px]">
+                                      {autoChecks.source_attribution_examples.map((excerpt, i) => (
+                                        <li key={i}>Verify: &ldquo;{excerpt}&rdquo;</li>
+                                      ))}
+                                    </ul>
+                                  )}
                               </li>
                             )}
                             <li className="flex flex-wrap items-center gap-2">
@@ -1701,6 +1711,14 @@ export function FinalOutputTab({
                         <p className="ui-text-secondary text-xs font-medium">{webChecksLine}</p>
                       ) : null;
                     })()}
+                    {audit &&
+                      audit.status !== 'failed' &&
+                      (audit.searches_used ?? 0) > 0 &&
+                      (audit.retrieved_sources?.length ?? 0) === 0 && (
+                        <div role="status" className="notice-warn rounded-xl px-3 py-2 text-xs leading-relaxed">
+                          No sources were saved from this audit&rsquo;s web checks (it may have run before claims-check sources were saved, or returned no results). Re-run Claims Audit to save and display them in the Sources tab and exports.
+                        </div>
+                      )}
 
                     {audit?.truncated_note && (
                       <p className="ui-text-muted text-xs italic">{audit.truncated_note}</p>

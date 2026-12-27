@@ -15,6 +15,7 @@ import { formatRequirementsForContext } from '@/orchestrator/requirementsLogic';
 import type { ProviderMessage } from '@/providers/types';
 import { formatInt } from './depth';
 import { formatHandoffNotice } from './failover';
+import { inferFinalOutputMode } from './finalOutputLogic';
 import {
   COVERAGE_REQUIREMENT_PART_OPTIONS,
   formatNumberedRequirementParts,
@@ -487,6 +488,28 @@ export function buildRoundChangesSummaryLines(input: {
   return [...opened, ...updated].slice(0, MAX_ROUND_CHANGES_LINES);
 }
 
+const QUANT_OR_TEMPORAL_REQ_RE =
+  /\b(?:annual(?:ly)?|rates?|percentages?|%|decade|last\s+\d+\s+years?|past\s+\d+\s+years?|compile\s+data|breakdown|trends?|statistics?|figures?|metrics?)\b/i;
+const AUTHORITATIVE_SOURCE_RE =
+  /(?:\.gov(?:\.[a-z]{2})?|\.edu(?:\.[a-z]{2})?|\.ac\.[a-z]{2}|\.int|\.org|\.pdf(?:\?|#|$))/i;
+
+function buildResearchGapNudge(
+  approvedReq: RequirementRecord,
+  researchSources: ReadonlyArray<ResearchSourceRecord> | undefined,
+  budgetRemaining: number
+): string {
+  if (budgetRemaining <= 0) return '';
+  if (inferFinalOutputMode(approvedReq.content) !== 'document') return '';
+  const reqText = formatRequirementsForContext(approvedReq.content);
+  if (!QUANT_OR_TEMPORAL_REQ_RE.test(reqText)) return '';
+  const sources = researchSources ?? [];
+  const authoritativeCount = sources.filter((s) =>
+    AUTHORITATIVE_SOURCE_RE.test(`${s.domain} ${s.url}`)
+  ).length;
+  if (sources.length >= 4 && authoritativeCount >= 2) return '';
+  return '\n- Research gap detected: The requirements ask for specific figures, annual rates, or a bounded timeframe that are not yet backed by at least 2 primary/official sources (.gov/.edu/.org/.int/PDF). Spend remaining search budget on targeted queries for official datasets before approving or returning no_findings.';
+}
+
 export function buildAgentTurnContext(
   input: BuildAgentTurnContextInput
 ): BuildCollabContextResult {
@@ -508,7 +531,7 @@ export function buildAgentTurnContext(
     AGENT_NO_RESTATE_OR_DUPLICATE_PROTOCOL,
     ...(canRequestResearch
       ? [
-          `${RESEARCH_AGENT_PROTOCOL}\n- Remaining web search/fetch budget for this run: ${input.researchBudgetRemaining}.`,
+          `${RESEARCH_AGENT_PROTOCOL}\n- Remaining web search/fetch budget for this run: ${input.researchBudgetRemaining}.${buildResearchGapNudge(input.approvedReq, input.researchSources, input.researchBudgetRemaining ?? 0)}`,
         ]
       : []),
   ];
@@ -1529,7 +1552,7 @@ export function buildFocusedPassContext(
     lensInstruction,
     ...(canRequestResearch
       ? [
-          `${RESEARCH_AGENT_PROTOCOL}\n- Remaining web search/fetch budget for this run: ${input.researchBudgetRemaining}.`,
+          `${RESEARCH_AGENT_PROTOCOL}\n- Remaining web search/fetch budget for this run: ${input.researchBudgetRemaining}.${buildResearchGapNudge(input.approvedReq, input.researchSources, input.researchBudgetRemaining ?? 0)}`,
         ]
       : []),
     getAgentSourcePolicy(researchEnabled),

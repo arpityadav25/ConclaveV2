@@ -598,6 +598,7 @@ export interface RunPrerequisiteReport {
   readyAgents: AgentRecord[];
   skippedAgents: Array<{ agent_id: string; agent_name: string; reason: string }>;
   testMode: boolean;
+  modelDiversityWarning?: string | null;
 }
 
 function defaultHasModelKey(model: ModelRecord): boolean {
@@ -739,6 +740,31 @@ export async function evaluateRunPrerequisites(
   ];
 
   const reasons = checks.filter((c) => !c.ok).map((c) => c.detail);
+  let modelDiversityWarning: string | null = null;
+  if (!testMode && orchModel && readyAgents.length >= 2) {
+    const normalizeFamily = (m: ModelRecord): string => {
+      const modelId = (m.model_id ?? '').trim().toLowerCase();
+      if (modelId) {
+        return modelId.replace(/[-_\s]+(?:slot|copy|alt|backup)[-_\s]*\d*$/, '').trim();
+      }
+      const display = (m.display_name ?? '').trim().toLowerCase();
+      return display.replace(/[-_\s]+(?:[1-9]\d*|slot\d+|alt\d*|backup\d*)$/, '').trim();
+    };
+    const roleFamilies = new Set<string>([normalizeFamily(orchModel)]);
+    for (const ag of readyAgents) {
+      const agReady = isAgentModelReady(ag, models, Date.now(), {
+        hasModelKey: defaultHasModelKey,
+      });
+      if (agReady.ready && agReady.model) {
+        roleFamilies.add(normalizeFamily(agReady.model));
+      }
+    }
+    roleFamilies.delete('');
+    if (roleFamilies.size === 1) {
+      const [onlyFamily] = Array.from(roleFamilies);
+      modelDiversityWarning = `All active roles use the same model (${onlyFamily}). Assigning a different model to your Skeptic or Orchestrator can reduce early consensus and sharpen pushback.`;
+    }
+  }
   return {
     canStart: reqOk && orchOk && agentsOk,
     reasons,
@@ -748,6 +774,7 @@ export async function evaluateRunPrerequisites(
     readyAgents,
     skippedAgents,
     testMode,
+    modelDiversityWarning,
   };
 }
 

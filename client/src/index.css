@@ -2095,6 +2095,14 @@ html[data-icon-style='scifi'] .brand-lockup:hover .brand-mark-hud {
     opacity: 0 !important;
   }
 
+  /* Hard-disable all cursor-following glow (ambient canvas and card spotlight/rim) when turned off */
+  html[data-cursor-glow='off'] .ambient-cursor-glow,
+  html[data-cursor-glow='off'] .tilt-3d::before,
+  html[data-cursor-glow='off'] .tilt-3d::after {
+    opacity: 0 !important;
+    display: none !important;
+  }
+
   /* Notices / feedback banners */
   .notice-error {
     background: var(--danger-soft-bg);

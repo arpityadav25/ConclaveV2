@@ -33,7 +33,7 @@ import {
 import { formatHandoffNotice } from './failover';
 import { isEscalatedActiveItem } from './ledger';
 import { FINAL_OUTPUT_SOURCE_POLICY, getFinalOutputSourcePolicy } from './prompts';
-import { formatResearchSourcesForContext } from './research';
+import { formatResearchSourcesForContext, sanitizeResearchUrl } from './research';
 import {
   NO_SCAFFOLDING_OUTPUT_RULE,
   sanitizeModelOutput,
@@ -1490,6 +1490,88 @@ export function buildExportFilename(
   }
 }
 
+const CITED_SOURCE_GROUP_RE = /\[((?:S-\d{1,4})(?:\s*[,;]\s*S-\d{1,4})*)\]/gi;
+const EXISTING_REFERENCES_HEADING_RE = /^(?:#{1,6}\s+)?(?:references|sources(?:\s+(?:used|cited|retrieved))?)\s*:?\s*$/im;
+
+export interface MergedExportSource {
+  id: string;
+  title: string;
+  url: string;
+  domain: string;
+  source_origin?: 'run' | 'claims_audit';
+}
+
+export function mergeRunAndAuditSources(
+  record: Pick<FinalOutputRecord, 'source' | 'claims_audit'>
+): MergedExportSource[] {
+  const merged: MergedExportSource[] = [];
+  const seenIds = new Set<string>();
+  for (const s of record.source.research_sources ?? []) {
+    const key = s.id.toUpperCase();
+    if (seenIds.has(key)) continue;
+    seenIds.add(key);
+    merged.push({
+      id: s.id,
+      title: s.title,
+      url: s.url,
+      domain: s.domain,
+    });
+  }
+  for (const s of record.claims_audit?.retrieved_sources ?? []) {
+    const key = s.id.toUpperCase();
+    if (seenIds.has(key)) continue;
+    seenIds.add(key);
+    merged.push({
+      id: s.id,
+      title: s.title,
+      url: s.url,
+      domain: s.domain,
+      source_origin: 'claims_audit',
+    });
+  }
+  return merged;
+}
+
+export function resolveCitedSourcesForExport(
+  record: Pick<FinalOutputRecord, 'source' | 'claims_audit'>,
+  content: string
+): Array<{ id: string; title: string; url: string; domain: string }> {
+  if (!content.trim() || EXISTING_REFERENCES_HEADING_RE.test(content)) return [];
+  const citedIds: string[] = [];
+  const seen = new Set<string>();
+  let groupMatch: RegExpExecArray | null;
+  CITED_SOURCE_GROUP_RE.lastIndex = 0;
+  while ((groupMatch = CITED_SOURCE_GROUP_RE.exec(content)) !== null) {
+    const inner = groupMatch[1];
+    const idMatches = inner.match(/S-\d{1,4}/gi) ?? [];
+    for (const rawId of idMatches) {
+      const normalized = rawId.toUpperCase();
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        citedIds.push(normalized);
+      }
+    }
+  }
+  if (citedIds.length === 0) return [];
+
+  const byId = new Map<string, { id: string; title: string; url: string; domain: string }>();
+  for (const s of mergeRunAndAuditSources(record)) {
+    byId.set(s.id.toUpperCase(), {
+      id: s.id,
+      title: s.title,
+      url: s.url,
+      domain: s.domain,
+    });
+  }
+
+  const resolved: Array<{ id: string; title: string; url: string; domain: string }> = [];
+  for (const id of citedIds) {
+    const found = byId.get(id);
+    if (found) resolved.push(found);
+  }
+  return resolved;
+}
+
 export function formatFullResultMarkdown(
   projectName: string,
   record: FinalOutputRecord
@@ -1523,7 +1605,7 @@ export function formatFullResultMarkdown(
       ? `## Part 3: ${labels.development_prompt}`
       : '## Part 3: Consolidated Prompt for Google AI Studio';
 
-  const sourcesUsed = record.source.research_sources ?? [];
+  const sourcesUsed = mergeRunAndAuditSources(record);
   const sourcesAppendix =
     sourcesUsed.length > 0
       ? [
@@ -1534,8 +1616,11 @@ export function formatFullResultMarkdown(
           '',
           ...sourcesUsed.map((s) => {
             const safeTitle = sanitizeModelOutput(s.title).replace(/\s+/g, ' ').trim() || s.domain || 'Source';
-            const safeUrl = sanitizeModelOutput(s.url).replace(/\s+/g, '').trim();
-            return `- [${s.id}] ${safeTitle} (${safeUrl})`;
+            const safeUrl = sanitizeResearchUrl(s.url);
+            const originTag = s.source_origin === 'claims_audit' ? ' [claims audit]' : '';
+            return safeUrl
+              ? `- [${s.id}] ${safeTitle} (${safeUrl})${originTag}`
+              : `- [${s.id}] ${safeTitle}${originTag}`;
           }),
         ]
       : [];
@@ -1613,6 +1698,7 @@ export interface StructuredResultsExport {
     id: string;
     title: string;
     url: string;
+    source_origin?: 'claims_audit';
   }>;
 }
 
@@ -1624,6 +1710,7 @@ export function buildStructuredExportJson(
   swaps: ModelSwapRecord[],
   exportedAt = new Date().toISOString()
 ): string {
+  const mergedSources = mergeRunAndAuditSources(record);
   const payload: StructuredResultsExport = {
     schema: 'agent-council-results',
     version: 1,
@@ -1666,12 +1753,13 @@ export function buildStructuredExportJson(
       step: s.step,
       at: s.at,
     })),
-    ...(record.source.research_sources && record.source.research_sources.length > 0
+    ...(mergedSources.length > 0
       ? {
-          sources_used: record.source.research_sources.map((s) => ({
+          sources_used: mergedSources.map((s) => ({
             id: s.id,
             title: sanitizeModelOutput(s.title).replace(/\s+/g, ' ').trim(),
-            url: sanitizeModelOutput(s.url).replace(/\s+/g, '').trim(),
+            url: sanitizeResearchUrl(s.url) ?? '',
+            ...(s.source_origin === 'claims_audit' ? { source_origin: 'claims_audit' as const } : {}),
           })),
         }
       : {}),

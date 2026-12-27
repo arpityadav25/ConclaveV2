@@ -5,8 +5,10 @@ import {
   getFinalOutputMode,
   getFinalOutputPartLabels,
   getFinalOutputSectionSlug,
+  resolveCitedSourcesForExport,
   sanitizeFilenamePart,
 } from '@/engine/finalOutputLogic';
+import { sanitizeResearchUrl } from '@/engine/research';
 import { sanitizeModelOutput } from '@/engine/untrusted';
 import { formatDownloadDate } from './plainText';
 import { triggerBlobDownload } from './download';
@@ -323,10 +325,31 @@ export function buildSectionExportDocument(
     `Status: ${record.part_status[part]}`,
     ...(modelUsed ? [`Written with: ${modelUsed}`] : []),
   ];
+  const citedSources = resolveCitedSourcesForExport(record, content);
+  const sections = [
+    { heading: partLabel, bodyMarkdown: content },
+    ...(citedSources.length > 0
+      ? [
+          {
+            heading: 'References',
+            bodyMarkdown: citedSources
+              .map((s) => {
+                const safeTitle =
+                  sanitizeModelOutput(s.title).replace(/\s+/g, ' ').trim() || s.domain || 'Source';
+                const safeUrl = sanitizeResearchUrl(s.url);
+                return safeUrl
+                  ? `- [${s.id}] ${safeTitle} (${safeUrl})`
+                  : `- [${s.id}] ${safeTitle}`;
+              })
+              .join('\n'),
+          },
+        ]
+      : []),
+  ];
   return {
     title: `${projectName} — ${partLabel} (v${record.version})`,
     metaLines,
-    sections: [{ heading: partLabel, bodyMarkdown: content }],
+    sections,
     baseFilename: `${sanitizeFilenamePart(projectName)}-${getFinalOutputSectionSlug(part, mode)}-v${record.version}`,
   };
 }

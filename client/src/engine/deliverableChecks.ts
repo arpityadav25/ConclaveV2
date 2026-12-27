@@ -506,9 +506,14 @@ export function deriveEqualSplitSectionBudgets(
   ) {
     return [];
   }
-  const headed = splitDeliverableSections(bodyText).filter(
-    (s) => s.heading.trim().length > 0 && s.words >= 15
-  );
+  const headed = splitDeliverableSections(bodyText).filter((s) => {
+    if (s.heading.trim().length === 0 || s.words < 15) return false;
+    const bodyOnlyLines = s.text
+      .split('\n')
+      .slice(1)
+      .filter((l) => !HORIZONTAL_RULE_RE.test(l) && l.trim().length > 0);
+    return bodyOnlyLines.length > 0 && countPlainWords(bodyOnlyLines.join(' ')) > 0;
+  });
   if (headed.length < 3) return [];
   const perSection = Math.max(20, Math.round(totalTargetWords / headed.length));
   return headed.map((sec) => ({
@@ -998,23 +1003,54 @@ export function checkSectionBudgets(
 ): SectionLengthResult[] {
   if (budgets.length === 0) return [];
   const sections = splitDeliverableSections(bodyText);
-  return budgets.map((b) => {
-    const labelTokens = Array.from(tokenizeContentWords(b.label));
-    let bestWords = 0;
-    let bestScore = 0;
-    for (const sec of sections) {
-      if (!sec.heading || labelTokens.length === 0) continue;
-      const headingTokens = tokenizeContentWords(sec.heading);
+  const headingTokenSets = sections.map((sec) => tokenizeContentWords(sec.heading));
+  const candidates: Array<{
+    budgetIndex: number;
+    sectionIndex: number;
+    recall: number;
+    precision: number;
+  }> = [];
+
+  for (let bIdx = 0; bIdx < budgets.length; bIdx += 1) {
+    const labelTokens = Array.from(tokenizeContentWords(budgets[bIdx].label));
+    if (labelTokens.length === 0) continue;
+    for (let sIdx = 0; sIdx < sections.length; sIdx += 1) {
+      const sec = sections[sIdx];
+      if (!sec.heading) continue;
+      const headingTokens = headingTokenSets[sIdx];
+      if (headingTokens.size === 0) continue;
       let hits = 0;
       for (const tok of labelTokens) {
         if (headingTokens.has(tok)) hits += 1;
       }
-      const overlap = hits / labelTokens.length;
-      if (overlap >= 0.5 && overlap > bestScore) {
-        bestScore = overlap;
-        bestWords = sec.words;
+      const recall = hits / labelTokens.length;
+      if (recall >= 0.5) {
+        const precision = hits / headingTokens.size;
+        candidates.push({ budgetIndex: bIdx, sectionIndex: sIdx, recall, precision });
       }
     }
+  }
+
+  // Assign highest-recall, highest-precision matches first so exact headings win
+  // and no deliverable section is double-counted across two budgets.
+  candidates.sort((a, b) => {
+    if (b.recall !== a.recall) return b.recall - a.recall;
+    if (b.precision !== a.precision) return b.precision - a.precision;
+    if (a.budgetIndex !== b.budgetIndex) return a.budgetIndex - b.budgetIndex;
+    return a.sectionIndex - b.sectionIndex;
+  });
+
+  const assignedByBudget = new Map<number, number>();
+  const usedSections = new Set<number>();
+  for (const cand of candidates) {
+    if (assignedByBudget.has(cand.budgetIndex) || usedSections.has(cand.sectionIndex)) continue;
+    assignedByBudget.set(cand.budgetIndex, cand.sectionIndex);
+    usedSections.add(cand.sectionIndex);
+  }
+
+  return budgets.map((b, bIdx) => {
+    const matchedIdx = assignedByBudget.get(bIdx);
+    const bestWords = matchedIdx !== undefined ? sections[matchedIdx].words : 0;
     const status: SectionLengthResult['status'] = bestWords < b.words * 0.7 ? 'short' : 'ok';
     return {
       label: b.label,
@@ -1749,13 +1785,21 @@ export function computeFinalOutputAutoChecks(
   const attributionCandidates = scanClaimCandidates(bodyText, { max: 200 }).filter(
     (c) => c.kind === 'attribution'
   );
+  const unmatchedAttributions = sourcesPresent
+    ? attributionCandidates.filter(
+        (c) => !isAttributionExemptBySources(c.sentence, attributionSources)
+      )
+    : attributionCandidates;
   const source_attributions_total = attributionCandidates.length;
-  const source_attributions_exempt = sourcesPresent
-    ? attributionCandidates.filter((c) =>
-        isAttributionExemptBySources(c.sentence, attributionSources)
-      ).length
-    : 0;
-  const source_attributions = source_attributions_total - source_attributions_exempt;
+  const source_attributions_exempt = source_attributions_total - unmatchedAttributions.length;
+  const source_attributions = unmatchedAttributions.length;
+  const source_attribution_examples =
+    unmatchedAttributions.length > 0
+      ? unmatchedAttributions.slice(0, 5).map((c) => {
+          const compact = c.sentence.replace(/\s+/g, ' ').trim();
+          return compact.length > 160 ? `${compact.slice(0, 157)}...` : compact;
+        })
+      : undefined;
 
   const skipCoverage = approvedReq ? shouldSkipCoveragePass(approvedReq) : false;
   const effectiveRequiredLenses =
@@ -1790,6 +1834,7 @@ export function computeFinalOutputAutoChecks(
           source_attributions_sources_present: true,
         }
       : {}),
+    ...(source_attribution_examples ? { source_attribution_examples } : {}),
     ...(waived_lenses && waived_lenses.length > 0 ? { waived_lenses } : {}),
     ...(sections && sections.length > 0 ? { sections } : {}),
     ...(spoken ? { spoken } : {}),
@@ -1904,7 +1949,12 @@ export function formatAutoChecksLines(autoChecks: FinalOutputAutoChecks): string
       ? [`Hedging phrases: ${formatHedgingCheckLine(autoChecks.hedging)}`]
       : []),
     ...(typeof autoChecks.source_attributions === 'number'
-      ? [`Source attributions: ${formatSourceAttributionsLine(autoChecks)}`]
+      ? [
+          `Source attributions: ${formatSourceAttributionsLine(autoChecks)}`,
+          ...(autoChecks.source_attribution_examples ?? []).map(
+            (excerpt) => `  - Verify: "${excerpt}"`
+          ),
+        ]
       : []),
     `Ledger ids: ${autoChecks.ids.removed} removed, ${autoChecks.ids.remaining} remaining in text`,
     `Requirement parts: ${trace.found} of ${trace.checked} parts found in the text`,

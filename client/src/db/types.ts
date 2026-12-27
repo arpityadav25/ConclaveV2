@@ -150,6 +150,7 @@ export interface ResearchSourceRecord {
   requested_by_agent_id?: string | null;
   requested_by_name?: string | null;
   round?: number | null;
+  source_origin?: 'run' | 'claims_audit';
   retrieved_at: number;
 }
 
@@ -767,6 +768,7 @@ export interface ClaimsAuditResult {
   research_used?: boolean;
   searches_used?: number;
   provider?: string;
+  retrieved_sources?: ResearchSourceRecord[];
   summary: string;
   dropped_quotes?: number;
   truncated_note?: string;
@@ -858,6 +860,7 @@ export interface FinalOutputAutoChecks {
   source_attributions_total?: number;
   source_attributions_exempt?: number;
   source_attributions_sources_present?: boolean;
+  source_attribution_examples?: string[];
 }
 
 export interface FinalOutputRecord {

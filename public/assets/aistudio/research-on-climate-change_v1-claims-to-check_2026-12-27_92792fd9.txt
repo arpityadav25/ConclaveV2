@@ -1,0 +1,42 @@
+Claims to Check — Final Output v1
+Checked against retrieved web sources where available, plus model review. Review both verified citations and flagged claims before publishing.
+Source: Model audit + web search | Status: complete
+Web checks: 3 searches via tavily
+
+Automatic checks
+Automatic word-level checks, no model involved.
+Length: 948 words vs target 1,000 (800 to 1,200): ok
+Sections:
+  - Academic Research Brief: India's Forest Cover Dynamics, Tree Loss, and Afforestation Over the Past Decade: 15 vs ~167 words (derived: equal split): short
+  - Introduction and Scope: 105 vs ~167 words (derived: equal split): short
+  - Official FSI Biennial Trends and Legal Definitions: 251 vs ~167 words (derived: equal split): ok
+  - Satellite-Based GFW Gross Loss and Primary Forest Metrics: 227 vs ~167 words (derived: equal split): ok
+  - Comparative Synthesis and Data Limitations: 211 vs ~167 words (derived: equal split): ok
+  - Data Limitations: 211 vs ~167 words (derived: equal split): ok
+Hedging phrases: 3 per 1,000 words: ok
+Source attributions: 1 statement(s) credit sources not found in this run's retrieved sources; verify them
+Ledger ids: 0 removed, 0 remaining in text
+Requirement parts: 7 of 8 parts found in the text
+  - Not found (R9): Target word count of approximately 1,000 words
+  - R6: Maintain an objective and academic tone suitable for studen… — not word-checked (style or format)
+Requirement part check is word-level and can miss paraphrases.
+
+Summary: Verified key factual claims concerning FSI definitions, institutional affiliation, and GFW tree loss figures against supplied sources; no unsupported or contradicted claims found.
+
+Verified Against Sources (3):
+V-1 [Verified]
+Quote: "The state of India's forests is assessed biennially by the Forest Survey of India (FSI), an organization operating under the Ministry of Environment, Forest and"
+Check: Confirmed by S-005 and S-007, which state that the Forest Survey of India (FSI) operates under the Ministry of Environment, Forest and Climate Change and assesses forest cover biennially.
+Source: Press Release: Press Information Bureau (https://www.pib.gov.in/PressReleseDetailm.aspx?PRID=2147743)
+
+V-2 [Verified]
+Quote: "Within this framework, "forest cover" encompasses all lands spanning more than one hectare with a tree canopy density of greater than 10 percent, regardless of"
+Check: Confirmed by S-008 and S-009, defining forest cover as all lands of one hectare or more with tree canopy density of 10 percent or more, irrespective of ownership and legal status.
+Source: Press Information Bureau (https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=1807650&reg=3&lang=2)
+
+V-3 [Verified]
+Quote: "Between 2000 and 2023, India lost approximately 2.33 million hectares of tree cover, representing a meaningful percentage decrease in total national tree cover"
+Check: Confirmed by S-003, which states that from 2001 to 2023 (or 2000-2023 timeframe contexts), India lost 2.33 Mha of tree cover, equivalent to a 6.0% decrease.
+Source: India’s Massive Forest Loss Between 2000 And 2023 | Feminism in India (https://feminisminindia.com/2024/04/25/hot-happening-not-heart-warming-indias-massive-forest-loss-between-2000-and-2023)
+
+No remaining unverified or contradicted claims flagged.

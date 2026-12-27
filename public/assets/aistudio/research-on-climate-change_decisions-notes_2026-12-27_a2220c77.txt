@@ -1,0 +1,89 @@
+RESEARCH ON CLIMATE CHANGE - DECISIONS & NOTES
+==============================================
+
+Exported: 2026-12-27
+Items: 11
+Engine rules: v17
+
+CONCERNS (5)
+------------
+
+O-001 | resolved | priority: high | R1->R2 | by Skeptic
+The plan assumes that FSI biennial data and Global Forest Watch metrics use compatible baseline definitions and reporting intervals, which is incorrect.
+  Target: P-001
+  Why: Global Forest Watch tracks continuous tree cover loss via satellite, whereas the Forest Survey of India uses biennial ground-truthed and remote sensing assessments with distinct canopy density thresholds and legal definitions. Attempting to directly juxtapose these datasets without normalization will yield conflicting figures.
+  Suggested fix: Specify a methodology in the research brief that treats GFW and FSI data as complementary independent lenses rather than directly additive or subtractive annual accounting figures.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 updated (resolved): Resolved by NEW-P1 treating GFW and FSI data as complementary independent lenses and incorporating a data limitations section.
+
+O-002 | withdrawn | priority: high | R5->R6 | by Skeptic
+The plan assumes that Global Forest Watch (GFW) metrics and Forest Survey of India (FSI) biennial reports use interchangeable definitions of 'tree cover' and 'natural forest', whereas GFW tracks any canopy over 5m [S-001] while FSI uses specific crown density classifications (e.g., very dense, moderately dense forest). Blending these datasets without reconciling their definitions will result in contradictory figures in the 1,000-word brief.
+  Why: Global Forest Watch measures tree cover loss inclusive of commercial plantations and shifting agriculture [S-001], whereas FSI reports official legal forest cover and afforestation via India's State of Forest Report (ISFR).
+  Suggested fix: Explicitly define the data source discrepancy in the methodology section of the brief and present GFW and FSI figures separately rather than attempting a false direct reconciliation.
+  History:
+  - R5 created (open): Created by Skeptic in round 5
+  - R6 updated (withdrawn): Withdrawn by Skeptic as addressed by the adoption of NEW-P1 defining methodological separation.
+
+O-003 | withdrawn | priority: medium | R5->R6 | by Skeptic
+The pre-mortem assumption that a 1,000-word limit is sufficient to cover a decade of nationwide data, methodological divergences between FSI and satellite datasets, and a granular breakdown of natural forests versus commercial plantations will lead to superficial generalizations that fail the academic rigor requirement.
+  Why: Target word count is constrained to approximately 1,000 words while attempting to cover nationwide trends over 10 years across multiple land-use categories.
+  Suggested fix: Narrow the brief's scope to focus on national totals with one key case study or clear tabular summary to maximize informational density within the 1,000-word constraint.
+  History:
+  - R5 created (open): Created by Skeptic in round 5
+  - R6 updated (withdrawn): Withdrawn by Skeptic as addressed by the structured scoping in NEW-P1 fitting the 1,000-word constraint.
+
+O-004 | withdrawn | priority: high | R5->R6 | by Fact-checker
+The foundational assumption that 'tree loss' and 'replacement rates' can be directly paired and compared assumes methodological and definitional uniformity between disparate data sources.
+  Why: Global Forest Watch tracks gross tree cover loss (including commercial timber and rotational harvest) [S-001], whereas the Forest Survey of India (FSI) uses biennial canopy-density assessments that lump commercial monocultures and orchards into 'forest cover', obscuring the net loss of native ecosystems.
+  Suggested fix: Require the methodology section of the brief to explicitly highlight the conflicting definitions of 'forest' and 'tree cover' used by satellite monitors versus official government reporting.
+  History:
+  - R5 created (open): Created by Fact-checker in round 5
+  - R6 updated (withdrawn): Withdrawn by Fact-checker as addressed by NEW-P1 explicitly separating satellite monitors from official reporting.
+
+O-005 | withdrawn | priority: medium | R5->R6 | by Fact-checker
+Pre-Mortem Failure Risk: The plan risks producing a contradictory student brief by presenting FSI's net stable/increasing overall forest cover alongside GFW's high primary forest loss [S-003] without reconciliation.
+  Why: Without a structured comparative framework explaining *how* overall green cover can increase via commercial plantations while natural primary forests decline, students will encounter irreconcilable statistics.
+  Suggested fix: Incorporate a mandatory analytical sub-section distinguishing gross natural forest loss from net green cover expansion driven by commercial plantations and agroforestry.
+  History:
+  - R5 created (open): Created by Fact-checker in round 5
+  - R6 updated (withdrawn): Withdrawn by Fact-checker as addressed by the comparative synthesis section in NEW-P1 reconciling FSI net trends and GFW primary loss.
+
+SUGGESTIONS (6)
+---------------
+
+P-001 | rejected | R1->R2 | by Researcher
+Incorporate official biennial assessments from the Forest Survey of India (FSI) alongside Global Forest Watch (GFW) satellite data to balance remote sensing loss metrics with official government afforestation and tree cover data for the last decade.
+  History:
+  - R1 created (open): Created by Researcher in round 1
+  - R2 updated (rejected): Replaced by NEW-P1 incorporating structural outline refinements and complementary lenses.
+
+P-002 | accepted | R1 | by Fact-checker
+Explicitly distinguish between Global Forest Watch's 'tree cover loss' definition (which includes commercial plantations, logging, and fires) and the Forest Survey of India's legal 'forest cover' definitions in the research brief.
+  History:
+  - R1 created (open): Created by Fact-checker in round 1
+  - R1 updated (accepted): accepted: all agents agreed (round 1)
+
+P-003 | accepted | R1 | by Skeptic
+Incorporate an explicit data limitations section in the 1,000-word brief addressing discrepancies between satellite-based tree cover loss and government forest survey definitions.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R1 updated (accepted): accepted: all agents agreed (round 1)
+
+P-004 | accepted | R2 | by Researcher
+Refine the structural outline of the 1,000-word brief to explicitly integrate GFW and FSI data as complementary lenses alongside the data limitations section, fulfilling the prompt's structural refinement goal.
+  History:
+  - R2 created (open): Created by Researcher in round 2
+  - R2 updated (accepted): accepted: all agents agreed (round 2)
+
+P-005 | accepted | R3->R4 | by Orchestrator
+Plan coverage gaps: the accepted plan does not yet explicitly address: R1 (Research annual tree loss versus replacement rates in India over the last...); R2 (An objective, academic research brief detailing nationwide tree loss and...); R6 (Geographic scope restricted to nationwide India); R7 (Timeframe restricted to the last decade)
+  History:
+  - R3 created (open): Added automatically from coverage check in round 3. Coverage gap part IDs: R1, R2, R6, R7
+  - R4 updated (accepted): Accepted by unanimous agent agreement and sign-off in Round 4, ensuring explicit mapping to requirements R1, R2, R6, and R7.
+
+P-006 | accepted | R6 | by Researcher
+Structure the 1,000-word brief into three tight sections: (1) Official FSI biennial trends and legal definitions, (2) Satellite-based GFW gross loss and primary forest metrics [S-001], and (3) A concluding comparative synthesis explaining how commercial afforestation masks natural forest loss.
+  History:
+  - R6 created (open): Created by Researcher in round 6
+  - R6 updated (accepted): Accepted by all agents in cross-review as resolving data discrepancies and word-count constraints.

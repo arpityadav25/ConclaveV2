@@ -95,6 +95,21 @@ export function App() {
 
   const [activeRoute, setActiveRoute] = useState<NavRoute>('agents');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const expandBtnRef = useRef<HTMLButtonElement | null>(null);
+  const collapseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const sidebarToggledRef = useRef(false);
+
+  const handleToggleDesktopSidebar = useCallback(() => {
+    sidebarToggledRef.current = true;
+    setSidebarOpen((prev) => !prev);
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarToggledRef.current) return;
+    const target = sidebarOpen ? collapseBtnRef.current : expandBtnRef.current;
+    target?.focus({ preventScroll: true });
+  }, [sidebarOpen]);
 
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
@@ -141,11 +156,12 @@ export function App() {
     }
     root.dataset.glass = appearance.glassFinish;
     root.dataset.tilt = appearance.tiltEnabled ? 'on' : 'off';
+    root.dataset.cursorGlow = appearance.cursorGlow ? 'on' : 'off';
     const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute('content', getThemeColorForScheme(appearance.colorScheme, theme));
     }
-  }, [theme, appearance.colorScheme, appearance.iconStyle, appearance.glassFinish, appearance.tiltEnabled]);
+  }, [theme, appearance.colorScheme, appearance.iconStyle, appearance.glassFinish, appearance.tiltEnabled, appearance.cursorGlow]);
 
   const refreshWorkspace = useCallback(async (preferredProjectId?: string | null) => {
     const [
@@ -500,7 +516,29 @@ export function App() {
         collabActive={collabActive}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        desktopOpen={sidebarOpen}
+        onToggleDesktop={handleToggleDesktopSidebar}
+        collapseButtonRef={collapseBtnRef}
       />
+
+      <button
+        ref={expandBtnRef}
+        type="button"
+        onClick={handleToggleDesktopSidebar}
+        aria-label="Expand sidebar"
+        aria-expanded={sidebarOpen}
+        aria-controls="workspace-sidebar"
+        aria-hidden={sidebarOpen}
+        tabIndex={sidebarOpen ? -1 : 0}
+        title="Expand sidebar"
+        className={`glass-panel ui-text-secondary fixed top-[max(1rem,env(safe-area-inset-top))] left-[max(0.875rem,env(safe-area-inset-left))] z-30 hidden h-9 w-9 items-center justify-center rounded-xl shadow-sm transition-[opacity,transform,background-color,color] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)] active:scale-95 motion-reduce:transition-none md:flex ${
+          sidebarOpen
+            ? 'pointer-events-none -translate-x-2 opacity-0'
+            : 'translate-x-0 opacity-100'
+        }`}
+      >
+        <Menu className="h-4 w-4" />
+      </button>
 
       <div className="relative z-10 flex min-w-0 flex-1 flex-col">
         {/* Mobile header bar */}
@@ -520,7 +558,11 @@ export function App() {
           <span className="w-10" aria-hidden="true" />
         </header>
 
-        <main className="flex-1 px-3.5 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] sm:px-8 sm:py-8">
+        <main
+          className={`flex-1 px-3.5 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] transition-[padding] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none sm:px-8 sm:py-8 ${
+            sidebarOpen ? '' : 'md:pl-[max(4rem,calc(env(safe-area-inset-left)+3.5rem))]'
+          }`}
+        >
           <Suspense
             fallback={
               <div className="flex min-h-[40vh] items-center justify-center">

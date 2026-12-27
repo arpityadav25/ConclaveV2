@@ -524,14 +524,72 @@ function resolveConfiguredProviders(
   return { configuredServerProviders: configured, chosenProvider: 'wikipedia' };
 }
 
-function filterValidSearchResults(
+const LOW_TRUST_SEARCH_DOMAINS = [
+  'grokipedia.com',
+  'everipedia.org',
+  'wikitia.com',
+  'fandom.com',
+  'wikihow.com',
+  'answers.com',
+  'ask.com',
+  'ehow.com',
+  'buzzle.com',
+];
+
+const HIGH_TRUST_SEARCH_DOMAINS = [
+  'un.org',
+  'ipcc.ch',
+  'fao.org',
+  'worldbank.org',
+  'who.int',
+  'globalforestwatch.org',
+  'nature.com',
+  'science.org',
+  'oecd.org',
+  'imf.org',
+  'iea.org',
+  'wmo.int',
+  'arxiv.org',
+  'doi.org',
+  'pubmed.ncbi.nlm.nih.gov',
+];
+
+function hostMatchesDomain(hostname: string, domain: string): boolean {
+  return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
+export function scoreSearchResultDomain(url: URL): number {
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.toLowerCase();
+  if (LOW_TRUST_SEARCH_DOMAINS.some((d) => hostMatchesDomain(host, d))) {
+    return -2;
+  }
+  const isOfficialTld =
+    host.endsWith('.gov') ||
+    /\.gov\.[a-z]{2,3}$/.test(host) ||
+    host.endsWith('.nic.in') ||
+    host.endsWith('.mil') ||
+    host.endsWith('.edu') ||
+    /\.edu\.[a-z]{2,3}$/.test(host) ||
+    /\.ac\.[a-z]{2,3}$/.test(host) ||
+    host.endsWith('.int');
+  if (isOfficialTld || HIGH_TRUST_SEARCH_DOMAINS.some((d) => hostMatchesDomain(host, d))) {
+    return 2;
+  }
+  if (host.endsWith('.org') || /\.org\.[a-z]{2,3}$/.test(host) || path.endsWith('.pdf')) {
+    return 1;
+  }
+  return 0;
+}
+
+export function filterValidSearchResults(
   rawResults: Array<{ title?: unknown; url?: unknown; snippet?: unknown }>,
   maxResults: number
 ): NormalizedSearchResult[] {
-  const out: NormalizedSearchResult[] = [];
+  const ranked: Array<{ result: NormalizedSearchResult; score: number; index: number }> = [];
   const seenUrls = new Set<string>();
-  for (const item of rawResults) {
-    if (out.length >= maxResults) break;
+  for (let i = 0; i < rawResults.length; i++) {
+    const item = rawResults[i];
     const urlCheck = validatePublicHttpsUrl(item.url);
     if (!urlCheck.ok) continue;
     const normalizedUrl = urlCheck.url.toString();
@@ -540,9 +598,14 @@ function filterValidSearchResults(
     const title = normalizeSnippet(String(item.title ?? urlCheck.url.hostname), 160) || urlCheck.url.hostname;
     const snippet = normalizeSnippet(String(item.snippet ?? ''), 420);
     if (!snippet && !title) continue;
-    out.push({ title, url: normalizedUrl, snippet, domain: urlCheck.url.hostname });
+    ranked.push({
+      result: { title, url: normalizedUrl, snippet, domain: urlCheck.url.hostname },
+      score: scoreSearchResultDomain(urlCheck.url),
+      index: i,
+    });
   }
-  return out;
+  ranked.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
+  return ranked.slice(0, maxResults).map((entry) => entry.result);
 }
 
 async function runProviderSearch(
@@ -557,6 +620,7 @@ async function runProviderSearch(
   }
 ): Promise<{ provider: string; results: NormalizedSearchResult[] }> {
   const { apiKey, cseId, resolveHost, requestFn } = options;
+  const fetchCount = Math.min(10, Math.max(maxResults, maxResults + 3));
 
   if (provider === 'tavily') {
     if (!apiKey) throw new Error('Tavily API key is required for Tavily search.');
@@ -567,7 +631,7 @@ async function runProviderSearch(
         api_key: apiKey,
         query,
         search_depth: 'basic',
-        max_results: maxResults,
+        max_results: fetchCount,
         include_answer: false,
       }),
       maxBytes: MAX_API_JSON_BYTES,
@@ -592,7 +656,7 @@ async function runProviderSearch(
     if (!apiKey) throw new Error('Brave Search API key is required for Brave search.');
     const url = new URL('https://api.search.brave.com/res/v1/web/search');
     url.searchParams.set('q', query);
-    url.searchParams.set('count', String(maxResults));
+    url.searchParams.set('count', String(fetchCount));
     const res = await fetchPinnedHttps(url, {
       method: 'GET',
       headers: {
@@ -628,7 +692,7 @@ async function runProviderSearch(
         Accept: 'application/json',
         'X-API-KEY': apiKey,
       },
-      body: JSON.stringify({ q: query, num: maxResults }),
+      body: JSON.stringify({ q: query, num: fetchCount }),
       maxBytes: MAX_API_JSON_BYTES,
       allowRedirects: false,
       resolveHost,
@@ -657,7 +721,7 @@ async function runProviderSearch(
     url.searchParams.set('key', apiKey);
     url.searchParams.set('cx', cseId);
     url.searchParams.set('q', query);
-    url.searchParams.set('num', String(maxResults));
+    url.searchParams.set('num', String(fetchCount));
     const res = await fetchPinnedHttps(url, {
       method: 'GET',
       headers: { Accept: 'application/json' },
@@ -737,7 +801,7 @@ async function runProviderSearch(
   wikiUrl.searchParams.set('action', 'query');
   wikiUrl.searchParams.set('list', 'search');
   wikiUrl.searchParams.set('srsearch', query);
-  wikiUrl.searchParams.set('srlimit', String(maxResults));
+  wikiUrl.searchParams.set('srlimit', String(fetchCount));
   wikiUrl.searchParams.set('format', 'json');
   wikiUrl.searchParams.set('utf8', '1');
   const wikiRes = await fetchPinnedHttps(wikiUrl, {

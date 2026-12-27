@@ -279,27 +279,66 @@ export function buildClaimsAuditContext(
     wrapUntrustedData(
       '3. Deterministic Scanner Candidates (anchors)',
       formattedCandidates || 'No automated scanner candidates detected.'
-    ),
-    ...(hasSources
-      ? [
-          wrapUntrustedData(
-            '4. Verified Research Sources (retrieved via web search)',
-            formatResearchSourcesForContext(input.verifiedSources!, 12)
-          ),
-        ]
-      : []),
-    researchMode
-      ? 'Do not flag values, budgets, places, dates, or targets copied directly from Approved Requirements. Compare factual statements against Verified Research Sources if supplied and never invent URLs outside them. Return JSON only: { "items": [...], "verified_claims": [...], "summary": "..." }.'
-      : 'Do not flag values, budgets, places, dates, or targets copied directly from Approved Requirements. Remember: you cannot browse or verify external sources. Return JSON only: { "items": [...], "summary": "..." }.'
+    )
   );
+  const baseSections = [...sections];
+  const trailingInstruction = researchMode
+    ? 'Do not flag values, budgets, places, dates, or targets copied directly from Approved Requirements. Compare factual statements against Verified Research Sources if supplied and never invent URLs outside them. Return JSON only: { "items": [...], "verified_claims": [...], "summary": "..." }.'
+    : 'Do not flag values, budgets, places, dates, or targets copied directly from Approved Requirements. Remember: you cannot browse or verify external sources. Return JSON only: { "items": [...], "summary": "..." }.';
 
-  const userContent = sections.join('\n\n');
-  const estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
   const safeWindow =
     Number.isFinite(input.contextWindow) && input.contextWindow > 0
       ? input.contextWindow
       : 16_000;
   const budgetTokens = Math.floor(safeWindow * 0.85);
+
+  const sourceCaps = hasSources
+    ? Array.from(
+        new Set(
+          [Math.min(30, input.verifiedSources!.length), 18, 12, 6].map((n) =>
+            Math.min(n, input.verifiedSources!.length)
+          )
+        )
+      )
+    : [0];
+
+  const selectSourcesForAuditCap = (
+    sources: ReadonlyArray<ResearchSourceRecord>,
+    cap: number
+  ): ReadonlyArray<ResearchSourceRecord> => {
+    if (sources.length <= cap) return sources;
+    const runSources = sources.filter((s) => s.source_origin !== 'claims_audit');
+    const auditSources = sources.filter((s) => s.source_origin === 'claims_audit');
+    if (runSources.length === 0 || auditSources.length === 0) {
+      return sources.slice(-cap);
+    }
+    const maxRun = Math.min(runSources.length, Math.max(1, Math.ceil(cap / 2)));
+    const keptRun = runSources.slice(0, maxRun);
+    const remaining = cap - keptRun.length;
+    const keptAudit = remaining > 0 ? auditSources.slice(-remaining) : [];
+    const keptIds = new Set([...keptRun, ...keptAudit].map((s) => s.id));
+    return sources.filter((s) => keptIds.has(s.id)).slice(0, cap);
+  };
+
+  let userContent = '';
+  let estimated = 0;
+  for (const cap of sourceCaps) {
+    const attemptSections = [...baseSections];
+    if (hasSources && cap > 0) {
+      const selectedSources = selectSourcesForAuditCap(input.verifiedSources!, cap);
+      attemptSections.push(
+        wrapUntrustedData(
+          '4. Verified Research Sources (retrieved via web search)',
+          formatResearchSourcesForContext(selectedSources, selectedSources.length)
+        )
+      );
+    }
+    attemptSections.push(trailingInstruction);
+    userContent = attemptSections.join('\n\n');
+    estimated = estimateTokens(systemPrompt) + estimateTokens(userContent) + 16;
+    if (estimated <= budgetTokens) break;
+  }
+
   if (estimated > budgetTokens) {
     return {
       ok: false,
@@ -318,6 +357,75 @@ export function buildClaimsAuditContext(
     scannerCandidatesCount: candidates.length,
     estimatedTokens: estimated,
   };
+}
+
+const CLAIM_QUERY_STOPWORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'between', 'both', 'but', 'by',
+  'can', 'could', 'did', 'do', 'does', 'during', 'each', 'for', 'from', 'had', 'has', 'have',
+  'having', 'here', 'how', 'however', 'in', 'into', 'is', 'it', 'its', 'may', 'might', 'more',
+  'moreover', 'most', 'must', 'no', 'not', 'of', 'on', 'only', 'or', 'other', 'our', 'over',
+  'per', 'should', 'since', 'so', 'some', 'such', 'than', 'that', 'the', 'their', 'them',
+  'then', 'there', 'therefore', 'these', 'they', 'this', 'those', 'through', 'thus', 'to',
+  'under', 'until', 'up', 'very', 'was', 'we', 'were', 'what', 'when', 'where', 'which',
+  'while', 'who', 'will', 'with', 'within', 'without', 'would', 'according', 'also', 'note',
+  'report', 'reported', 'reports', 'shows', 'show', 'shown', 'state', 'stated', 'states',
+  'approximately', 'roughly', 'nearly', 'about', 'around', 'using', 'used', 'based',
+]);
+
+export function buildClaimVerificationQuery(sentence: string): string {
+  const cleaned = sentence
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\[(?:S-\d+|ref-\d+|\d+)\]/gi, ' ')
+    .replace(/(\d),(?=\d)/g, '$1')
+    .replace(/['’]s\b/gi, '')
+    .replace(/[`*_#<>|]+/g, ' ')
+    .replace(/[^\w\s.%/-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+
+  const rawTokens = cleaned
+    .split(' ')
+    .map((t) => t.replace(/^[-./]+|[-./]+$/g, ''))
+    .filter((t) => t.length > 0);
+
+  const candidates: Array<{ token: string; lower: string; index: number; score: number }> = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < rawTokens.length; i++) {
+    const token = rawTokens[i];
+    const lower = token.toLowerCase();
+    if (seen.has(lower)) continue;
+    if (CLAIM_QUERY_STOPWORDS.has(lower)) continue;
+    if (token.length === 1 && !/\d/.test(token)) continue;
+    seen.add(lower);
+
+    let score = 1;
+    if (/\d/.test(token)) score += 3;
+    if (/^[A-Z]{2,}(?:-\d+)?$/.test(token)) score += 3;
+    else if (i > 0 && /^[A-Z][a-z]/.test(token)) score += 2;
+    else if (i === 0 && /^[A-Z][a-z]/.test(token)) score += 1;
+    if (token.length >= 6) score += 1;
+    candidates.push({ token, lower, index: i, score });
+  }
+
+  if (candidates.length < 2) {
+    return cleaned.slice(0, 120).trim();
+  }
+
+  const MAX_TOKENS = 12;
+  const MAX_CHARS = 120;
+  const picked = [...candidates]
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+    .slice(0, MAX_TOKENS)
+    .sort((a, b) => a.index - b.index);
+
+  let query = '';
+  for (const item of picked) {
+    const next = query ? `${query} ${item.token}` : item.token;
+    if (next.length > MAX_CHARS) break;
+    query = next;
+  }
+  return query || cleaned.slice(0, MAX_CHARS).trim();
 }
 
 export type ParseClaimsAuditResult =
@@ -658,6 +766,16 @@ export function formatClaimsAuditText(
         ? 'No remaining unverified or contradicted claims flagged.'
         : 'No concerns flagged. This is not verification.'
     );
+    const auditSources = audit.retrieved_sources ?? [];
+    if (auditSources.length > 0) {
+      lines.push('', `Sources checked (${auditSources.length}):`);
+      for (const s of auditSources) {
+        const safeTitle =
+          sanitizeModelOutput(s.title).replace(/\s+/g, ' ').trim() || s.domain || 'Source';
+        const safeUrl = sanitizeResearchUrl(s.url);
+        lines.push(safeUrl ? `- [${s.id}] ${safeTitle} (${safeUrl})` : `- [${s.id}] ${safeTitle}`);
+      }
+    }
     return lines.join('\n').trimEnd();
   }
 
@@ -674,6 +792,16 @@ export function formatClaimsAuditText(
     if (item.source_url) lines.push(`Source: ${item.source_url}`);
     lines.push(`Fix: ${item.suggested_fix}`);
     lines.push('');
+  }
+  const auditSources = audit.retrieved_sources ?? [];
+  if (auditSources.length > 0) {
+    lines.push(`Sources checked (${auditSources.length}):`);
+    for (const s of auditSources) {
+      const safeTitle =
+        sanitizeModelOutput(s.title).replace(/\s+/g, ' ').trim() || s.domain || 'Source';
+      const safeUrl = sanitizeResearchUrl(s.url);
+      lines.push(safeUrl ? `- [${s.id}] ${safeTitle} (${safeUrl})` : `- [${s.id}] ${safeTitle}`);
+    }
   }
   return lines.join('\n').trimEnd();
 }
@@ -737,6 +865,12 @@ export async function runClaimsAudit(
 
     const persistAudit = async (audit: ClaimsAuditResult): Promise<ClaimsAuditResult> => {
       let saved = false;
+      const runSources = runState?.research_sources ?? [];
+      const seenSourceIds = new Set(runSources.map((s) => s.id));
+      const combinedSources = [
+        ...runSources,
+        ...(audit.retrieved_sources ?? []).filter((s) => !seenSourceIds.has(s.id)),
+      ];
       await db.transaction('rw', [db.final_outputs], async () => {
         const latest = await db.final_outputs.get(finalOutputId);
         if (latest && latest.project_id === projectId) {
@@ -744,7 +878,7 @@ export async function runClaimsAudit(
             ledger,
             rounds,
             requiredLenses: runState ? getRunRequiredLenses(runState) : [],
-            researchSources: runState?.research_sources,
+            researchSources: combinedSources,
             verifiedClaims: audit.verified_claims,
           });
           const updated: FinalOutputRecord = {
@@ -840,7 +974,9 @@ export async function runClaimsAudit(
             : null) ?? null;
 
     const useWebResearch = options.useWebResearch ?? Boolean(runState.research_enabled);
-    let verifiedSources: ResearchSourceRecord[] = [...(runState.research_sources ?? [])];
+    const initialRunSources = runState.research_sources ?? [];
+    const initialRunSourceIds = new Set(initialRunSources.map((s) => s.id));
+    let verifiedSources: ResearchSourceRecord[] = [...initialRunSources];
     let auditSearchesUsed = 0;
     let auditResearchProvider: string | undefined;
 
@@ -849,11 +985,7 @@ export async function runClaimsAudit(
       const searchQueries: string[] = [];
       const seenQueries = new Set<string>();
       for (const cand of scanCandidates) {
-        const cleanQuery = cand.sentence
-          .replace(/[^\w\s.%/-]+/g, ' ')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 120);
+        const cleanQuery = buildClaimVerificationQuery(cand.sentence);
         if (!cleanQuery || seenQueries.has(cleanQuery.toLowerCase())) continue;
         seenQueries.add(cleanQuery.toLowerCase());
         searchQueries.push(cleanQuery);
@@ -886,7 +1018,7 @@ export async function runClaimsAudit(
             roundNumber: runState.current_round || null,
             startingIndex: verifiedSources.length + 1,
             now: nowFn(),
-          });
+          }).map((s) => ({ ...s, source_origin: 'claims_audit' as const }));
           auditSearchesUsed = reqs.length;
           auditResearchProvider = 'test_standin';
           verifiedSources = deduplicateAndAssignSourceIds(verifiedSources, generated);
@@ -909,7 +1041,11 @@ export async function runClaimsAudit(
               auditResearchProvider = res.provider;
             }
             if (res.ok && res.sources.length > 0) {
-              verifiedSources = deduplicateAndAssignSourceIds(verifiedSources, res.sources);
+              const taggedSources = res.sources.map((s) => ({
+                ...s,
+                source_origin: 'claims_audit' as const,
+              }));
+              verifiedSources = deduplicateAndAssignSourceIds(verifiedSources, taggedSources);
             } else if (!res.ok && res.error) {
               lastSearchError = res.error;
               const errKind = res.errorKind ?? classifyResearchErrorKind(res.error);
@@ -951,6 +1087,9 @@ export async function runClaimsAudit(
       }
     }
 
+    const auditRetrievedSources = verifiedSources.filter(
+      (s) => !initialRunSourceIds.has(s.id)
+    );
     const researchActuallyUsed = useWebResearch && verifiedSources.length > 0;
 
     const effectiveDeps: CallAgentModelDeps = testMode && !deps.callAgentModelDeps?.invokeModel
@@ -1148,6 +1287,7 @@ export async function runClaimsAudit(
           ...(researchActuallyUsed ? { research_used: true } : {}),
           ...(auditSearchesUsed > 0 ? { searches_used: auditSearchesUsed } : {}),
           ...(auditResearchProvider ? { provider: auditResearchProvider } : {}),
+          ...(auditRetrievedSources.length > 0 ? { retrieved_sources: auditRetrievedSources } : {}),
           summary: parsed.summary,
           tokens_in: totalTokensIn,
           tokens_out: totalTokensOut,
@@ -1181,6 +1321,7 @@ export async function runClaimsAudit(
       }),
       ...(auditSearchesUsed > 0 ? { searches_used: auditSearchesUsed } : {}),
       ...(auditResearchProvider ? { provider: auditResearchProvider } : {}),
+      ...(auditRetrievedSources.length > 0 ? { retrieved_sources: auditRetrievedSources } : {}),
       tokens_in: totalTokensIn,
       tokens_out: totalTokensOut,
       ...(totalTokensThinking > 0 ? { tokens_thinking: totalTokensThinking } : {}),

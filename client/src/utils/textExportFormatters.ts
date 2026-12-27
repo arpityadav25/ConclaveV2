@@ -11,6 +11,7 @@ import type {
 import {
   getFinalOutputMode,
   getFinalOutputPartLabels,
+  resolveCitedSourcesForExport,
 } from '@/engine/finalOutputLogic';
 import {
   getOpenAuthorObjectionIdsForRound,
@@ -23,6 +24,7 @@ import {
   selectLatestSubstantiveSummaryRound,
 } from '@/engine/focusedPass';
 import { formatRoundProgressLine } from '@/engine/progress';
+import { sanitizeResearchUrl } from '@/engine/research';
 import { hasFinalOutputRequirement } from '@/orchestrator/requirementsLogic';
 import type { DiscussionMessageGroup } from '@/engine/runStore';
 import { sanitizeModelOutput } from '@/engine/untrusted';
@@ -68,6 +70,23 @@ export function formatFinalPlanSectionPlainText(
   const mode = getFinalOutputMode(record);
   const partLabel = getFinalOutputPartLabels(mode)[part];
   const modelUsed = record.source.models_used[part];
+  const citedSources = resolveCitedSourcesForExport(record, content);
+  const referencesBlock =
+    citedSources.length > 0
+      ? [
+          '',
+          '----------------------------------------',
+          '',
+          heading('References', 2),
+          '',
+          ...citedSources.map((s) => {
+            const safeTitle =
+              sanitizeModelOutput(s.title).replace(/\s+/g, ' ').trim() || s.domain || 'Source';
+            const safeUrl = sanitizeResearchUrl(s.url);
+            return safeUrl ? `- [${s.id}] ${safeTitle} (${safeUrl})` : `- [${s.id}] ${safeTitle}`;
+          }),
+        ]
+      : [];
   const header = [
     heading(`${projectName} - ${partLabel} (v${record.version})`, 1),
     '',
@@ -78,6 +97,7 @@ export function formatFinalPlanSectionPlainText(
     '----------------------------------------',
     '',
     markdownToPlainText(content).trimEnd(),
+    ...referencesBlock,
   ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''));
   return finalizeLines(header);
 }
@@ -312,15 +332,25 @@ export function formatDiscussionPlainText(
       : (options.rounds ?? []).flatMap((r) => r.research_sources ?? []);
 
   if (retrievedSources.length > 0) {
+    const cleanInline = (val: string): string =>
+      sanitizeModelOutput(val).replace(/\s+/g, ' ').trim();
     lines.push('', heading('Sources retrieved', 2));
     for (const s of retrievedSources) {
-      const meta: string[] = [s.id];
-      if (typeof s.round === 'number') meta.push(`Round ${s.round}`);
-      if (s.requested_by_name) meta.push(`by ${s.requested_by_name}`);
-      lines.push('', `[${meta.join(' | ')}] ${sanitizeModelOutput(s.title || s.domain || 'Source')}`);
-      lines.push(`URL: ${s.url}`);
+      const meta: string[] = [cleanInline(s.id)];
+      if (s.source_origin === 'claims_audit') {
+        meta.push('Claims audit');
+      } else if (typeof s.round === 'number') {
+        meta.push(`Round ${s.round}`);
+      }
+      if (s.requested_by_name) meta.push(`by ${cleanInline(s.requested_by_name)}`);
+      const safeTitle = cleanInline(s.title || s.domain || 'Source') || 'Source';
+      lines.push('', `[${meta.join(' | ')}] ${safeTitle}`);
+      const safeUrl = sanitizeResearchUrl(s.url);
+      if (safeUrl) {
+        lines.push(`URL: ${safeUrl}`);
+      }
       if (s.query) {
-        lines.push(`Query: ${sanitizeModelOutput(s.query)}`);
+        lines.push(`Query: ${cleanInline(s.query)}`);
       }
     }
   }

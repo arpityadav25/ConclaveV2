@@ -4,6 +4,7 @@ import {
   Cpu,
   FileCheck2,
   GitBranch,
+  Menu,
   MessageSquare,
   Moon,
   Palette,
@@ -48,6 +49,9 @@ interface SidebarProps {
   collabActive?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  desktopOpen?: boolean;
+  onToggleDesktop?: () => void;
+  collapseButtonRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
 const NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -78,6 +82,9 @@ export function Sidebar({
   collabActive = false,
   mobileOpen,
   onCloseMobile,
+  desktopOpen = true,
+  onToggleDesktop,
+  collapseButtonRef,
 }: SidebarProps) {
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -177,6 +184,20 @@ export function Sidebar({
             </span>
           )}
         </div>
+        {onToggleDesktop && (
+          <button
+            ref={collapseButtonRef}
+            type="button"
+            onClick={onToggleDesktop}
+            aria-label="Collapse sidebar"
+            aria-expanded={desktopOpen}
+            aria-controls="workspace-sidebar"
+            title="Collapse sidebar"
+            className="btn-ghost hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl md:flex"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+        )}
         <button
           type="button"
           onClick={onCloseMobile}
@@ -405,7 +426,24 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="relative z-10 hidden md:block md:h-dvh md:sticky md:top-0">{sidebarBody}</aside>
+      <aside
+        id="workspace-sidebar"
+        aria-hidden={!desktopOpen}
+        inert={!desktopOpen ? true : undefined}
+        className={`relative z-10 hidden shrink-0 overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none md:block md:h-dvh md:sticky md:top-0 ${
+          desktopOpen ? 'md:w-64' : 'md:w-0'
+        }`}
+      >
+        <div
+          className={`h-full w-64 transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+            desktopOpen
+              ? 'translate-x-0 opacity-100'
+              : 'pointer-events-none -translate-x-full opacity-0'
+          }`}
+        >
+          {sidebarBody}
+        </div>
+      </aside>
       {drawerRendered && (
         <div className="fixed inset-0 z-40 flex md:hidden">
           <div
