@@ -15,10 +15,11 @@ import {
   Trash2,
   Users,
   X,
-} from 'lucide-react';
+} from '@/components/icons';
 import type { ProjectRecord } from '@/db/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LoadingButton } from './Loading';
+import { BrandMark } from './BrandMark';
 
 export type NavRoute =
   | 'chat'
@@ -44,6 +45,7 @@ interface SidebarProps {
   lastExportAt: string | null;
   storagePersisted: boolean | null;
   collabTestMode?: boolean;
+  collabActive?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -73,6 +75,7 @@ export function Sidebar({
   lastExportAt,
   storagePersisted,
   collabTestMode = false,
+  collabActive = false,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
@@ -157,11 +160,14 @@ export function Sidebar({
   const sidebarBody = (
     <div className="glass-sidebar flex h-full w-[min(17.5rem,84vw)] md:w-64 flex-col border-r pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
       {/* Brand header */}
-      <div className="glass-divider flex min-h-14 items-center justify-between gap-2 border-b px-4 py-3">
+      <div className="glass-divider flex min-h-14 items-center justify-between gap-2 border-b px-3.5 py-3">
         <div className="flex min-w-0 flex-col">
-          <span className="brand-wordmark whitespace-nowrap text-xl leading-none">
-            Conclave
-          </span>
+          <div className="brand-lockup flex min-w-0 items-center gap-2">
+            <BrandMark size="xs" busy={collabActive} />
+            <span className="brand-wordmark whitespace-nowrap text-[0.9375rem] leading-none">
+              Conclave
+            </span>
+          </div>
           {collabTestMode && (
             <span
               data-testid="sidebar-test-mode-badge"

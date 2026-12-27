@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -130,7 +131,7 @@ export function Modal({
 
   if (!rendered) return null;
 
-  return (
+  const modalContent = (
     <div
       className={`${backdropClassName} ${closing ? 'animate-backdrop-out pointer-events-none' : 'animate-backdrop-in'}`}
       role="dialog"
@@ -152,4 +153,10 @@ export function Modal({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+
+  return modalContent;
 }

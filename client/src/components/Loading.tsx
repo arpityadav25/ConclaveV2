@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { X } from '@/components/icons';
 import {
   STILL_WORKING_DELAY_MS,
   formatStillWorkingLabel,

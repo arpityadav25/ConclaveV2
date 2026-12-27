@@ -10,7 +10,7 @@ import {
   RotateCcw,
   Trash2,
   Upload,
-} from 'lucide-react';
+} from '@/components/icons';
 import { DEFAULT_AGENT_RULES, DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
 import { SETTING_KEYS, getSetting, setSetting } from '@/db';
 import {
@@ -39,6 +39,7 @@ import {
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadingButton } from '@/components/Loading';
 import { ProjectMemoryCard } from '@/components/ProjectMemoryCard';
+import { TiltCard } from '@/components/TiltCard';
 
 interface SettingsPageProps {
   activeProjectId: string | null;
@@ -534,7 +535,7 @@ export function SettingsPage({
       )}
 
       {/* Orchestrator Instructions */}
-      <section className="glass-panel space-y-3 rounded-2xl p-5">
+      <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel space-y-3 rounded-2xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="ui-text text-base font-semibold">Orchestrator instructions</h2>
@@ -575,10 +576,10 @@ export function SettingsPage({
             Save instructions
           </LoadingButton>
         </div>
-      </section>
+      </TiltCard>
 
       {/* Shared Team Rules */}
-      <section className="glass-panel space-y-3 rounded-2xl p-5">
+      <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel space-y-3 rounded-2xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="ui-text text-base font-semibold">Shared team guidelines</h2>
@@ -619,10 +620,10 @@ export function SettingsPage({
             Save guidelines
           </LoadingButton>
         </div>
-      </section>
+      </TiltCard>
 
       {/* Server Access & Storage */}
-      <section className="glass-panel space-y-5 rounded-2xl p-5">
+      <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel space-y-5 rounded-2xl p-5">
         <h2 className="ui-text text-base font-semibold">Connection &amp; storage</h2>
 
         <div className="space-y-3">
@@ -733,10 +734,10 @@ export function SettingsPage({
             </div>
           )}
         </div>
-      </section>
+      </TiltCard>
 
       {/* Chat History & Storage */}
-      <section className="glass-panel space-y-4 rounded-2xl p-5">
+      <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel space-y-4 rounded-2xl p-5">
         <div>
           <h2 className="ui-text text-base font-semibold">Chat history &amp; cleanup</h2>
           <p className="ui-text-muted mt-1 text-xs">
@@ -780,10 +781,10 @@ export function SettingsPage({
             <span>Clear all chats</span>
           </button>
         </div>
-      </section>
+      </TiltCard>
 
       {/* Practice / Test mode */}
-      <section className="glass-panel space-y-3 rounded-2xl p-5">
+      <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel space-y-3 rounded-2xl p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="max-w-xl">
             <h2 className="ui-text text-base font-semibold">Practice mode</h2>
@@ -825,10 +826,10 @@ export function SettingsPage({
             <span>Test mode (no API calls)</span>
           </label>
         </div>
-      </section>
+      </TiltCard>
 
       {/* Web Research & Search Backend */}
-      <section className="glass-panel space-y-4 rounded-2xl p-5">
+      <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel space-y-4 rounded-2xl p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="ui-text inline-flex items-center gap-2 text-base font-semibold">
@@ -961,7 +962,7 @@ export function SettingsPage({
             )}
           </form>
         )}
-      </section>
+      </TiltCard>
 
       {activeProjectId && (
         <ProjectMemoryCard
@@ -972,7 +973,7 @@ export function SettingsPage({
       )}
 
       {/* Backup & Restore */}
-      <section className="glass-panel space-y-4 rounded-2xl p-5">
+      <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel space-y-4 rounded-2xl p-5">
         <div>
           <h2 className="ui-text text-base font-semibold">Backup &amp; restore</h2>
           <p className="ui-text-muted mt-1 text-xs">
@@ -1056,7 +1057,7 @@ export function SettingsPage({
             </ul>
           </div>
         )}
-      </section>
+      </TiltCard>
 
       <ConfirmDialog
         open={clearScope !== null}

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { KeyRound, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { KeyRound, Plus, RefreshCw, Trash2, X } from '@/components/icons';
 import type { ModelRecord, ProviderType } from '@/db/types';
 import {
   PROVIDER_PRESETS,
@@ -560,7 +560,10 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
       )}
 
       {formOpen && (
-        <section
+        <TiltCard
+          as="section"
+          maxTilt={3.5}
+          flattenOnFocus
           aria-label="Add model form"
           className="glass-panel rounded-2xl p-5 sm:p-6"
         >
@@ -859,12 +862,12 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
               </button>
             </div>
           </form>
-        </section>
+        </TiltCard>
       )}
 
       {/* Registry list */}
       {models.length === 0 ? (
-        <div className="glass-panel rounded-2xl border-dashed p-10 text-center">
+        <TiltCard className="glass-panel rounded-2xl border-dashed p-10 text-center">
           <p className="text-sm font-medium ui-text">
             No models added yet
           </p>
@@ -880,7 +883,7 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
               Add your first model
             </button>
           )}
-        </div>
+        </TiltCard>
       ) : (
         <div className="space-y-3">
           {models.map((model) => {

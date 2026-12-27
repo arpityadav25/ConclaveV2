@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Send, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Send, Trash2, X } from '@/components/icons';
 import type {
   AgentRecord,
   AgentResearchPermission,
@@ -832,7 +832,7 @@ export function AgentsPage({
 
   if (!project) {
     return (
-      <div className="glass-panel mx-auto max-w-lg rounded-2xl p-10 text-center">
+      <TiltCard maxTilt={4} flattenOnFocus className="glass-panel mx-auto max-w-lg rounded-2xl p-10 text-center">
         <h1 className="text-xl font-semibold ui-text">
           Create your first project
         </h1>
@@ -871,7 +871,7 @@ export function AgentsPage({
             Create project
           </LoadingButton>
         </form>
-      </div>
+      </TiltCard>
     );
   }
 
@@ -1062,9 +1062,9 @@ export function AgentsPage({
         </div>
 
         {specialistAgents.length === 0 ? (
-          <div className="glass-panel rounded-2xl border-dashed p-8 text-center text-sm ui-text-muted">
+          <TiltCard maxTilt={4.5} className="glass-panel rounded-2xl border-dashed p-8 text-center text-sm ui-text-muted">
             No team agents yet. Click &ldquo;Add agent&rdquo; to create one.
-          </div>
+          </TiltCard>
         ) : (
           specialistAgents.map((agent) => (
             <SlotCard

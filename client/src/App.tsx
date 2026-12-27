@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { Menu } from 'lucide-react';
+import { IconStyleProvider, Menu } from '@/components/icons';
+import { TiltCard } from '@/components/TiltCard';
 import { DEFAULT_AGENT_RULES, DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
 import { SETTING_KEYS, getSetting, setSetting } from '@/db';
 import { ensureDatabaseSeeded } from '@/db/seed';
@@ -38,14 +39,18 @@ import { Sidebar, type NavRoute } from '@/components/Sidebar';
 import { LoadingBlock, Spinner } from '@/components/Loading';
 import { UnlockScreen } from '@/components/UnlockScreen';
 import { AmbientCursorGlow } from '@/components/AmbientCursorGlow';
+import { BrandMark } from '@/components/BrandMark';
 import { BackgroundAnimation } from '@/components/BackgroundAnimation';
 import {
+  getThemeColorForScheme,
   loadAppearanceFromStorage,
   normalizeAppearance,
   parseAppearance,
+  resolveThemeMode,
   saveAppearanceToStorage,
   serializeAppearance,
   type AppearanceSettings,
+  type ResolvedTheme,
 } from '@/utils/appearance';
 import { AgentsPage } from '@/pages/AgentsPage';
 import { humanizeErrorMessage } from '@/providers';
@@ -76,10 +81,14 @@ export function App() {
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
   const [authState, setAuthState] = useState<AuthSessionState | null>(null);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     loadAppearanceFromStorage()
   );
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+  const theme: ResolvedTheme = resolveThemeMode(appearance.themeMode, systemPrefersDark);
   const selectSeqRef = useRef(0);
   const lockCheckSeqRef = useRef(0);
   const activeProjectIdRef = useRef<string | null>(null);
@@ -98,23 +107,45 @@ export function App() {
   const [lastExportAt, setLastExportAt] = useState<string | null>(null);
   const [chatRetention, setChatRetention] = useState<ChatRetentionPolicy>('never');
   const [collabTestMode, setCollabTestModeState] = useState(false);
+  const [collabActive, setCollabActive] = useState(false);
   const [requirementsLocked, setRequirementsLocked] = useState(false);
   const [storagePersisted, setStoragePersisted] = useState<boolean | null>(null);
   const [chatPrefill, setChatPrefill] = useState<string | null>(null);
   const [focusReqVersionId, setFocusReqVersionId] = useState<string | null>(null);
 
-  const applyTheme = useCallback((next: 'dark' | 'light') => {
-    setTheme(next);
-    if (next === 'dark') {
-      document.documentElement.classList.add('dark');
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    setSystemPrefersDark(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
     } else {
-      document.documentElement.classList.remove('dark');
+      root.classList.remove('dark');
     }
+    if (appearance.colorScheme === 'default') {
+      root.removeAttribute('data-scheme');
+    } else {
+      root.dataset.scheme = appearance.colorScheme;
+    }
+    if (appearance.iconStyle === 'default') {
+      root.removeAttribute('data-icon-style');
+    } else {
+      root.dataset.iconStyle = appearance.iconStyle;
+    }
+    root.dataset.glass = appearance.glassFinish;
+    root.dataset.tilt = appearance.tiltEnabled ? 'on' : 'off';
     const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', next === 'dark' ? '#1b2735' : '#e5dbd0');
+      metaTheme.setAttribute('content', getThemeColorForScheme(appearance.colorScheme, theme));
     }
-  }, []);
+  }, [theme, appearance.colorScheme, appearance.iconStyle, appearance.glassFinish, appearance.tiltEnabled]);
 
   const refreshWorkspace = useCallback(async (preferredProjectId?: string | null) => {
     const [
@@ -228,11 +259,16 @@ export function App() {
         runAutoChatCleanup(),
       ]);
       if (!isCancelled()) {
-        applyTheme(savedTheme === 'light' ? 'light' : 'dark');
         if (savedAppearance) {
           const parsed = parseAppearance(savedAppearance);
           setAppearance(parsed);
           saveAppearanceToStorage(parsed);
+        } else if (savedTheme === 'light' || savedTheme === 'dark') {
+          setAppearance((prev) => {
+            const migrated = { ...prev, themeMode: savedTheme };
+            saveAppearanceToStorage(migrated);
+            return migrated;
+          });
         }
         setAuthState(session);
       }
@@ -257,7 +293,7 @@ export function App() {
     } finally {
       if (!isCancelled()) setBooting(false);
     }
-  }, [applyTheme, checkPersistentStorage, refreshWorkspace]);
+  }, [checkPersistentStorage, refreshWorkspace]);
 
   // Boot workspace, check server auth session, seed defaults, load local key store
   useEffect(() => {
@@ -281,20 +317,19 @@ export function App() {
     });
   }, []);
 
-  async function handleSetTheme(next: 'dark' | 'light') {
-    applyTheme(next);
-    await setSetting(SETTING_KEYS.THEME, next);
-  }
-
-  async function handleToggleTheme() {
-    await handleSetTheme(theme === 'dark' ? 'light' : 'dark');
-  }
-
   function handleChangeAppearance(next: AppearanceSettings) {
     const normalized = normalizeAppearance(next);
     setAppearance(normalized);
     saveAppearanceToStorage(normalized);
     void setSetting(SETTING_KEYS.APPEARANCE, serializeAppearance(normalized));
+    if (normalized.themeMode === 'dark' || normalized.themeMode === 'light') {
+      void setSetting(SETTING_KEYS.THEME, normalized.themeMode);
+    }
+  }
+
+  async function handleToggleTheme() {
+    const nextThemeMode: 'dark' | 'light' = theme === 'dark' ? 'light' : 'dark';
+    handleChangeAppearance({ ...appearance, themeMode: nextThemeMode });
   }
 
   const syncRequirementsLock = useCallback(async (projectId: string) => {
@@ -311,8 +346,10 @@ export function App() {
 
   useEffect(() => {
     activeProjectIdRef.current = activeProjectId;
+    setCollabActive(false);
     if (!activeProjectId) return;
-    return subscribeToProjectRun(activeProjectId, (_snapshot, changedStores) => {
+    return subscribeToProjectRun(activeProjectId, (snapshot, changedStores) => {
+      setCollabActive(Boolean(snapshot.active || snapshot.starting || snapshot.finalOutputActive));
       if (changedStores.includes('run_state') || changedStores.includes('workspace')) {
         void syncRequirementsLock(activeProjectId);
       }
@@ -368,64 +405,84 @@ export function App() {
 
   if (booting) {
     return (
-      <div
-        role="status"
-        aria-live="polite"
-        className="app-canvas flex min-h-dvh flex-col items-center justify-center gap-3 px-4 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-sm ui-text-muted"
-      >
-        <span className="brand-wordmark text-2xl sm:text-3xl">Conclave</span>
-        <div className="flex items-center gap-2 text-xs font-normal tracking-wider ui-text-secondary">
-          <Spinner size="sm" className="ui-text-accent" />
-          <span>Opening workspace...</span>
+      <IconStyleProvider style={appearance.iconStyle}>
+        <IconStyleFilters />
+        <div
+          role="status"
+          aria-live="polite"
+          className="app-canvas flex min-h-dvh flex-col items-center justify-center gap-3 px-4 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-sm ui-text-muted"
+        >
+          <div className="brand-lockup brand-enter flex flex-col items-center gap-3">
+            <BrandMark size="lg" busy />
+            <span className="brand-wordmark text-2xl sm:text-3xl">Conclave</span>
+          </div>
+          <div className="flex items-center gap-2 text-xs font-normal tracking-wider ui-text-secondary">
+            <Spinner size="sm" className="ui-text-accent" />
+            <span>Opening workspace...</span>
+          </div>
         </div>
-      </div>
+      </IconStyleProvider>
     );
   }
 
   if (bootError) {
     return (
-      <div className="app-canvas flex min-h-dvh flex-col items-center justify-center gap-4 px-6 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-center">
-        <span className="brand-wordmark text-2xl sm:text-3xl">Conclave</span>
-        <div className="glass-panel max-w-md space-y-3 rounded-2xl p-6">
-          <p className="text-sm ui-text">{bootError}</p>
-          <button
-            type="button"
-            onClick={() => void bootWorkspace(() => false)}
-            className="btn-primary rounded-xl px-4 py-2 text-xs"
-          >
-            Try again
-          </button>
+      <IconStyleProvider style={appearance.iconStyle}>
+        <IconStyleFilters />
+        <div className="app-canvas flex min-h-dvh flex-col items-center justify-center gap-4 px-6 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-center">
+          <div className="brand-lockup brand-enter flex flex-col items-center gap-3">
+            <BrandMark size="lg" />
+            <span className="brand-wordmark text-2xl sm:text-3xl">Conclave</span>
+          </div>
+          <TiltCard maxTilt={4} className="glass-panel max-w-md space-y-3 rounded-2xl p-6">
+            <p className="text-sm ui-text">{bootError}</p>
+            <button
+              type="button"
+              onClick={() => void bootWorkspace(() => false)}
+              className="btn-primary rounded-xl px-4 py-2 text-xs"
+            >
+              Try again
+            </button>
+          </TiltCard>
         </div>
-      </div>
+      </IconStyleProvider>
     );
   }
 
   if (!authState || !authState.authenticated) {
     return (
-      <UnlockScreen
-        tokenConfigured={authState?.tokenConfigured ?? true}
-        initialError={authState?.networkError ?? null}
-        onUnlocked={(next) => {
-          setAuthState(next);
-        }}
-      />
+      <IconStyleProvider style={appearance.iconStyle}>
+        <IconStyleFilters />
+        <UnlockScreen
+          tokenConfigured={authState?.tokenConfigured ?? true}
+          initialError={authState?.networkError ?? null}
+          onUnlocked={(next) => {
+            setAuthState(next);
+          }}
+        />
+      </IconStyleProvider>
     );
   }
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
   return (
+    <IconStyleProvider style={appearance.iconStyle}>
     <div
       className="app-canvas relative flex min-h-dvh"
       data-bg-animated={appearance.animation !== 'none' ? 'true' : undefined}
     >
+      <IconStyleFilters />
       <BackgroundAnimation
         theme={theme}
+        colorScheme={appearance.colorScheme}
         animation={appearance.animation}
         intensity={appearance.intensity}
         speed={appearance.speed}
+        interactive={appearance.interactive}
       />
       {appearance.cursorGlow && <AmbientCursorGlow userEnabled />}
+      {appearance.grain && <div className="film-grain-overlay" aria-hidden="true" />}
       <Sidebar
         activeRoute={activeRoute}
         onNavigate={setActiveRoute}
@@ -440,6 +497,7 @@ export function App() {
         lastExportAt={lastExportAt}
         storagePersisted={storagePersisted}
         collabTestMode={collabTestMode}
+        collabActive={collabActive}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -455,7 +513,10 @@ export function App() {
           >
             <Menu className="h-5 w-5" />
           </button>
-          <span className="brand-wordmark truncate text-base">Conclave</span>
+          <div className="brand-lockup flex min-w-0 items-center gap-2">
+            <BrandMark size="sm" busy={collabActive} />
+            <span className="brand-wordmark truncate text-base">Conclave</span>
+          </div>
           <span className="w-10" aria-hidden="true" />
         </header>
 
@@ -543,8 +604,7 @@ export function App() {
 
             {activeRoute === 'appearance' && (
               <AppearancePage
-                theme={theme}
-                onSetTheme={(next) => void handleSetTheme(next)}
+                resolvedTheme={theme}
                 appearance={appearance}
                 onChangeAppearance={handleChangeAppearance}
               />
@@ -575,6 +635,38 @@ export function App() {
         </main>
       </div>
     </div>
+    </IconStyleProvider>
+  );
+}
+
+function IconStyleFilters() {
+  return (
+    <svg
+      width="0"
+      height="0"
+      aria-hidden="true"
+      focusable="false"
+      className="pointer-events-none fixed h-0 w-0 overflow-hidden"
+    >
+      <defs>
+        <filter id="conclave-icon-sketch" x="-20%" y="-20%" width="140%" height="140%">
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.22"
+            numOctaves="2"
+            seed="7"
+            result="noise"
+          />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="noise"
+            scale="2.1"
+            xChannelSelector="R"
+            yChannelSelector="G"
+          />
+        </filter>
+      </defs>
+    </svg>
   );
 }
 

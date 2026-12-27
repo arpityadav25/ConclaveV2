@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download } from 'lucide-react';
+import { Download } from '@/components/icons';
 import type { CollabRunDisplayStatus, RoundRecord } from '@/db/types';
 import { COLLAB_DISPLAY_STATUS, deriveRoundDisplayStatus } from '@/engine';
 import {
@@ -11,6 +11,7 @@ import { buildTextDownloadFilename } from '@/utils/plainText';
 import { formatSummaryPlainText } from '@/utils/textExportFormatters';
 import { triggerTextDownload } from '@/utils/download';
 import { MarkdownContent } from '@/components/MarkdownContent';
+import { TiltCard } from '@/components/TiltCard';
 
 export interface RollingSummaryTabProps {
   projectName: string;
@@ -71,7 +72,7 @@ export function RollingSummaryTab({
 
   return (
     <section className="min-w-0 space-y-4">
-      <div className="glass-panel min-w-0 rounded-2xl p-4 sm:p-5">
+      <TiltCard maxTilt={3.5} className="glass-panel min-w-0 rounded-2xl p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="ui-text text-sm font-semibold">Latest summary</h2>
           <button
@@ -110,7 +111,7 @@ export function RollingSummaryTab({
             No summary yet. Finish Round 1 to generate one.
           </p>
         )}
-      </div>
+      </TiltCard>
 
       {rounds.length > 0 && (
         <div className="min-w-0 space-y-3">
@@ -121,7 +122,7 @@ export function RollingSummaryTab({
             const roundReason = r.end_reason ?? r.outcome;
             const roundDisplayStatus = deriveRoundDisplayStatus(r, runDisplayStatus);
             return (
-              <div key={r.id} className="glass-panel min-w-0 rounded-2xl p-4">
+              <TiltCard key={r.id} maxTilt={4} className="glass-panel min-w-0 rounded-2xl p-4">
                 <div className="ui-text-muted flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
                   <span className="ui-text font-semibold">Round {r.number}</span>
                   <span className="break-words">
@@ -137,7 +138,7 @@ export function RollingSummaryTab({
                   )}
                 </div>
                 <RoundMetaLines round={r} />
-              </div>
+              </TiltCard>
             );
           })}
         </div>

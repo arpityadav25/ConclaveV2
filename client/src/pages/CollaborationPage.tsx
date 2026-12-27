@@ -9,7 +9,7 @@ import {
   RotateCcw,
   Square,
   X,
-} from 'lucide-react';
+} from '@/components/icons';
 import type {
   AgentRecord,
   CollabDepth,
@@ -101,6 +101,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Modal } from '@/components/Modal';
 import { ProjectMemoryCard } from '@/components/ProjectMemoryCard';
 import { LoadingButton, Spinner } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 import { AgentDiscussionTab } from './collaboration/AgentDiscussionTab';
 import { LedgerTab } from './collaboration/LedgerTab';
 import { RollingSummaryTab } from './collaboration/RollingSummaryTab';
@@ -142,12 +143,12 @@ function displayStatusMeta(status: CollabRunDisplayStatus): { text: string; tone
 export function CollaborationPage(props: CollaborationPageProps) {
   if (!props.project) {
     return (
-      <div className="glass-panel mx-auto max-w-3xl rounded-2xl p-8 text-center">
+      <TiltCard maxTilt={4} className="glass-panel mx-auto max-w-3xl rounded-2xl p-8 text-center">
         <h1 className="ui-text text-xl font-semibold">Team Review</h1>
         <p className="ui-text-muted mt-2 text-sm">
           Choose a project in the sidebar to run a review with your team.
         </p>
-      </div>
+      </TiltCard>
     );
   }
 
@@ -1634,7 +1635,7 @@ function CollaborationPageInner({
       )}
 
       {/* Run controls & prerequisites card */}
-      <section className="glass-panel rounded-2xl p-5">
+      <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel rounded-2xl p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div className="space-y-3">
             <h2 className="ui-text text-sm font-semibold">Before you start</h2>
@@ -1931,7 +1932,7 @@ function CollaborationPageInner({
                         checked={claimsChecked}
                         disabled={lensDisabled}
                         onChange={(e) => setClaimsLensOverride(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-[color:var(--border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
+                        className="h-3.5 w-3.5 rounded border-[color:var(--glass-border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
                       />
                       <span>Claims</span>
                     </label>
@@ -1944,7 +1945,7 @@ function CollaborationPageInner({
                         checked={consistencyChecked}
                         disabled={lensDisabled}
                         onChange={(e) => setConsistencyLensOverride(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-[color:var(--border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
+                        className="h-3.5 w-3.5 rounded border-[color:var(--glass-border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
                       />
                       <span>Consistency</span>
                     </label>
@@ -2051,7 +2052,7 @@ function CollaborationPageInner({
             )}
           </div>
         </div>
-      </section>
+      </TiltCard>
 
       <ProjectMemoryCard
         projectId={projectId}
@@ -2074,7 +2075,7 @@ function CollaborationPageInner({
 
       {/* Run Result Panel */}
       {isEnded && runState && (
-        <section className="glass-panel space-y-4 rounded-2xl p-5">
+        <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel space-y-4 rounded-2xl p-5">
           <div className="glass-divider flex flex-wrap items-start justify-between gap-2 border-b pb-3">
             <div>
               <h2 className="ui-text text-base font-semibold">
@@ -2182,7 +2183,7 @@ function CollaborationPageInner({
               })}
             </div>
           )}
-        </section>
+        </TiltCard>
       )}
 
       {/* Tabs */}

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Download, Pencil, Plus, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
+import { Download, Pencil, Plus, RotateCcw, Search, Trash2, Upload } from '@/components/icons';
 import type { TagRecord } from '@/db/types';
 import {
   deleteTag,
@@ -392,9 +392,9 @@ export function TagsPage({ tags, onRefresh }: TagsPageProps) {
         {/* List */}
         <div className="space-y-1.5 lg:col-span-5">
           {filteredTags.length === 0 ? (
-            <div className="glass-panel ui-text-muted rounded-2xl border-dashed p-6 text-center text-sm">
+            <TiltCard className="glass-panel ui-text-muted rounded-2xl border-dashed p-6 text-center text-sm">
               No roles match your search.
-            </div>
+            </TiltCard>
           ) : (
             filteredTags.map((tag) => {
               const active = editing === null && selectedTag?.id === tag.id;
@@ -433,7 +433,8 @@ export function TagsPage({ tags, onRefresh }: TagsPageProps) {
         {/* Detail or Editor */}
         <div className="lg:sticky lg:top-8 lg:col-span-7 lg:self-start">
           {editing ? (
-            <form onSubmit={handleSaveTag} className="glass-panel space-y-4 rounded-2xl p-5">
+            <TiltCard maxTilt={3.5} flattenOnFocus className="glass-panel rounded-2xl p-5">
+            <form onSubmit={handleSaveTag} className="space-y-4">
               <div className="glass-divider flex items-center justify-between border-b pb-3">
                 <h2 className="ui-text text-base font-semibold">
                   {editing === 'new' ? 'Create role' : `Edit ${draft.name}`}
@@ -614,8 +615,9 @@ export function TagsPage({ tags, onRefresh }: TagsPageProps) {
                 </button>
               </div>
             </form>
+            </TiltCard>
           ) : selectedTag ? (
-            <article className="glass-panel space-y-5 rounded-2xl p-6">
+            <TiltCard as="article" maxTilt={3.5} className="glass-panel space-y-5 rounded-2xl p-6">
               <div className="glass-divider flex flex-wrap items-start justify-between gap-3 border-b pb-4">
                 <div>
                   <div className="ui-text-muted flex flex-wrap items-center gap-2 text-xs">
@@ -689,11 +691,11 @@ export function TagsPage({ tags, onRefresh }: TagsPageProps) {
                   {selectedTag.output_format}
                 </p>
               </div>
-            </article>
+            </TiltCard>
           ) : (
-            <div className="glass-panel ui-text-muted rounded-2xl border-dashed p-10 text-center text-sm">
+            <TiltCard className="glass-panel ui-text-muted rounded-2xl border-dashed p-10 text-center text-sm">
               Choose a role to see its details.
-            </div>
+            </TiltCard>
           )}
         </div>
       </div>

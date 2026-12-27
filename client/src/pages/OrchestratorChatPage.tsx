@@ -15,7 +15,7 @@ import {
   Send,
   Trash2,
   X,
-} from 'lucide-react';
+} from '@/components/icons';
 import type {
   AgentRecord,
   DraftPermission,
@@ -53,6 +53,7 @@ import { humanizeErrorMessage } from '@/providers';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadingBlock, LoadingButton } from '@/components/Loading';
 import { MarkdownContent } from '@/components/MarkdownContent';
+import { TiltCard } from '@/components/TiltCard';
 import { sanitizeModelOutput } from '@/engine/untrusted';
 import { buildTextDownloadFilename } from '@/utils/plainText';
 import { formatOrchestratorChatPlainText } from '@/utils/textExportFormatters';
@@ -691,14 +692,14 @@ export function OrchestratorChatPage({
 
   if (!project) {
     return (
-      <div className="glass-panel mx-auto max-w-3xl rounded-2xl p-10 text-center">
+      <TiltCard maxTilt={4} className="glass-panel mx-auto max-w-3xl rounded-2xl p-10 text-center">
         <h1 className="text-xl font-semibold ui-text">
           Orchestrator Chat
         </h1>
         <p className="mt-2 text-sm ui-text-muted">
           Create or pick a project in the sidebar to start planning your idea.
         </p>
-      </div>
+      </TiltCard>
     );
   }
 
@@ -717,7 +718,7 @@ export function OrchestratorChatPage({
       contextStats.omittedFiles.length > 0);
 
   const filesPanel = (
-    <div className="glass-panel flex h-full flex-col gap-5 rounded-2xl p-4">
+    <TiltCard maxTilt={3.5} flattenOnFocus className="glass-panel flex h-full flex-col gap-5 rounded-2xl p-4">
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold ui-text">Files</h2>
@@ -866,7 +867,7 @@ export function OrchestratorChatPage({
           </p>
         </div>
       )}
-    </div>
+    </TiltCard>
   );
 
   return (
@@ -1055,7 +1056,14 @@ export function OrchestratorChatPage({
         }`}
       >
         {/* Chat column */}
-        <section className="glass-panel flex h-[calc(100dvh-8.75rem)] min-h-[260px] flex-col overflow-hidden rounded-2xl sm:h-[calc(100dvh-10.5rem)] md:h-[calc(100dvh-10rem)] md:min-h-[560px]">
+        <TiltCard
+          as="section"
+          maxTilt={2}
+          liftPx={2}
+          scaleOnHover={1.003}
+          flattenOnFocus
+          className="glass-panel flex h-[calc(100dvh-8.75rem)] min-h-[260px] flex-col overflow-hidden rounded-2xl sm:h-[calc(100dvh-10.5rem)] md:h-[calc(100dvh-10rem)] md:min-h-[560px]"
+        >
           {/* Messages feed */}
           <div ref={messagesFeedRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-3.5 py-4 sm:px-6 sm:py-5">
             {loading ? (
@@ -1101,7 +1109,10 @@ export function OrchestratorChatPage({
                       isNewMessage ? 'animate-msg-in' : ''
                     }`}
                   >
-                    <div
+                    <TiltCard
+                      maxTilt={3.5}
+                      liftPx={2.5}
+                      scaleOnHover={1.008}
                       className={`interactive-panel max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                         isUser ? 'glass-bubble-user' : 'glass-bubble-assistant'
                       }`}
@@ -1167,7 +1178,7 @@ export function OrchestratorChatPage({
                           ))}
                         </div>
                       )}
-                    </div>
+                    </TiltCard>
 
                     {!isUser && msg.draft_proposal && msg.draft_proposal !== 'dismissed' && (
                       <>
@@ -1428,7 +1439,7 @@ export function OrchestratorChatPage({
               </LoadingButton>
             </div>
           </form>
-        </section>
+        </TiltCard>
 
         {/* Desktop Files panel */}
         {desktopFilesOpen && (

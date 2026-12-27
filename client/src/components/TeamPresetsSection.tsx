@@ -9,7 +9,7 @@ import {
   Trash2,
   Upload,
   Users,
-} from 'lucide-react';
+} from '@/components/icons';
 import type { TeamPresetRecord } from '@/db/types';
 import {
   applySlotsToProject,
@@ -251,7 +251,8 @@ export function TeamPresetsSection({
   }
 
   return (
-    <section className="glass-panel rounded-2xl">
+    <>
+    <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel rounded-2xl">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <button
           type="button"
@@ -417,6 +418,7 @@ export function TeamPresetsSection({
           </div>
         </div>
       </div>
+    </TiltCard>
 
       {/* Save preset modal */}
       <Modal
@@ -579,6 +581,6 @@ export function TeamPresetsSection({
         onConfirm={() => void handleApplyConfirm()}
         onCancel={() => setApplyTarget(null)}
       />
-    </section>
+    </>
   );
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ChevronDown, ChevronRight, Download } from 'lucide-react';
+import { ArrowDown, ChevronDown, ChevronRight, Download } from '@/components/icons';
 import type { LedgerItemRecord, MessageRecord, ResearchSourceRecord, RoundRecord } from '@/db/types';
 import { getRoundCoverageCheckLine } from '@/engine/focusedPass';
 import { getOpenAuthorObjectionIdsForRound } from '@/engine/ledger';
@@ -7,6 +7,7 @@ import { formatRoundProgressLine } from '@/engine/progress';
 import { groupDiscussionMessages } from '@/engine/runStore';
 import { LoadingBlock } from '@/components/Loading';
 import { MarkdownContent } from '@/components/MarkdownContent';
+import { TiltCard } from '@/components/TiltCard';
 import { formatTokenUsageSummary } from '@/providers/adapters';
 import { buildTextDownloadFilename } from '@/utils/plainText';
 import { formatDiscussionPlainText } from '@/utils/textExportFormatters';
@@ -190,12 +191,12 @@ export function AgentDiscussionTab({
       {loading ? (
         <LoadingBlock label="Loading discussion..." size="md" variant="inset" />
       ) : groupedMessages.length === 0 ? (
-        <div className="glass-panel rounded-2xl border-dashed p-10 text-center">
+        <TiltCard maxTilt={4} className="glass-panel rounded-2xl border-dashed p-10 text-center">
           <p className="ui-text text-base font-medium">No discussion yet</p>
           <p className="ui-text-muted mt-1 text-sm">
             Start a review above to see your team debate ideas and trade-offs round by round.
           </p>
-        </div>
+        </TiltCard>
       ) : (
         <div className="space-y-5">
           {groupedMessages.map((group, groupIdx) => {
@@ -248,7 +249,14 @@ export function AgentDiscussionTab({
                         ? 'glass-inset ui-text'
                         : 'notice-info';
                   return (
-                    <article key={msg.id} className={`animate-notice-in rounded-2xl px-4 py-3 text-sm ${eventTone}`}>
+                    <TiltCard
+                      as="article"
+                      key={msg.id}
+                      maxTilt={3.5}
+                      liftPx={2.5}
+                      scaleOnHover={1.006}
+                      className={`animate-notice-in rounded-2xl px-4 py-3 text-sm ${eventTone}`}
+                    >
                       <div className="mb-1 flex flex-wrap items-center gap-x-2 text-xs font-medium opacity-85">
                         <span>Orchestrator</span>
                         {msg.turn_phase === 'stall_ruling' && (
@@ -365,13 +373,17 @@ export function AgentDiscussionTab({
                           )}
                         </div>
                       )}
-                    </article>
+                    </TiltCard>
                   );
                 }
 
                 return (
-                  <article
+                  <TiltCard
+                    as="article"
                     key={msg.id}
+                    maxTilt={3.5}
+                    liftPx={3}
+                    scaleOnHover={1.006}
                     className={`glass-panel interactive-panel animate-notice-in space-y-3 rounded-2xl p-4 ${
                       msg.invalid_turn ? 'border-[var(--danger-soft-border)]' : ''
                     }`}
@@ -639,7 +651,7 @@ export function AgentDiscussionTab({
                         )}
                       </div>
                     )}
-                  </article>
+                  </TiltCard>
                 );
               })}
             </div>

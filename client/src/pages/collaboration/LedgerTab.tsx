@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download } from '@/components/icons';
 import type {
   CollabRunRecord,
   LedgerItemRecord,
@@ -9,6 +9,7 @@ import { buildTextDownloadFilename } from '@/utils/plainText';
 import { formatLedgerPlainText } from '@/utils/textExportFormatters';
 import { triggerTextDownload } from '@/utils/download';
 import { MarkdownContent } from '@/components/MarkdownContent';
+import { TiltCard } from '@/components/TiltCard';
 import { sanitizeModelOutput } from '@/engine/untrusted';
 import {
   getDecisionsNeeded,
@@ -218,117 +219,120 @@ export function LedgerTab({
       </div>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="glass-panel overflow-x-auto rounded-2xl">
-          <table className="w-full text-left text-xs">
-            <thead className="glass-inset glass-divider ui-text-muted border-b">
-              <tr>
-                <th className="px-2.5 py-2.5 font-medium">ID</th>
-                <th className="px-2.5 py-2.5 font-medium">Type</th>
-                <th className="px-2.5 py-2.5 font-medium">Note</th>
-                <th className="px-2.5 py-2.5 font-medium">Status</th>
-                <th className="px-2.5 py-2.5 font-medium">Priority</th>
-                <th className="px-2.5 py-2.5 font-medium">Round</th>
-                <th className="px-2.5 py-2.5 font-medium">By</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--glass-border)]">
-              {filteredLedger.length === 0 ? (
+        <TiltCard maxTilt={2.5} liftPx={2} scaleOnHover={1.003} className="glass-panel rounded-2xl">
+          <div className="overflow-x-auto rounded-2xl">
+            <table className="w-full text-left text-xs">
+              <thead className="glass-inset glass-divider ui-text-muted border-b">
                 <tr>
-                  <td colSpan={7} className="ui-text-muted px-4 py-8 text-center">
-                    No notes match your filters.
-                  </td>
+                  <th className="px-2.5 py-2.5 font-medium">ID</th>
+                  <th className="px-2.5 py-2.5 font-medium">Type</th>
+                  <th className="px-2.5 py-2.5 font-medium">Note</th>
+                  <th className="px-2.5 py-2.5 font-medium">Status</th>
+                  <th className="px-2.5 py-2.5 font-medium">Priority</th>
+                  <th className="px-2.5 py-2.5 font-medium">Round</th>
+                  <th className="px-2.5 py-2.5 font-medium">By</th>
                 </tr>
-              ) : (
-                filteredLedger.map((item, idx) => {
-                  const active = item.id === selectedLedgerId;
-                  return (
-                    <tr
-                      key={item.id}
-                      data-selected={active ? 'true' : 'false'}
-                      onClick={() => selectRow(item.id)}
-                      className={`cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-[var(--glass-active-bg)]'
-                          : 'hover:bg-[var(--glass-hover-bg)]'
-                      }`}
-                    >
-                      <td className="ui-text whitespace-nowrap px-2.5 py-2.5 font-mono font-semibold">
-                        <button
-                          ref={(el) => {
-                            if (el) rowButtonRefs.current.set(item.id, el);
-                            else rowButtonRefs.current.delete(item.id);
-                          }}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            selectRow(item.id);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'ArrowDown' && idx < filteredLedger.length - 1) {
-                              e.preventDefault();
-                              selectRow(filteredLedger[idx + 1].id, true);
-                            } else if (e.key === 'ArrowUp' && idx > 0) {
-                              e.preventDefault();
-                              selectRow(filteredLedger[idx - 1].id, true);
-                            }
-                          }}
-                          className="rounded px-1 py-0.5 text-left font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
-                        >
-                          {item.id}
-                        </button>
-                      </td>
-                      <td className="ui-text-secondary whitespace-nowrap px-2.5 py-2.5 capitalize">
-                        {item.type.replace(/_/g, ' ')}
-                      </td>
-                      <td
-                        title={sanitizeModelOutput(item.text)}
-                        className="ui-text-secondary max-w-[200px] truncate px-2.5 py-2.5"
+              </thead>
+              <tbody className="divide-y divide-[var(--glass-border)]">
+                {filteredLedger.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="ui-text-muted px-4 py-8 text-center">
+                      No notes match your filters.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredLedger.map((item, idx) => {
+                    const active = item.id === selectedLedgerId;
+                    return (
+                      <tr
+                        key={item.id}
+                        data-selected={active ? 'true' : 'false'}
+                        onClick={() => selectRow(item.id)}
+                        className={`cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[var(--glass-active-bg)]'
+                            : 'hover:bg-[var(--glass-hover-bg)]'
+                        }`}
                       >
-                        <MarkdownContent inline text={item.text} />
-                      </td>
-                      <td className="ui-text-secondary whitespace-nowrap px-2.5 py-2.5">
-                        <span>
-                          {item.status}
-                          {item.unresolved ? ' · open' : ''}
-                        </span>
-                        {item.user_decision && (
-                          <span className="glass-inset ui-text ml-1.5 inline-block rounded-md px-1.5 py-0.5 text-[10px] font-medium">
-                            Decided by you
-                          </span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2.5">
-                        {item.severity ? (
-                          <span
-                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium uppercase ${severityBadgeClasses(item.severity)}`}
+                        <td className="ui-text whitespace-nowrap px-2.5 py-2.5 font-mono font-semibold">
+                          <button
+                            ref={(el) => {
+                              if (el) rowButtonRefs.current.set(item.id, el);
+                              else rowButtonRefs.current.delete(item.id);
+                            }}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              selectRow(item.id);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'ArrowDown' && idx < filteredLedger.length - 1) {
+                                e.preventDefault();
+                                selectRow(filteredLedger[idx + 1].id, true);
+                              } else if (e.key === 'ArrowUp' && idx > 0) {
+                                e.preventDefault();
+                                selectRow(filteredLedger[idx - 1].id, true);
+                              }
+                            }}
+                            className="rounded px-1 py-0.5 text-left font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
                           >
-                            {item.severity}
+                            {item.id}
+                          </button>
+                        </td>
+                        <td className="ui-text-secondary whitespace-nowrap px-2.5 py-2.5 capitalize">
+                          {item.type.replace(/_/g, ' ')}
+                        </td>
+                        <td
+                          title={sanitizeModelOutput(item.text)}
+                          className="ui-text-secondary max-w-[200px] truncate px-2.5 py-2.5"
+                        >
+                          <MarkdownContent inline text={item.text} />
+                        </td>
+                        <td className="ui-text-secondary whitespace-nowrap px-2.5 py-2.5">
+                          <span>
+                            {item.status}
+                            {item.unresolved ? ' · open' : ''}
                           </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td className="ui-text-muted whitespace-nowrap px-2.5 py-2.5 tabular-nums">
-                        R{item.round}
-                        {item.updated_round !== item.round ? `→R${item.updated_round}` : ''}
-                      </td>
-                      <td className="ui-text-muted whitespace-nowrap px-2.5 py-2.5">
-                        {item.author_name}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                          {item.user_decision && (
+                            <span className="glass-inset ui-text ml-1.5 inline-block rounded-md px-1.5 py-0.5 text-[10px] font-medium">
+                              Decided by you
+                            </span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-2.5 py-2.5">
+                          {item.severity ? (
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium uppercase ${severityBadgeClasses(item.severity)}`}
+                            >
+                              {item.severity}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="ui-text-muted whitespace-nowrap px-2.5 py-2.5 tabular-nums">
+                          R{item.round}
+                          {item.updated_round !== item.round ? `→R${item.updated_round}` : ''}
+                        </td>
+                        <td className="ui-text-muted whitespace-nowrap px-2.5 py-2.5">
+                          {item.author_name}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </TiltCard>
 
         <aside
           ref={detailRef}
           aria-label="Selected note details"
-          className="glass-panel min-w-0 rounded-2xl p-4 text-xs xl:sticky xl:top-8 xl:self-start"
+          className="xl:sticky xl:top-8 xl:self-start"
         >
+          <TiltCard maxTilt={4} className="glass-panel min-w-0 rounded-2xl p-4 text-xs">
           {!selectedLedgerItem ? (
             <p className="ui-text-muted">
               Select any row to see its full text, history, and linked items.
@@ -422,6 +426,7 @@ export function LedgerTab({
               )}
             </div>
           )}
+          </TiltCard>
         </aside>
       </div>
     </section>

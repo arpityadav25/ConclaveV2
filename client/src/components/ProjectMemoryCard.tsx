@@ -5,7 +5,7 @@ import {
   Pencil,
   RefreshCw,
   Trash2,
-} from 'lucide-react';
+} from '@/components/icons';
 import type { ProjectMemoryRecord } from '@/db/types';
 import {
   PROJECT_MEMORY_WORD_LIMIT,
@@ -19,6 +19,7 @@ import { sanitizeModelOutput } from '@/engine/untrusted';
 import { humanizeErrorMessage } from '@/providers';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LoadingButton } from './Loading';
+import { TiltCard } from './TiltCard';
 
 interface ProjectMemoryCardProps {
   projectId: string;
@@ -200,7 +201,8 @@ export function ProjectMemoryCard({
   const bodyVisible = !collapsible || expanded;
 
   return (
-    <section className="glass-panel rounded-2xl p-5">
+    <>
+    <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel rounded-2xl p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -365,6 +367,7 @@ export function ProjectMemoryCard({
           )}
         </div>
       )}
+    </TiltCard>
 
       <ConfirmDialog
         open={confirmClearOpen}
@@ -376,6 +379,6 @@ export function ProjectMemoryCard({
         onConfirm={() => void handleClearConfirm()}
         onCancel={() => setConfirmClearOpen(false)}
       />
-    </section>
+    </>
   );
 }

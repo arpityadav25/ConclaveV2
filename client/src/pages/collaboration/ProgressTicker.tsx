@@ -5,8 +5,9 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-} from 'lucide-react';
+} from '@/components/icons';
 import { Spinner } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 import type { CollabRunDisplayStatus, CollabTickerItem, CollabTickerState } from '@/db/types';
 import {
   collapseRepeatedTickerItems,
@@ -119,7 +120,9 @@ export function ProgressTicker({
     : 0;
 
   return (
-    <section
+    <TiltCard
+      as="section"
+      maxTilt={3.5}
       aria-label="Review progress"
       className={`glass-panel interactive-panel rounded-2xl px-4 py-3 text-xs ${
         isBusy ? 'agent-active-ring' : ''
@@ -237,6 +240,6 @@ export function ProgressTicker({
           ))}
         </ul>
       )}
-    </section>
+    </TiltCard>
   );
 }

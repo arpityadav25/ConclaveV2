@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { ExternalLink, Globe, Search } from 'lucide-react';
+import { ExternalLink, Globe, Search } from '@/components/icons';
 import type { ResearchSourceRecord } from '@/db/types';
 import { sanitizeResearchUrl } from '@/engine';
 import { LoadingBlock } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 
 export interface SourcesTabProps {
   sources: ResearchSourceRecord[];
@@ -95,7 +96,7 @@ export function SourcesTab({
       {loading ? (
         <LoadingBlock label="Loading retrieved sources..." size="md" variant="inset" />
       ) : filteredSources.length === 0 ? (
-        <div className="glass-panel rounded-2xl border-dashed p-10 text-center">
+        <TiltCard maxTilt={4} className="glass-panel rounded-2xl border-dashed p-10 text-center">
           <p className="ui-text text-base font-medium">
             {researchEnabled ? 'No external sources fetched yet' : 'Web research was not enabled'}
           </p>
@@ -104,19 +105,21 @@ export function SourcesTab({
               ? 'When team members request web searches or reference page lookups during their turns, every sanitized source snippet and URL appears here.'
               : 'Turn on Web research in Before you start before running a team review so permitted specialists can ground quantitative claims and references.'}
           </p>
-        </div>
+        </TiltCard>
       ) : (
         <ul className="space-y-3">
           {filteredSources.map((source) => {
             const safeUrl = sanitizeResearchUrl(source.url);
             return (
-              <li
+              <TiltCard
+                as="li"
                 key={source.id}
+                maxTilt={4}
                 className="glass-panel space-y-2 rounded-2xl p-4 text-xs leading-relaxed"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="ui-text rounded-md bg-[var(--surface-hover)] px-2 py-0.5 font-mono text-[11px] font-semibold">
+                    <span className="ui-text rounded-md bg-[var(--glass-hover-bg)] px-2 py-0.5 font-mono text-[11px] font-semibold">
                       {source.id}
                     </span>
                     <span className="notice-info inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium">
@@ -177,7 +180,7 @@ export function SourcesTab({
                     {source.snippet}
                   </p>
                 )}
-              </li>
+              </TiltCard>
             );
           })}
         </ul>

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { AlertTriangle, Eye, EyeOff, KeyRound, Lock } from 'lucide-react';
+import { AlertTriangle, Eye, EyeOff, KeyRound, Lock } from '@/components/icons';
 import { unlockWithToken, type AuthSessionState } from '@/auth';
 import { AmbientCursorGlow } from '@/components/AmbientCursorGlow';
+import { BrandMark } from '@/components/BrandMark';
 import { LoadingButton } from '@/components/Loading';
 import { TiltCard } from '@/components/TiltCard';
 
@@ -49,9 +50,10 @@ export function UnlockScreen({
 
   return (
     <div className="app-canvas relative flex min-h-dvh flex-col items-center justify-center overflow-x-clip px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-[calc(1.5rem+env(safe-area-inset-top))]">
-      <AmbientCursorGlow />
+      <AmbientCursorGlow userEnabled />
       <div className="relative z-10 w-full max-w-md space-y-6">
-        <div className="flex flex-col items-center text-center">
+        <div className="brand-lockup brand-enter flex flex-col items-center text-center">
+          <BrandMark size="lg" className="mb-2.5" />
           <span className="brand-wordmark text-3xl">Conclave</span>
           <p className="ui-text-muted mt-2 text-sm">
             Enter your server access token once to unlock AI requests on this device.

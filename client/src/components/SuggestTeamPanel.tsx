@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Sparkles, X } from 'lucide-react';
+import { Check, Sparkles, X } from '@/components/icons';
 import type { TagRecord, TeamSuggestionAgent, TeamSuggestionDraft } from '@/db/types';
 import { MAX_SECONDARY_TAGS } from '@/agents/prompt';
 import {
@@ -15,6 +15,7 @@ import { previewApplySlotsToProject, type SlotApplyPlan } from '@/presets';
 import { humanizeErrorMessage } from '@/providers';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadingBlock, LoadingButton } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 
 interface SuggestTeamPanelProps {
   projectId: string;
@@ -224,7 +225,8 @@ export function SuggestTeamPanel({
   }
 
   return (
-    <section className="glass-panel space-y-3 rounded-2xl p-4">
+    <>
+    <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel space-y-3 rounded-2xl p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="ui-text text-sm font-semibold">Suggested team</h2>
@@ -308,8 +310,11 @@ export function SuggestTeamPanel({
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {draft.agents.map((agent) => (
-              <div
+              <TiltCard
                 key={agent.id}
+                maxTilt={5}
+                liftPx={3}
+                flattenOnFocus
                 className={`glass-inset space-y-2 rounded-xl p-3 text-xs ${
                   agent.rejected ? 'opacity-55' : ''
                 }`}
@@ -420,11 +425,12 @@ export function SuggestTeamPanel({
                 )}
 
                 <p className="ui-text-muted text-[11px]">{agent.why}</p>
-              </div>
+              </TiltCard>
             ))}
           </div>
         </div>
       )}
+    </TiltCard>
 
       <ConfirmDialog
         open={Boolean(applyPlan)}
@@ -448,6 +454,6 @@ export function SuggestTeamPanel({
         onConfirm={() => void handleConfirmApply()}
         onCancel={() => setApplyPlan(null)}
       />
-    </section>
+    </>
   );
 }

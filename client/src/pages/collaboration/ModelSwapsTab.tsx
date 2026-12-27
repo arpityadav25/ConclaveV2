@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { ModelSwapRecord } from '@/db/types';
 import { LoadingBlock } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 
 export interface ModelSwapsTabProps {
   swaps: ModelSwapRecord[];
@@ -90,14 +91,15 @@ export function ModelSwapsTab({ swaps, loading }: ModelSwapsTabProps) {
       {loading ? (
         <LoadingBlock label="Loading swap log..." size="md" variant="inset" />
       ) : filteredSwaps.length === 0 ? (
-        <div className="glass-panel rounded-2xl border-dashed p-10 text-center">
+        <TiltCard maxTilt={4} className="glass-panel rounded-2xl border-dashed p-10 text-center">
           <p className="ui-text text-base font-medium">No model swaps yet</p>
           <p className="ui-text-muted mt-1 text-sm">
             Whenever a backup model steps in or you switch models manually, it will be logged here.
           </p>
-        </div>
+        </TiltCard>
       ) : (
-        <div className="glass-panel overflow-x-auto rounded-2xl">
+        <TiltCard maxTilt={2.5} liftPx={2} scaleOnHover={1.004} className="glass-panel rounded-2xl">
+          <div className="overflow-x-auto rounded-2xl">
           <table className="min-w-full divide-y divide-[var(--glass-border)] text-left text-xs">
             <thead className="glass-inset ui-text-muted text-[11px] font-semibold uppercase tracking-wide">
               <tr>
@@ -178,7 +180,8 @@ export function ModelSwapsTab({ swaps, loading }: ModelSwapsTabProps) {
               ))}
             </tbody>
           </table>
-        </div>
+          </div>
+        </TiltCard>
       )}
     </section>
   );

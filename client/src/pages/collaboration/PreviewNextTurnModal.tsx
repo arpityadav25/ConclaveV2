@@ -1,5 +1,5 @@
 import React from 'react';
-import { X } from 'lucide-react';
+import { X } from '@/components/icons';
 import type { PreviewNextTurnResult } from '@/engine';
 import { humanizeErrorMessage } from '@/providers';
 import { Modal } from '@/components/Modal';

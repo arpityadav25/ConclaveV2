@@ -1,30 +1,255 @@
+export type ThemeMode = 'system' | 'dark' | 'light';
+
+export type ResolvedTheme = 'dark' | 'light';
+
+export type ColorSchemeId =
+  | 'default'
+  | 'ocean'
+  | 'ember'
+  | 'forest'
+  | 'plum'
+  | 'graphite'
+  | 'cyber'
+  | 'sunset'
+  | 'amber'
+  | 'rose'
+  | 'nord'
+  | 'retro';
+
+export type IconStyleId =
+  | 'default'
+  | 'minimal'
+  | 'bold'
+  | 'duotone'
+  | 'comic'
+  | 'scifi'
+  | 'sketch'
+  | 'pixel';
+
+export type GlassFinish = 'clear' | 'frosted' | 'solid';
+
 export type BackgroundAnimationStyle =
   | 'none'
   | 'mesh'
   | 'rings'
   | 'circles'
   | 'waves'
-  | 'grid';
+  | 'grid'
+  | 'aurora'
+  | 'constellation'
+  | 'ripples';
 
 export type AnimationIntensity = 'subtle' | 'balanced' | 'vivid';
 
 export type AnimationSpeed = 'slow' | 'normal' | 'brisk';
 
 export interface AppearanceSettings {
+  themeMode: ThemeMode;
+  colorScheme: ColorSchemeId;
+  iconStyle: IconStyleId;
+  glassFinish: GlassFinish;
   animation: BackgroundAnimationStyle;
   intensity: AnimationIntensity;
   speed: AnimationSpeed;
   cursorGlow: boolean;
+  interactive: boolean;
+  grain: boolean;
+  tiltEnabled: boolean;
 }
 
 export const APPEARANCE_STORAGE_KEY = 'conclave_appearance';
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
+  themeMode: 'dark',
+  colorScheme: 'default',
+  iconStyle: 'default',
+  glassFinish: 'frosted',
   animation: 'mesh',
   intensity: 'balanced',
   speed: 'normal',
   cursorGlow: true,
+  interactive: true,
+  grain: false,
+  tiltEnabled: true,
 };
+
+export const THEME_MODE_OPTIONS: ReadonlyArray<{
+  id: ThemeMode;
+  label: string;
+}> = [
+  { id: 'system', label: 'System' },
+  { id: 'dark', label: 'Dark' },
+  { id: 'light', label: 'Light' },
+];
+
+export const COLOR_SCHEME_OPTIONS: ReadonlyArray<{
+  id: ColorSchemeId;
+  label: string;
+  description: string;
+  darkBase: string;
+  darkAccent: string;
+  darkGlow: string;
+  lightBase: string;
+  lightAccent: string;
+  lightGlow: string;
+}> = [
+  {
+    id: 'default',
+    label: 'Coastal',
+    description: 'Slate navy & warm sage',
+    darkBase: '#1b2735',
+    darkAccent: '#466978',
+    darkGlow: '#c8d9e6',
+    lightBase: '#e5dbd0',
+    lightAccent: '#697254',
+    lightGlow: '#a7ad89',
+  },
+  {
+    id: 'ocean',
+    label: 'Ocean',
+    description: 'Deep lagoon & sea salt',
+    darkBase: '#0e1d2a',
+    darkAccent: '#2c718c',
+    darkGlow: '#b4e0ef',
+    lightBase: '#e1ecf0',
+    lightAccent: '#25647d',
+    lightGlow: '#88bccd',
+  },
+  {
+    id: 'ember',
+    label: 'Ember',
+    description: 'Espresso & terracotta',
+    darkBase: '#211714',
+    darkAccent: '#9c593e',
+    darkGlow: '#e8c6b0',
+    lightBase: '#efe4da',
+    lightAccent: '#8a4b32',
+    lightGlow: '#c9987a',
+  },
+  {
+    id: 'forest',
+    label: 'Forest',
+    description: 'Pine canopy & eucalyptus',
+    darkBase: '#13201a',
+    darkAccent: '#3e6d56',
+    darkGlow: '#bfe0ce',
+    lightBase: '#e1e9e2',
+    lightAccent: '#35614b',
+    lightGlow: '#8fb59f',
+  },
+  {
+    id: 'plum',
+    label: 'Plum',
+    description: 'Evening dusk & lilac mist',
+    darkBase: '#1d1626',
+    darkAccent: '#6e4f8a',
+    darkGlow: '#dcccef',
+    lightBase: '#ece5f0',
+    lightAccent: '#5d4177',
+    lightGlow: '#b098c5',
+  },
+  {
+    id: 'graphite',
+    label: 'Graphite',
+    description: 'Obsidian & quiet stone',
+    darkBase: '#17191d',
+    darkAccent: '#545c6a',
+    darkGlow: '#d0d5dd',
+    lightBase: '#e8e8e6',
+    lightAccent: '#454b54',
+    lightGlow: '#a6adb6',
+  },
+  {
+    id: 'cyber',
+    label: 'Cyber',
+    description: 'Midnight blue & electric cyan',
+    darkBase: '#0b1222',
+    darkAccent: '#0d8fae',
+    darkGlow: '#7eefff',
+    lightBase: '#e2f1f6',
+    lightAccent: '#0b718c',
+    lightGlow: '#5cc8dc',
+  },
+  {
+    id: 'sunset',
+    label: 'Sunset',
+    description: 'Twilight plum & coral gold',
+    darkBase: '#251422',
+    darkAccent: '#c45364',
+    darkGlow: '#ffd0aa',
+    lightBase: '#f7e8e2',
+    lightAccent: '#a83c4e',
+    lightGlow: '#eb9f80',
+  },
+  {
+    id: 'amber',
+    label: 'Amber',
+    description: 'Deep bronze & warm honey',
+    darkBase: '#1f1910',
+    darkAccent: '#aa7722',
+    darkGlow: '#f5d996',
+    lightBase: '#f4ece0',
+    lightAccent: '#8a5d10',
+    lightGlow: '#dcb568',
+  },
+  {
+    id: 'rose',
+    label: 'Rose',
+    description: 'Velvet mulberry & quartz',
+    darkBase: '#23151d',
+    darkAccent: '#a14c6e',
+    darkGlow: '#f2c8d8',
+    lightBase: '#f4e7ec',
+    lightAccent: '#853858',
+    lightGlow: '#d99fb6',
+  },
+  {
+    id: 'nord',
+    label: 'Arctic',
+    description: 'Frost slate & glacier blue',
+    darkBase: '#141b24',
+    darkAccent: '#587ca6',
+    darkGlow: '#d7e5f2',
+    lightBase: '#e8eef4',
+    lightAccent: '#3d608a',
+    lightGlow: '#a2bdd9',
+  },
+  {
+    id: 'retro',
+    label: 'Arcade',
+    description: 'Synth violet & bright mint',
+    darkBase: '#170f29',
+    darkAccent: '#8b3dd9',
+    darkGlow: '#6ee7d8',
+    lightBase: '#efe9f7',
+    lightAccent: '#6929b8',
+    lightGlow: '#3cb3a5',
+  },
+];
+
+export const ICON_STYLE_OPTIONS: ReadonlyArray<{
+  id: IconStyleId;
+  label: string;
+  description: string;
+}> = [
+  { id: 'default', label: 'Classic', description: 'Clean rounded Lucide lines' },
+  { id: 'minimal', label: 'Minimal', description: 'Ultra-thin fine-line art' },
+  { id: 'bold', label: 'Solid', description: 'Bold filled silhouettes' },
+  { id: 'duotone', label: 'Duotone', description: 'Two-tone layered fills' },
+  { id: 'comic', label: 'Comic', description: 'Inked sticker pop art' },
+  { id: 'scifi', label: 'Sci-Fi', description: 'HUD brackets & glow' },
+  { id: 'sketch', label: 'Sketch', description: 'Hand-drawn wobbly ink' },
+  { id: 'pixel', label: 'Retro', description: 'Real 8-bit pixel art' },
+];
+
+export const GLASS_FINISH_OPTIONS: ReadonlyArray<{
+  id: GlassFinish;
+  label: string;
+}> = [
+  { id: 'clear', label: 'Clear' },
+  { id: 'frosted', label: 'Frosted' },
+  { id: 'solid', label: 'Solid' },
+];
 
 export const BACKGROUND_ANIMATION_OPTIONS: ReadonlyArray<{
   id: BackgroundAnimationStyle;
@@ -33,10 +258,13 @@ export const BACKGROUND_ANIMATION_OPTIONS: ReadonlyArray<{
 }> = [
   { id: 'none', label: 'Off', description: 'Clean static backdrop' },
   { id: 'mesh', label: 'Mesh', description: 'Drifting soft gradients' },
+  { id: 'aurora', label: 'Aurora', description: 'Flowing light curtains' },
   { id: 'rings', label: 'Rings', description: 'Expanding orbital arcs' },
   { id: 'circles', label: 'Circles', description: 'Floating translucent bokeh' },
   { id: 'waves', label: 'Waves', description: 'Flowing contour ribbons' },
   { id: 'grid', label: 'Grid', description: 'Pulsing dot matrix' },
+  { id: 'constellation', label: 'Constellation', description: 'Linked drifting nodes' },
+  { id: 'ripples', label: 'Ripples', description: 'Expanding water rings' },
 ];
 
 export const INTENSITY_OPTIONS: ReadonlyArray<{
@@ -44,9 +272,9 @@ export const INTENSITY_OPTIONS: ReadonlyArray<{
   label: string;
   multiplier: number;
 }> = [
-  { id: 'subtle', label: 'Subtle', multiplier: 0.72 },
-  { id: 'balanced', label: 'Balanced', multiplier: 1.08 },
-  { id: 'vivid', label: 'Vivid', multiplier: 1.52 },
+  { id: 'subtle', label: 'Subtle', multiplier: 0.5 },
+  { id: 'balanced', label: 'Balanced', multiplier: 1.05 },
+  { id: 'vivid', label: 'Vivid', multiplier: 1.85 },
 ];
 
 export const SPEED_OPTIONS: ReadonlyArray<{
@@ -54,11 +282,21 @@ export const SPEED_OPTIONS: ReadonlyArray<{
   label: string;
   multiplier: number;
 }> = [
-  { id: 'slow', label: 'Slow', multiplier: 0.55 },
+  { id: 'slow', label: 'Slow', multiplier: 0.42 },
   { id: 'normal', label: 'Normal', multiplier: 1 },
-  { id: 'brisk', label: 'Brisk', multiplier: 1.75 },
+  { id: 'brisk', label: 'Brisk', multiplier: 2.4 },
 ];
 
+const VALID_THEME_MODES = new Set<ThemeMode>(THEME_MODE_OPTIONS.map((o) => o.id));
+const VALID_COLOR_SCHEMES = new Set<ColorSchemeId>(
+  COLOR_SCHEME_OPTIONS.map((o) => o.id)
+);
+const VALID_ICON_STYLES = new Set<IconStyleId>(
+  ICON_STYLE_OPTIONS.map((o) => o.id)
+);
+const VALID_GLASS_FINISHES = new Set<GlassFinish>(
+  GLASS_FINISH_OPTIONS.map((o) => o.id)
+);
 const VALID_ANIMATIONS = new Set<BackgroundAnimationStyle>(
   BACKGROUND_ANIMATION_OPTIONS.map((o) => o.id)
 );
@@ -68,11 +306,28 @@ const VALID_INTENSITIES = new Set<AnimationIntensity>(
 const VALID_SPEEDS = new Set<AnimationSpeed>(SPEED_OPTIONS.map((o) => o.id));
 
 export function getIntensityMultiplier(intensity: AnimationIntensity): number {
-  return INTENSITY_OPTIONS.find((o) => o.id === intensity)?.multiplier ?? 1.08;
+  return INTENSITY_OPTIONS.find((o) => o.id === intensity)?.multiplier ?? 1.05;
 }
 
 export function getSpeedMultiplier(speed: AnimationSpeed): number {
   return SPEED_OPTIONS.find((o) => o.id === speed)?.multiplier ?? 1;
+}
+
+export function getThemeColorForScheme(
+  scheme: ColorSchemeId,
+  theme: ResolvedTheme
+): string {
+  const entry =
+    COLOR_SCHEME_OPTIONS.find((o) => o.id === scheme) ?? COLOR_SCHEME_OPTIONS[0];
+  return theme === 'dark' ? entry.darkBase : entry.lightBase;
+}
+
+export function resolveThemeMode(
+  mode: ThemeMode,
+  systemPrefersDark: boolean
+): ResolvedTheme {
+  if (mode === 'system') return systemPrefersDark ? 'dark' : 'light';
+  return mode;
 }
 
 export function normalizeAppearance(raw: unknown): AppearanceSettings {
@@ -80,6 +335,26 @@ export function normalizeAppearance(raw: unknown): AppearanceSettings {
     return { ...DEFAULT_APPEARANCE };
   }
   const obj = raw as Record<string, unknown>;
+  const themeMode =
+    typeof obj.themeMode === 'string' &&
+    VALID_THEME_MODES.has(obj.themeMode as ThemeMode)
+      ? (obj.themeMode as ThemeMode)
+      : DEFAULT_APPEARANCE.themeMode;
+  const colorScheme =
+    typeof obj.colorScheme === 'string' &&
+    VALID_COLOR_SCHEMES.has(obj.colorScheme as ColorSchemeId)
+      ? (obj.colorScheme as ColorSchemeId)
+      : DEFAULT_APPEARANCE.colorScheme;
+  const iconStyle =
+    typeof obj.iconStyle === 'string' &&
+    VALID_ICON_STYLES.has(obj.iconStyle as IconStyleId)
+      ? (obj.iconStyle as IconStyleId)
+      : DEFAULT_APPEARANCE.iconStyle;
+  const glassFinish =
+    typeof obj.glassFinish === 'string' &&
+    VALID_GLASS_FINISHES.has(obj.glassFinish as GlassFinish)
+      ? (obj.glassFinish as GlassFinish)
+      : DEFAULT_APPEARANCE.glassFinish;
   const animation =
     typeof obj.animation === 'string' &&
     VALID_ANIMATIONS.has(obj.animation as BackgroundAnimationStyle)
@@ -98,16 +373,45 @@ export function normalizeAppearance(raw: unknown): AppearanceSettings {
     typeof obj.cursorGlow === 'boolean'
       ? obj.cursorGlow
       : DEFAULT_APPEARANCE.cursorGlow;
+  const interactive =
+    typeof obj.interactive === 'boolean'
+      ? obj.interactive
+      : DEFAULT_APPEARANCE.interactive;
+  const grain =
+    typeof obj.grain === 'boolean' ? obj.grain : DEFAULT_APPEARANCE.grain;
+  const tiltEnabled =
+    typeof obj.tiltEnabled === 'boolean'
+      ? obj.tiltEnabled
+      : DEFAULT_APPEARANCE.tiltEnabled;
 
-  return { animation, intensity, speed, cursorGlow };
+  return {
+    themeMode,
+    colorScheme,
+    iconStyle,
+    glassFinish,
+    animation,
+    intensity,
+    speed,
+    cursorGlow,
+    interactive,
+    grain,
+    tiltEnabled,
+  };
 }
 
 export function isDefaultAppearance(settings: AppearanceSettings): boolean {
   return (
+    settings.themeMode === DEFAULT_APPEARANCE.themeMode &&
+    settings.colorScheme === DEFAULT_APPEARANCE.colorScheme &&
+    settings.iconStyle === DEFAULT_APPEARANCE.iconStyle &&
+    settings.glassFinish === DEFAULT_APPEARANCE.glassFinish &&
     settings.animation === DEFAULT_APPEARANCE.animation &&
     settings.intensity === DEFAULT_APPEARANCE.intensity &&
     settings.speed === DEFAULT_APPEARANCE.speed &&
-    settings.cursorGlow === DEFAULT_APPEARANCE.cursorGlow
+    settings.cursorGlow === DEFAULT_APPEARANCE.cursorGlow &&
+    settings.interactive === DEFAULT_APPEARANCE.interactive &&
+    settings.grain === DEFAULT_APPEARANCE.grain &&
+    settings.tiltEnabled === DEFAULT_APPEARANCE.tiltEnabled
   );
 }
 

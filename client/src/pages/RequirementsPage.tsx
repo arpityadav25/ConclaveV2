@@ -8,7 +8,7 @@ import {
   RotateCcw,
   Sparkles,
   X,
-} from 'lucide-react';
+} from '@/components/icons';
 import type {
   NonFunctionalRequirementGroup,
   ProjectRecord,
@@ -37,6 +37,7 @@ import { inferFinalOutputMode } from '@/engine/finalOutputLogic';
 import { humanizeErrorMessage } from '@/providers';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadingBlock, LoadingButton } from '@/components/Loading';
+import { TiltCard } from '@/components/TiltCard';
 import { buildTextDownloadFilename } from '@/utils/plainText';
 import { formatRequirementsPlainText } from '@/utils/textExportFormatters';
 import { triggerTextDownload } from '@/utils/download';
@@ -803,12 +804,12 @@ export function RequirementsPage({
 
   if (!project) {
     return (
-      <div className="glass-panel mx-auto max-w-3xl rounded-2xl p-8 text-center">
+      <TiltCard maxTilt={4} className="glass-panel mx-auto max-w-3xl rounded-2xl p-8 text-center">
         <h1 className="ui-text text-xl font-semibold">Requirements</h1>
         <p className="ui-text-muted mt-2 text-sm">
           Choose a project in the sidebar to review or approve its requirements.
         </p>
-      </div>
+      </TiltCard>
     );
   }
 
@@ -907,7 +908,7 @@ export function RequirementsPage({
       {loading ? (
         <LoadingBlock label="Loading requirements..." size="md" variant="panel" />
       ) : versions.length === 0 ? (
-        <div className="glass-panel rounded-2xl border-dashed p-10 text-center">
+        <TiltCard maxTilt={4} className="glass-panel rounded-2xl border-dashed p-10 text-center">
           <p className="ui-text text-base font-medium">No requirements yet</p>
           <p className="ui-text-muted mx-auto mt-1.5 max-w-md text-sm">
             Chat through your idea with the Orchestrator, then select Generate draft to turn the
@@ -925,12 +926,13 @@ export function RequirementsPage({
             <MessageSquarePlus className="h-4 w-4" />
             <span>Open Orchestrator Chat</span>
           </button>
-        </div>
+        </TiltCard>
       ) : (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
           {/* Version History List */}
-          <aside className="glass-panel space-y-2 rounded-2xl p-3 lg:sticky lg:top-8 lg:self-start">
-            <h2 className="ui-text-muted px-2 py-1 text-xs font-semibold">
+          <aside className="lg:sticky lg:top-8 lg:self-start">
+            <TiltCard maxTilt={4} className="glass-panel space-y-2 rounded-2xl p-3">
+              <h2 className="ui-text-muted px-2 py-1 text-xs font-semibold">
               Versions ({versions.length})
             </h2>
             <ul className="space-y-1">
@@ -1005,11 +1007,12 @@ export function RequirementsPage({
                 );
               })}
             </ul>
+            </TiltCard>
           </aside>
 
           {/* Selected version detail */}
           {selected && (
-            <section className="glass-panel space-y-5 rounded-2xl p-5 sm:p-6">
+            <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel space-y-5 rounded-2xl p-5 sm:p-6">
               <div className="glass-divider flex flex-wrap items-start justify-between gap-3 border-b pb-4">
                 <div>
                   <h2 className="ui-text text-lg font-semibold">Version {selected.version}</h2>
@@ -1593,7 +1596,7 @@ export function RequirementsPage({
                                 <span>{sanitizeModelOutput(item)}</span>
                                 {ungrounded && (
                                   <div>
-                                    <span className="inline-block rounded-md border border-[var(--warn-border)] px-2 py-0.5 text-[11px] font-medium">
+                                    <span className="inline-block rounded-md border border-[var(--warn-soft-border)] px-2 py-0.5 text-[11px] font-medium">
                                       not found in your messages
                                     </span>
                                   </div>
@@ -1676,7 +1679,7 @@ export function RequirementsPage({
                   </div>
                 </div>
               )}
-            </section>
+            </TiltCard>
           )}
         </div>
       )}

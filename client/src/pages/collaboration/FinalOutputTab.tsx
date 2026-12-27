@@ -12,7 +12,8 @@ import {
   Save,
   Sparkles,
   X,
-} from 'lucide-react';
+} from '@/components/icons';
+import { TiltCard } from '@/components/TiltCard';
 import type {
   CollabRunRecord,
   FinalOutputMode,
@@ -746,7 +747,7 @@ export function FinalOutputTab({
   return (
     <div className="space-y-4">
       {/* Generation toolbar */}
-      <section className="glass-panel space-y-3 rounded-2xl p-4">
+      <TiltCard as="section" maxTilt={2.5} flattenOnFocus className="glass-panel relative z-10 space-y-3 rounded-2xl p-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="ui-text text-sm font-semibold">
@@ -920,16 +921,16 @@ export function FinalOutputTab({
             </button>
           </div>
         )}
-      </section>
+      </TiltCard>
 
       {!currentRecord ? (
-        <div className="glass-panel ui-text-muted rounded-2xl border-dashed p-10 text-center text-sm">
+        <TiltCard maxTilt={4} className="glass-panel ui-text-muted rounded-2xl border-dashed p-10 text-center text-sm">
           No final plan yet. Finish a team review and select &ldquo;Create final plan&rdquo;.
-        </div>
+        </TiltCard>
       ) : (
         <div className="space-y-4">
           {/* Status line + prominent copy prompt + exports */}
-          <section className="glass-panel space-y-3 rounded-2xl p-4">
+          <TiltCard as="section" maxTilt={3} className="glass-panel relative z-20 space-y-3 rounded-2xl p-4">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div className="ui-text-muted space-y-1 text-xs">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -1097,7 +1098,7 @@ export function FinalOutputTab({
                 {moreFormatsOpen && (
                   <div
                     role="menu"
-                    className="glass-panel absolute left-0 z-20 mt-1.5 min-w-[190px] space-y-0.5 rounded-xl p-1.5 shadow-lg"
+                    className="glass-modal absolute right-0 z-30 mt-1.5 min-w-[190px] space-y-0.5 rounded-xl p-1.5 sm:left-0 sm:right-auto"
                   >
                     <button
                       type="button"
@@ -1134,10 +1135,10 @@ export function FinalOutputTab({
                 )}
               </div>
             </div>
-          </section>
+          </TiltCard>
 
           {/* Part sub-tabs */}
-          <section className="glass-panel rounded-2xl">
+          <TiltCard as="section" maxTilt={2.5} flattenOnFocus className="glass-panel rounded-2xl">
             <div className="glass-divider flex flex-wrap items-center justify-between gap-2 border-b px-4 pt-2">
               <div
                 role="tablist"
@@ -1388,7 +1389,7 @@ export function FinalOutputTab({
                 </p>
               )}
             </div>
-          </section>
+          </TiltCard>
 
           {(currentRecord.status === 'complete' ||
             currentRecord.claims_audit ||
@@ -1404,16 +1405,19 @@ export function FinalOutputTab({
               (collabTestMode || hasOrchestratorModel);
 
             return (
-              <section
+              <TiltCard
+                as="section"
+                maxTilt={3}
+                flattenOnFocus
                 aria-label="Claims to check"
-                className="glass-panel rounded-2xl overflow-hidden"
+                className="glass-panel rounded-2xl"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line-soft)] px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--glass-border)] px-4 py-3">
                   <button
                     type="button"
                     aria-expanded={auditOpen}
                     onClick={() => setAuditOpen((prev) => !prev)}
-                    className="flex min-w-0 items-center gap-2 text-left text-sm font-semibold ui-text-primary"
+                    className="flex min-w-0 items-center gap-2 text-left text-sm font-semibold ui-text"
                   >
                     <ChevronDown
                       className={`h-4 w-4 shrink-0 transition-transform ${auditOpen ? '' : '-rotate-90'}`}
@@ -1524,7 +1528,7 @@ export function FinalOutputTab({
                           className="glass-inset space-y-2 rounded-xl p-3 text-xs leading-relaxed"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="ui-text-primary font-semibold">Automatic checks</span>
+                            <span className="ui-text font-semibold">Automatic checks</span>
                             <span className="ui-text-muted text-[11px]">{AUTO_CHECKS_NOTE}</span>
                           </div>
                           <ul className="space-y-1.5">
@@ -1535,7 +1539,7 @@ export function FinalOutputTab({
                                   <span className="ui-text-secondary font-medium">
                                     {formatFocusedPassLensLabel(lens)} check:
                                   </span>
-                                  <span className="ui-text-primary">not completed</span>
+                                  <span className="ui-text">not completed</span>
                                   <span className="notice-warn rounded-md px-1.5 py-0.5 text-[11px] font-medium">
                                     waived
                                   </span>
@@ -1543,7 +1547,7 @@ export function FinalOutputTab({
                               ))}
                             <li className="flex flex-wrap items-center gap-2">
                               <span className="ui-text-secondary font-medium">Length:</span>
-                              <span className="ui-text-primary">
+                              <span className="ui-text">
                                 {formatLengthCheckLine(autoChecks.length)}
                               </span>
                               {!lengthIsUnparsed && (
@@ -1559,7 +1563,7 @@ export function FinalOutputTab({
                                 <span className="ui-text-secondary font-medium">
                                   Estimated spoken length:
                                 </span>
-                                <span className="ui-text-primary">
+                                <span className="ui-text">
                                   {formatSpokenLengthLine(autoChecks.spoken)}
                                 </span>
                               </li>
@@ -1569,7 +1573,7 @@ export function FinalOutputTab({
                                 <span className="ui-text-secondary font-medium">
                                   Expanded sections:
                                 </span>
-                                <span className="ui-text-primary">
+                                <span className="ui-text">
                                   {formatExpandedSectionsLine(autoChecks.expanded_sections)}
                                 </span>
                               </li>
@@ -1583,7 +1587,7 @@ export function FinalOutputTab({
                                       key={section.label}
                                       className="flex flex-wrap items-center gap-2"
                                     >
-                                      <span className="ui-text-primary">
+                                      <span className="ui-text">
                                         {section.label}: {section.actual.toLocaleString('en-US')} vs ~
                                         {section.budget.toLocaleString('en-US')} words
                                         {section.derived === 'equal_split'
@@ -1607,7 +1611,7 @@ export function FinalOutputTab({
                                 <span className="ui-text-secondary font-medium">
                                   Hedging phrases:
                                 </span>
-                                <span className="ui-text-primary">
+                                <span className="ui-text">
                                   {formatHedgingCheckLine(autoChecks.hedging)}
                                 </span>
                                 {autoChecks.hedging.status === 'high' && (
@@ -1622,14 +1626,14 @@ export function FinalOutputTab({
                                 <span className="ui-text-secondary font-medium">
                                   Source attributions:
                                 </span>
-                                <span className="ui-text-primary">
+                                <span className="ui-text">
                                   {formatSourceAttributionsLine(autoChecks)}
                                 </span>
                               </li>
                             )}
                             <li className="flex flex-wrap items-center gap-2">
                               <span className="ui-text-secondary font-medium">Ledger ids:</span>
-                              <span className="ui-text-primary">
+                              <span className="ui-text">
                                 {autoChecks.ids.removed} removed, {autoChecks.ids.remaining} remaining in text
                               </span>
                               {!idsClean && (
@@ -1643,7 +1647,7 @@ export function FinalOutputTab({
                                 <span className="ui-text-secondary font-medium">
                                   Requirement parts:
                                 </span>
-                                <span className="ui-text-primary">
+                                <span className="ui-text">
                                   {trace.found} of {trace.checked} parts found in the text
                                 </span>
                               </div>
@@ -1783,10 +1787,10 @@ export function FinalOutputTab({
                               className="glass-inset space-y-1.5 rounded-xl p-3 text-xs leading-relaxed"
                             >
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="ui-text-primary font-mono text-[11px] font-semibold">
+                                <span className="ui-text font-mono text-[11px] font-semibold">
                                   {item.id}
                                 </span>
-                                <span className="rounded-md bg-[var(--surface-hover)] px-2 py-0.5 text-[11px] font-medium ui-text-primary">
+                                <span className="rounded-md bg-[var(--glass-hover-bg)] px-2 py-0.5 text-[11px] font-medium ui-text">
                                   {formatClaimAuditIssueLabel(item.issue)}
                                 </span>
                                 {item.verification === 'contradicted' && (
@@ -1803,7 +1807,7 @@ export function FinalOutputTab({
                                   </span>
                                 )}
                               </div>
-                              <blockquote className="border-l-2 border-[var(--line-strong)] pl-2.5 font-medium ui-text-primary break-words">
+                              <blockquote className="border-l-2 border-[var(--glass-border-strong)] pl-2.5 font-medium ui-text break-words">
                                 &ldquo;{item.quote}&rdquo;
                               </blockquote>
                               <p className="ui-text-secondary break-words">{item.explanation}</p>
@@ -1831,7 +1835,7 @@ export function FinalOutputTab({
                     )}
                   </div>
                 )}
-              </section>
+              </TiltCard>
             );
           })()}
         </div>

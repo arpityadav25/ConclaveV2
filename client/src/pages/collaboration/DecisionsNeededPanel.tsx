@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Check, Copy, AlertCircle } from 'lucide-react';
+import { Check, Copy, AlertCircle } from '@/components/icons';
 import type { CollabRunRecord, LedgerItemRecord, UserLedgerDecisionValue } from '@/db/types';
 import { MarkdownContent } from '@/components/MarkdownContent';
+import { TiltCard } from '@/components/TiltCard';
 import { stripRequirementChangePrefix } from '@/engine/ledger';
 import type { ApplyUserDecisionResult, DecisionNeededEntry } from '@/engine/userDecisions';
 import { severityBadgeClasses } from './utils';
@@ -107,7 +108,10 @@ export function DecisionsNeededPanel({
   };
 
   return (
-    <section
+    <TiltCard
+      as="section"
+      maxTilt={3}
+      flattenOnFocus
       aria-label={`Decisions needed (${entries.length})`}
       className="glass-panel rounded-2xl border border-[var(--glass-border)] p-4"
     >
@@ -138,8 +142,11 @@ export function DecisionsNeededPanel({
           const isBusy = submittingId === item.id;
 
           return (
-            <div
+            <TiltCard
               key={item.id}
+              maxTilt={4.5}
+              liftPx={3}
+              flattenOnFocus
               data-decision-item-id={item.id}
               className="glass-inset rounded-xl p-3 text-xs"
             >
@@ -275,11 +282,11 @@ export function DecisionsNeededPanel({
                   </div>
                 </div>
               )}
-            </div>
+            </TiltCard>
           );
         })}
       </div>
-    </section>
+    </TiltCard>
   );
 }
 

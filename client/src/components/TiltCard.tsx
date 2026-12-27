@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 
-export interface TiltCardProps extends React.HTMLAttributes<HTMLDivElement> {
-  /** Maximum tilt angle in degrees along each axis (default: 7). */
+export interface TiltBaseOptions {
+  /** Maximum tilt angle in degrees along each axis before size damping (default: 7). */
   maxTilt?: number;
   /** Vertical lift in px on hover (default: 4). */
   liftPx?: number;
@@ -12,6 +12,23 @@ export interface TiltCardProps extends React.HTMLAttributes<HTMLDivElement> {
    * the card has focus (keeps inputs/select popups steady while retaining glow).
    */
   flattenOnFocus?: boolean;
+  /** Disables tilt reactions even when globally enabled. */
+  tiltDisabled?: boolean;
+}
+
+export type TiltCardTag = 'div' | 'section' | 'article' | 'aside' | 'li';
+
+export interface TiltCardProps
+  extends React.HTMLAttributes<HTMLElement>,
+    TiltBaseOptions {
+  /** Semantic element tag to render (default: 'div'). */
+  as?: TiltCardTag;
+  children: React.ReactNode;
+}
+
+export interface TiltButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
+    TiltBaseOptions {
   children: React.ReactNode;
 }
 
@@ -39,26 +56,34 @@ const LERP_ACTIVE = 0.16;
 const LERP_SETTLE = 0.11;
 const EPS = 0.015;
 
-/**
- * Smooth, spring-lerped hardware-accelerated CSS 3D tilt wrapper with a
- * cursor-following specular face sheen and illuminated glass rim border.
- * Clears inline transform completely at rest and respects reduced motion.
- */
-export function TiltCard({
-  maxTilt = 7,
-  liftPx = 4,
-  scaleOnHover = 1.015,
-  flattenOnFocus = false,
-  className = '',
-  onPointerMove,
-  onPointerLeave,
-  onPointerEnter,
-  onFocusCapture,
-  onBlurCapture,
-  children,
-  ...rest
-}: TiltCardProps) {
-  const ref = useRef<HTMLDivElement | null>(null);
+interface TiltCallbacks<T extends HTMLElement> {
+  onPointerEnter?: React.PointerEventHandler<T>;
+  onPointerMove?: React.PointerEventHandler<T>;
+  onPointerLeave?: React.PointerEventHandler<T>;
+  onFocusCapture?: React.FocusEventHandler<T>;
+  onBlurCapture?: React.FocusEventHandler<T>;
+}
+
+function useTilt3D<T extends HTMLElement>(
+  options: TiltBaseOptions,
+  callbacks: TiltCallbacks<T>
+) {
+  const {
+    maxTilt = 7,
+    liftPx = 4,
+    scaleOnHover = 1.015,
+    flattenOnFocus = false,
+    tiltDisabled = false,
+  } = options;
+  const {
+    onPointerEnter,
+    onPointerMove,
+    onPointerLeave,
+    onFocusCapture,
+    onBlurCapture,
+  } = callbacks;
+
+  const ref = useRef<T | null>(null);
   const rafRef = useRef<number | null>(null);
   const reducedMotionRef = useRef(false);
   const hoveringRef = useRef(false);
@@ -144,56 +169,139 @@ export function TiltCard({
     }
   }, [step]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+  const settleToRest = useCallback(() => {
+    if (!hoveringRef.current && ref.current?.dataset.tilting !== 'true' && rafRef.current === null) {
       return;
     }
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const update = () => {
-      reducedMotionRef.current = reduced.matches;
-      if (reduced.matches) {
-        hoveringRef.current = false;
-        targetRef.current = { ...REST_STATE };
-        currentRef.current = { ...REST_STATE };
-        stopLoop();
-        const el = ref.current;
-        if (el) {
-          el.style.transform = '';
-          el.style.setProperty('--glare-opacity', '0');
-          el.dataset.tilting = 'false';
-        }
-      }
+    hoveringRef.current = false;
+    targetRef.current = {
+      ...targetRef.current,
+      rx: 0,
+      ry: 0,
+      lift: 0,
+      scale: 1,
+      glare: 0,
     };
-    update();
-    reduced.addEventListener?.('change', update);
-    return () => {
-      reduced.removeEventListener?.('change', update);
-      stopLoop();
-    };
+    ensureLoop();
+  }, [ensureLoop]);
+
+  const resetTiltImmediate = useCallback(() => {
+    hoveringRef.current = false;
+    targetRef.current = { ...REST_STATE };
+    currentRef.current = { ...REST_STATE };
+    stopLoop();
+    const el = ref.current;
+    if (el) {
+      el.style.transform = '';
+      el.style.setProperty('--glare-opacity', '0');
+      el.style.removeProperty('--sx');
+      el.style.removeProperty('--sy');
+      el.dataset.tilting = 'false';
+    }
   }, [stopLoop]);
 
+  const isTiltDisabled = useCallback(() => {
+    if (tiltDisabled) return true;
+    if (typeof document !== 'undefined') {
+      const mode = document.documentElement.dataset.tilt;
+      if (mode === 'off') return true;
+      if (mode === 'on') return false;
+    }
+    return reducedMotionRef.current;
+  }, [tiltDisabled]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const reduced =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+
+    const syncDisabled = () => {
+      if (reduced) reducedMotionRef.current = reduced.matches;
+      if (isTiltDisabled()) {
+        resetTiltImmediate();
+      }
+    };
+
+    syncDisabled();
+    reduced?.addEventListener?.('change', syncDisabled);
+
+    const observer =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => syncDisabled())
+        : null;
+    observer?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-tilt'],
+    });
+
+    return () => {
+      reduced?.removeEventListener?.('change', syncDisabled);
+      observer?.disconnect();
+      stopLoop();
+    };
+  }, [isTiltDisabled, resetTiltImmediate, stopLoop]);
+
+  const isYieldingToChildCard = (target: EventTarget | null, el: T | null): boolean => {
+    if (!el || !(target instanceof Element)) return false;
+    const closestTilt = target.closest('.tilt-3d');
+    return Boolean(closestTilt && closestTilt !== el);
+  };
+
   const handleEnter = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
+    (e: React.PointerEvent<T>) => {
       onPointerEnter?.(e);
-      if (reducedMotionRef.current || e.pointerType === 'touch') return;
+      if (isTiltDisabled()) {
+        resetTiltImmediate();
+        return;
+      }
+      if (e.pointerType === 'touch') return;
+      const el = ref.current;
+      if (isYieldingToChildCard(e.target, el)) {
+        settleToRest();
+        return;
+      }
       hoveringRef.current = true;
-      if (ref.current) ref.current.dataset.tilting = 'true';
+      if (el) el.dataset.tilting = 'true';
       targetRef.current.glare = 1;
       if (!flattenOnFocus || !focusedRef.current) {
-        targetRef.current.lift = liftPx;
-        targetRef.current.scale = scaleOnHover;
+        const rect = el?.getBoundingClientRect();
+        const maxSide = rect ? Math.max(rect.width, rect.height, 340) : 340;
+        const sizeScale = Math.min(1, 340 / maxSide);
+        targetRef.current.lift = liftPx * Math.max(0.45, sizeScale);
+        targetRef.current.scale = 1 + (scaleOnHover - 1) * Math.max(0.28, sizeScale);
       }
       ensureLoop();
     },
-    [ensureLoop, flattenOnFocus, liftPx, onPointerEnter, scaleOnHover]
+    [
+      ensureLoop,
+      flattenOnFocus,
+      isTiltDisabled,
+      liftPx,
+      onPointerEnter,
+      resetTiltImmediate,
+      scaleOnHover,
+      settleToRest,
+    ]
   );
 
   const handleMove = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
+    (e: React.PointerEvent<T>) => {
       onPointerMove?.(e);
-      if (reducedMotionRef.current || e.pointerType === 'touch') return;
+      if (isTiltDisabled()) {
+        resetTiltImmediate();
+        return;
+      }
+      if (e.pointerType === 'touch') return;
       const el = ref.current;
       if (!el) return;
+
+      // Only the innermost hovered card under the pointer should tilt & glow
+      if (isYieldingToChildCard(e.target, el)) {
+        settleToRest();
+        return;
+      }
 
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
@@ -202,44 +310,49 @@ export function TiltCard({
       const py = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
       const level = flattenOnFocus && focusedRef.current;
 
+      // Adapt rotation & lift proportionally so large workspace cards stay poised
+      const maxSide = Math.max(rect.width, rect.height, 340);
+      const sizeScale = Math.min(1, 340 / maxSide);
+      const effTilt = maxTilt * Math.max(0.32, sizeScale);
+      const effLift = liftPx * Math.max(0.45, sizeScale);
+      const effScale = 1 + (scaleOnHover - 1) * Math.max(0.28, sizeScale);
+
       hoveringRef.current = true;
       el.dataset.tilting = 'true';
       targetRef.current = {
-        rx: level ? 0 : (0.5 - py) * 2 * maxTilt,
-        ry: level ? 0 : (px - 0.5) * 2 * maxTilt,
+        rx: level ? 0 : (0.5 - py) * 2 * effTilt,
+        ry: level ? 0 : (px - 0.5) * 2 * effTilt,
         gx: px * 100,
         gy: py * 100,
-        lift: level ? 1 : liftPx,
-        scale: level ? 1 : scaleOnHover,
+        lift: level ? 1 : effLift,
+        scale: level ? 1 : effScale,
         glare: 1,
       };
       ensureLoop();
     },
-    [ensureLoop, flattenOnFocus, liftPx, maxTilt, onPointerMove, scaleOnHover]
+    [
+      ensureLoop,
+      flattenOnFocus,
+      isTiltDisabled,
+      liftPx,
+      maxTilt,
+      onPointerMove,
+      resetTiltImmediate,
+      scaleOnHover,
+      settleToRest,
+    ]
   );
 
   const handleLeave = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
+    (e: React.PointerEvent<T>) => {
       onPointerLeave?.(e);
-      if (!hoveringRef.current && ref.current?.dataset.tilting !== 'true' && rafRef.current === null) {
-        return;
-      }
-      hoveringRef.current = false;
-      targetRef.current = {
-        ...targetRef.current,
-        rx: 0,
-        ry: 0,
-        lift: 0,
-        scale: 1,
-        glare: 0,
-      };
-      ensureLoop();
+      settleToRest();
     },
-    [ensureLoop, onPointerLeave]
+    [onPointerLeave, settleToRest]
   );
 
   const handleFocusCapture = useCallback(
-    (e: React.FocusEvent<HTMLDivElement>) => {
+    (e: React.FocusEvent<T>) => {
       onFocusCapture?.(e);
       if (!flattenOnFocus) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -259,7 +372,7 @@ export function TiltCard({
   );
 
   const handleBlurCapture = useCallback(
-    (e: React.FocusEvent<HTMLDivElement>) => {
+    (e: React.FocusEvent<T>) => {
       onBlurCapture?.(e);
       if (!flattenOnFocus) return;
       const next = e.relatedTarget as HTMLElement | null;
@@ -270,8 +383,54 @@ export function TiltCard({
     [flattenOnFocus, onBlurCapture]
   );
 
+  return {
+    ref,
+    handleEnter,
+    handleMove,
+    handleLeave,
+    handleFocusCapture,
+    handleBlurCapture,
+  };
+}
+
+/**
+ * Smooth, spring-lerped hardware-accelerated CSS 3D tilt wrapper with a
+ * cursor-following specular face sheen and illuminated glass rim border.
+ * Adapts smoothly to card size, yields to nested cards, clears inline transform
+ * at rest, and honors explicit data-tilt preference.
+ */
+export function TiltCard({
+  as = 'div',
+  maxTilt = 7,
+  liftPx = 4,
+  scaleOnHover = 1.015,
+  flattenOnFocus = false,
+  tiltDisabled = false,
+  className = '',
+  onPointerMove,
+  onPointerLeave,
+  onPointerEnter,
+  onFocusCapture,
+  onBlurCapture,
+  children,
+  ...rest
+}: TiltCardProps) {
+  const {
+    ref,
+    handleEnter,
+    handleMove,
+    handleLeave,
+    handleFocusCapture,
+    handleBlurCapture,
+  } = useTilt3D<HTMLElement>(
+    { maxTilt, liftPx, scaleOnHover, flattenOnFocus, tiltDisabled },
+    { onPointerEnter, onPointerMove, onPointerLeave, onFocusCapture, onBlurCapture }
+  );
+
+  const Tag = as as React.ElementType;
+
   return (
-    <div
+    <Tag
       ref={ref}
       className={`tilt-3d ${className}`.trim()}
       onPointerEnter={handleEnter}
@@ -282,6 +441,61 @@ export function TiltCard({
       {...rest}
     >
       {children}
-    </div>
+    </Tag>
+  );
+}
+
+/**
+ * Interactive button card with the same pointer-following 3D tilt, specular
+ * face sheen, and illuminated rim border as TiltCard.
+ */
+export function TiltButton({
+  maxTilt = 7,
+  liftPx = 4,
+  scaleOnHover = 1.015,
+  flattenOnFocus = false,
+  tiltDisabled = false,
+  disabled,
+  className = '',
+  onPointerMove,
+  onPointerLeave,
+  onPointerEnter,
+  onFocusCapture,
+  onBlurCapture,
+  children,
+  ...rest
+}: TiltButtonProps) {
+  const {
+    ref,
+    handleEnter,
+    handleMove,
+    handleLeave,
+    handleFocusCapture,
+    handleBlurCapture,
+  } = useTilt3D<HTMLButtonElement>(
+    {
+      maxTilt,
+      liftPx,
+      scaleOnHover,
+      flattenOnFocus,
+      tiltDisabled: Boolean(disabled) || tiltDisabled,
+    },
+    { onPointerEnter, onPointerMove, onPointerLeave, onFocusCapture, onBlurCapture }
+  );
+
+  return (
+    <button
+      ref={ref}
+      disabled={disabled}
+      className={`tilt-3d ${className}`.trim()}
+      onPointerEnter={handleEnter}
+      onPointerMove={handleMove}
+      onPointerLeave={handleLeave}
+      onFocusCapture={handleFocusCapture}
+      onBlurCapture={handleBlurCapture}
+      {...rest}
+    >
+      {children}
+    </button>
   );
 }
