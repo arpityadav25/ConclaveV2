@@ -1224,6 +1224,11 @@ function CollaborationPageInner({
     finalOutputs,
   ]);
 
+  const onRefreshWorkspaceRef = useRef(onRefreshWorkspace);
+  useEffect(() => {
+    onRefreshWorkspaceRef.current = onRefreshWorkspace;
+  }, [onRefreshWorkspace]);
+
   // Auto-refresh models when an active cooldown expires so Paused badges clear on time
   useEffect(() => {
     const activeCooldowns = models
@@ -1231,18 +1236,20 @@ function CollaborationPageInner({
       .map((m) => m.cooldown_until as number);
     if (activeCooldowns.length === 0) return;
 
+    let cancelled = false;
     const now = Date.now();
     const hasExpired = activeCooldowns.some((ts) => ts <= now);
     if (hasExpired) {
       void clearExpiredCooldowns(now).then((changed) => {
-        if (changed > 0) void onRefreshWorkspace();
+        if (!cancelled && changed > 0) void onRefreshWorkspaceRef.current();
       });
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
 
     const soonest = Math.min(...activeCooldowns);
     const MAX_TIMEOUT_MS = 2_147_483_647;
-    let cancelled = false;
     let timer: number | null = null;
 
     const scheduleNext = () => {
@@ -1250,7 +1257,7 @@ function CollaborationPageInner({
       const remaining = soonest - Date.now() + 100;
       if (remaining <= 0) {
         void clearExpiredCooldowns(Date.now()).then((changed) => {
-          if (!cancelled && changed > 0) void onRefreshWorkspace();
+          if (!cancelled && changed > 0) void onRefreshWorkspaceRef.current();
         });
         return;
       }
@@ -1262,7 +1269,7 @@ function CollaborationPageInner({
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [models, onRefreshWorkspace]);
+  }, [models]);
 
   return (
     <div className="mx-auto max-w-6xl space-y-5">

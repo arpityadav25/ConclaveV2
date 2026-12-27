@@ -38,6 +38,24 @@ function isWordChar(ch: string | undefined): boolean {
   return Boolean(ch && /[\p{L}\p{N}]/u.test(ch));
 }
 
+function findBalancedClosingParen(input: string, openIdx: number): number {
+  let depth = 0;
+  for (let idx = openIdx; idx < input.length; idx += 1) {
+    const ch = input[idx];
+    if (ch === '\\' && idx + 1 < input.length) {
+      idx += 1;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return idx;
+    }
+  }
+  return -1;
+}
+
 /**
  * Parses a single line of Markdown into safe AST nodes without HTML interpretation.
  */
@@ -85,7 +103,7 @@ export function parseSafeInlineMarkdown(input: string, depth = 0): SafeInlineNod
     if (ch === '[') {
       const closeBracket = input.indexOf(']', i + 1);
       if (closeBracket !== -1 && input[closeBracket + 1] === '(') {
-        const closeParen = input.indexOf(')', closeBracket + 2);
+        const closeParen = findBalancedClosingParen(input, closeBracket + 1);
         if (closeParen !== -1) {
           const label = input.slice(i + 1, closeBracket).trim();
           const rawTarget = input.slice(closeBracket + 2, closeParen).trim();
@@ -357,12 +375,13 @@ function parseSafeBlocks(markdown: string): SafeBlock[] {
       continue;
     }
 
-    // ATX heading
-    const headingMatch = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+    // ATX heading (CommonMark: optional closing hashes require preceding whitespace)
+    const headingMatch = line.match(/^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/);
     if (headingMatch) {
       flushParagraph();
       const level = Math.min(6, Math.max(1, headingMatch[1].length)) as 1 | 2 | 3 | 4 | 5 | 6;
-      blocks.push({ kind: 'heading', level, text: headingMatch[2].trim() });
+      const headingText = headingMatch[2].trim();
+      blocks.push({ kind: 'heading', level, text: /^#+$/.test(headingText) ? '' : headingText });
       i += 1;
       continue;
     }

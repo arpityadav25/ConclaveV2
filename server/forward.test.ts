@@ -367,3 +367,67 @@ test('forward handler custom DNS lookup supports both opts.all=true (Node 20+/22
     else process.env.ACCESS_TOKEN = prevToken;
   }
 });
+
+test('forward handler marks only its own 401 with X-Conclave-Auth and strips spoofed upstream header', async () => {
+  const prevToken = process.env.ACCESS_TOKEN;
+  process.env.ACCESS_TOKEN = 'test-secret-token';
+  try {
+    const fakeRequest = ((_opts: https.RequestOptions, cb: (res: http.IncomingMessage) => void) => {
+      const req = new EventEmitter() as ReturnType<typeof https.request> & { destroyed: boolean };
+      req.destroyed = false;
+      req.write = () => true;
+      req.destroy = () => {
+        req.destroyed = true;
+        return req;
+      };
+      req.end = () => {
+        const stream = new PassThrough();
+        const res = stream as unknown as http.IncomingMessage;
+        res.statusCode = 401;
+        res.headers = {
+          'content-type': 'application/json',
+          'x-conclave-auth': 'required',
+        };
+        cb(res);
+        stream.end(JSON.stringify({ error: { message: 'Incorrect API key provided.' } }));
+        return req;
+      };
+      return req;
+    }) as typeof https.request;
+
+    const server = await startTestServer(
+      createForwardHandler({
+        resolveHost: async () => [{ address: '104.18.7.192', family: 4 }],
+        requestFn: fakeRequest,
+      })
+    );
+
+    try {
+      // Conclave's own 401 sets X-Conclave-Auth: required
+      const proxyUnauth = await fetch(`http://127.0.0.1:${server.port}/api/forward`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'https://api.openai.com/v1/models', method: 'GET' }),
+      });
+      assert.equal(proxyUnauth.status, 401);
+      assert.equal(proxyUnauth.headers.get('x-conclave-auth'), 'required');
+
+      // Upstream 401 strips spoofed X-Conclave-Auth header
+      const upstreamUnauth = await fetch(`http://127.0.0.1:${server.port}/api/forward`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-secret-token',
+        },
+        body: JSON.stringify({ url: 'https://api.openai.com/v1/models', method: 'GET' }),
+      });
+      assert.equal(upstreamUnauth.status, 401);
+      assert.equal(upstreamUnauth.headers.get('x-conclave-auth'), null);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    if (prevToken === undefined) delete process.env.ACCESS_TOKEN;
+    else process.env.ACCESS_TOKEN = prevToken;
+  }
+});

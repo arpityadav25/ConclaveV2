@@ -865,6 +865,7 @@ function authenticateResearchRequest(
       }
       failedAuthLimiter.recordFailure(clientIp);
     }
+    res.setHeader('X-Conclave-Auth', 'required');
     res.status(401).json({
       error:
         expectedToken && expectedToken.trim().length > 0

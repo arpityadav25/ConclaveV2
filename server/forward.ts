@@ -95,6 +95,7 @@ export function createForwardHandler(options: ForwardHandlerOptions = {}) {
         }
         failedAuthLimiter.recordFailure(clientIp);
       }
+      res.setHeader('X-Conclave-Auth', 'required');
       res.status(401).json({
         error: expectedToken && expectedToken.trim().length > 0
           ? 'Unauthorized: invalid or missing access token.'
@@ -247,7 +248,7 @@ export function createForwardHandler(options: ForwardHandlerOptions = {}) {
           // Copy safe headers back unchanged, stripping hop-by-hop headers, cookies, and Location
           for (const [k, v] of Object.entries(upstreamRes.headers)) {
             const lower = k.toLowerCase();
-            if (HOP_BY_HOP_HEADERS.has(lower) || lower === 'location') continue;
+            if (HOP_BY_HOP_HEADERS.has(lower) || lower === 'location' || lower === 'x-conclave-auth') continue;
             if (v !== undefined) {
               res.setHeader(k, v);
             }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, AlertCircle } from '@/components/icons';
 import type { CollabRunRecord, LedgerItemRecord, UserLedgerDecisionValue } from '@/db/types';
 import { MarkdownContent } from '@/components/MarkdownContent';
@@ -298,6 +298,15 @@ export function ApprovedRequirementChangeNotice({
   onDismiss: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopy = async () => {
     const cleanText = stripRequirementChangePrefix(notice.text);
@@ -306,7 +315,10 @@ export function ApprovedRequirementChangeNotice({
         await navigator.clipboard.writeText(cleanText);
         setCopied(true);
         if (typeof window !== 'undefined') {
-          window.setTimeout(() => setCopied(false), 2000);
+          if (copyTimerRef.current !== null) {
+            window.clearTimeout(copyTimerRef.current);
+          }
+          copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
         }
       }
     } catch {

@@ -979,7 +979,11 @@ export function SettingsPage({
           <p className="ui-text-muted mt-1 text-xs">
             Last backup:{' '}
             <span className="ui-text tabular-nums font-medium">
-              {lastExportAt ? new Date(lastExportAt).toLocaleString() : 'Never exported'}
+              {(() => {
+                if (!lastExportAt) return 'Never exported';
+                const ts = new Date(lastExportAt).getTime();
+                return Number.isFinite(ts) ? new Date(ts).toLocaleString() : 'Never exported';
+              })()}
             </span>
           </p>
         </div>

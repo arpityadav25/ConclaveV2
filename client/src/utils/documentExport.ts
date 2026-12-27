@@ -49,53 +49,99 @@ export interface BinaryExportResult {
   unsupportedCharacters: string[];
 }
 
+function findBalancedClosingParen(input: string, openIdx: number): number {
+  let depth = 0;
+  for (let idx = openIdx; idx < input.length; idx += 1) {
+    const ch = input[idx];
+    if (ch === '\\' && idx + 1 < input.length) {
+      idx += 1;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return idx;
+    }
+  }
+  return -1;
+}
+
 export function parseInlineMarkdown(raw: string): InlineTextRun[] {
   const runs: InlineTextRun[] = [];
   const pattern =
-    /(\[[^\]\n]+\]\([^)\s]+(?:\s+"[^"]*")?\)|\*\*[^*\n]+\*\*|(?<![\p{L}\p{N}])__[^_\n]+__(?![\p{L}\p{N}])|\*[^*\n]+\*|(?<![\p{L}\p{N}])_[^_\n]+_(?![\p{L}\p{N}])|`[^`\n]+`)/gu;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
+    /(\*\*[^*\n]+\*\*|(?<![\p{L}\p{N}])__[^_\n]+__(?![\p{L}\p{N}])|\*[^*\n]+\*|(?<![\p{L}\p{N}])_[^_\n]+_(?![\p{L}\p{N}])|`[^`\n]+`)/gu;
 
-  while ((match = pattern.exec(raw)) !== null) {
-    if (match.index > lastIndex) {
-      runs.push({ text: raw.slice(lastIndex, match.index) });
-    }
-    const token = match[0];
-    if (token.startsWith('[')) {
-      const linkMatch = token.match(/^\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
-      if (linkMatch) {
-        const label = linkMatch[1].trim();
-        const url = linkMatch[2].trim();
-        const safeUrl = /^(https?:|mailto:)/i.test(url) ? url : '';
-        runs.push({
-          text: safeUrl && label && label !== safeUrl ? `${label} (${safeUrl})` : label || safeUrl,
-        });
+  const pushFormattedSegment = (segment: string) => {
+    if (!segment) return;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    pattern.lastIndex = 0;
+
+    while ((match = pattern.exec(segment)) !== null) {
+      if (match.index > lastIndex) {
+        runs.push({ text: segment.slice(lastIndex, match.index) });
+      }
+      const token = match[0];
+      if (
+        ((token.startsWith('**') && token.endsWith('**')) ||
+          (token.startsWith('__') && token.endsWith('__'))) &&
+        token.length > 4
+      ) {
+        runs.push({ text: token.slice(2, -2), bold: true });
+      } else if (
+        ((token.startsWith('*') && token.endsWith('*')) ||
+          (token.startsWith('_') && token.endsWith('_'))) &&
+        token.length > 2
+      ) {
+        runs.push({ text: token.slice(1, -1), italic: true });
+      } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+        runs.push({ text: token.slice(1, -1), code: true });
       } else {
         runs.push({ text: token });
       }
-    } else if (
-      ((token.startsWith('**') && token.endsWith('**')) ||
-        (token.startsWith('__') && token.endsWith('__'))) &&
-      token.length > 4
-    ) {
-      runs.push({ text: token.slice(2, -2), bold: true });
-    } else if (
-      ((token.startsWith('*') && token.endsWith('*')) ||
-        (token.startsWith('_') && token.endsWith('_'))) &&
-      token.length > 2
-    ) {
-      runs.push({ text: token.slice(1, -1), italic: true });
-    } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
-      runs.push({ text: token.slice(1, -1), code: true });
-    } else {
-      runs.push({ text: token });
+      lastIndex = pattern.lastIndex;
     }
-    lastIndex = pattern.lastIndex;
+
+    if (lastIndex < segment.length) {
+      runs.push({ text: segment.slice(lastIndex) });
+    }
+  };
+
+  let cursor = 0;
+  let plainStart = 0;
+  while (cursor < raw.length) {
+    if (raw[cursor] === '[') {
+      const closeBracket = raw.indexOf(']', cursor + 1);
+      if (
+        closeBracket !== -1 &&
+        !raw.slice(cursor + 1, closeBracket).includes('\n') &&
+        raw[closeBracket + 1] === '('
+      ) {
+        const closeParen = findBalancedClosingParen(raw, closeBracket + 1);
+        if (closeParen !== -1) {
+          const label = raw.slice(cursor + 1, closeBracket).trim();
+          const rawTarget = raw.slice(closeBracket + 2, closeParen).trim();
+          const urlPart = rawTarget.replace(/\s+"[^"]*"$/, '').trim();
+          if (label && urlPart && !/\s/.test(urlPart)) {
+            pushFormattedSegment(raw.slice(plainStart, cursor));
+            const safeUrl = /^(https?:|mailto:)/i.test(urlPart) ? urlPart : '';
+            runs.push({
+              text:
+                safeUrl && label && label !== safeUrl
+                  ? `${label} (${safeUrl})`
+                  : label || safeUrl,
+            });
+            cursor = closeParen + 1;
+            plainStart = cursor;
+            continue;
+          }
+        }
+      }
+    }
+    cursor += 1;
   }
 
-  if (lastIndex < raw.length) {
-    runs.push({ text: raw.slice(lastIndex) });
-  }
+  pushFormattedSegment(raw.slice(plainStart));
   return runs.length > 0 ? runs : [{ text: raw }];
 }
 

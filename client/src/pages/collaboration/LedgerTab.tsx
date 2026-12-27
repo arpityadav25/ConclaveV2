@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download } from '@/components/icons';
 import type {
   CollabRunRecord,
@@ -97,12 +97,25 @@ export function LedgerTab({
     triggerTextDownload(buildTextDownloadFilename(projectName, 'decisions-notes'), text);
   };
 
+  const scrollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+    };
+  }, []);
+
   const selectRow = (id: string, focusRow = false) => {
     onSelectLedgerId(id);
     if (focusRow) {
       rowButtonRefs.current.get(id)?.focus();
     } else if (typeof window !== 'undefined' && window.innerWidth < 1280) {
-      window.setTimeout(() => {
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+      scrollTimerRef.current = window.setTimeout(() => {
         detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }, 30);
     }

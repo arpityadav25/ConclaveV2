@@ -119,6 +119,20 @@ function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === 'AbortError';
 }
 
+function isConclaveProxyAuthResponse(response: Response, bodyText: string): boolean {
+  if (response.status !== 401) return false;
+  if (response.headers.get('x-conclave-auth') === 'required') return true;
+  try {
+    const parsed = JSON.parse(bodyText) as { error?: unknown };
+    return (
+      parsed?.error === 'Unauthorized: invalid or missing access token.' ||
+      parsed?.error === 'Unauthorized: ACCESS_TOKEN is not configured on the server.'
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function sendOnce(
   request: AdaptedRequest,
   accessToken: string | null,
@@ -178,13 +192,6 @@ async function sendOnce(
         }),
         signal: controller.signal,
       });
-
-      if (response.status === 401 && (!accessToken || accessToken.trim().length === 0)) {
-        setCookieSessionAuthenticated(false);
-        notifyAuthInvalidated(
-          'Your session expired or browser cookies were blocked. Enter your access token again to continue.'
-        );
-      }
     }
 
     if (
@@ -198,6 +205,17 @@ async function sendOnce(
     }
 
     const bodyText = await response.text();
+    if (
+      !isLocal &&
+      (!accessToken || accessToken.trim().length === 0) &&
+      isConclaveProxyAuthResponse(response, bodyText)
+    ) {
+      setCookieSessionAuthenticated(false);
+      notifyAuthInvalidated(
+        'Your session expired or browser cookies were blocked. Enter your access token again to continue.'
+      );
+    }
+
     return {
       ok: response.ok,
       status: response.status,

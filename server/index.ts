@@ -67,6 +67,7 @@ async function startServer(): Promise<void> {
       sessionSecret: process.env.SESSION_SECRET,
     });
     if (!auth.authenticated) {
+      res.setHeader('X-Conclave-Auth', 'required');
       res.status(401).json({
         error: expectedToken && expectedToken.trim().length > 0
           ? 'Unauthorized: invalid or missing access token.'

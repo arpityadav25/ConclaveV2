@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { KeyRound, Plus, RefreshCw, Trash2, X } from '@/components/icons';
 import type { ModelRecord, ProviderType } from '@/db/types';
 import {
@@ -119,6 +119,11 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
     };
   }, [models]);
 
+  const onRefreshRef = useRef(onRefresh);
+  useEffect(() => {
+    onRefreshRef.current = onRefresh;
+  }, [onRefresh]);
+
   // Automatically flip "Paused until <time>" badges back to Ready once cooldown passes
   useEffect(() => {
     const activeCooldowns = models
@@ -126,29 +131,39 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
       .map((m) => m.cooldown_until as number);
     if (activeCooldowns.length === 0) return;
 
+    let cancelled = false;
     const now = Date.now();
     const hasAlreadyExpired = activeCooldowns.some((ts) => ts <= now);
     if (hasAlreadyExpired) {
-      setNowMs(now);
       void clearExpiredCooldowns(now).then((changed) => {
-        if (changed > 0) void onRefresh();
+        if (cancelled) return;
+        if (changed > 0) {
+          setNowMs(now);
+          void onRefreshRef.current();
+        }
       });
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
 
     const soonest = Math.min(...activeCooldowns);
     const delayMs = Math.max(250, Math.min(soonest - now + 100, 1000));
     const timer = window.setTimeout(() => {
+      if (cancelled) return;
       const tickNow = Date.now();
       setNowMs(tickNow);
       if (tickNow >= soonest) {
         void clearExpiredCooldowns(tickNow).then((changed) => {
-          if (changed > 0) void onRefresh();
+          if (!cancelled && changed > 0) void onRefreshRef.current();
         });
       }
     }, delayMs);
-    return () => window.clearTimeout(timer);
-  }, [models, nowMs, onRefresh]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [models, nowMs]);
 
   const isLocal = isLocalProviderUrl(baseUrl);
 

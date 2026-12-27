@@ -11,6 +11,7 @@ const FOCUSABLE_SELECTOR = [
 ].join(', ');
 
 const EXIT_ANIMATION_MS = 160;
+const openModalStack: symbol[] = [];
 
 export interface ModalProps {
   open: boolean;
@@ -77,6 +78,9 @@ export function Modal({
   useEffect(() => {
     if (!open || !rendered) return;
 
+    const modalId = Symbol('modal');
+    openModalStack.push(modalId);
+
     const previouslyFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const panel = panelRef.current;
@@ -89,6 +93,8 @@ export function Modal({
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (openModalStack[openModalStack.length - 1] !== modalId) return;
+
       if (e.key === 'Escape') {
         if (!busyRef.current) {
           e.preventDefault();
@@ -123,6 +129,10 @@ export function Modal({
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      const idx = openModalStack.lastIndexOf(modalId);
+      if (idx !== -1) {
+        openModalStack.splice(idx, 1);
+      }
       if (previouslyFocused && document.contains(previouslyFocused)) {
         previouslyFocused.focus();
       }

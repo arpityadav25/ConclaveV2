@@ -110,15 +110,29 @@ export function Sidebar({
     return () => window.clearTimeout(timer);
   }, [mobileOpen, drawerRendered]);
 
+  useEffect(() => {
+    if (!mobileOpen || confirmDeleteOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileOpen, confirmDeleteOpen, onCloseMobile]);
+
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
-  const daysSinceExport = lastExportAt
-    ? Math.floor((Date.now() - new Date(lastExportAt).getTime()) / (1000 * 60 * 60 * 24))
+  const parsedExportMs = lastExportAt ? new Date(lastExportAt).getTime() : NaN;
+  const hasValidExportDate = Number.isFinite(parsedExportMs);
+  const daysSinceExport = hasValidExportDate
+    ? Math.floor((Date.now() - parsedExportMs) / (1000 * 60 * 60 * 24))
     : null;
-  const neverExported = !lastExportAt && projects.length > 0;
+  const neverExported = !hasValidExportDate && projects.length > 0;
   const exportOverdue = (daysSinceExport !== null && daysSinceExport > 14) || neverExported;
-  const exportDateLabel = lastExportAt
-    ? new Date(lastExportAt).toLocaleDateString(undefined, {
+  const exportDateLabel = hasValidExportDate
+    ? new Date(parsedExportMs).toLocaleDateString(undefined, {
         month: 'short',
         day: 'numeric',
         year: 'numeric',

@@ -735,3 +735,31 @@ test('Render-time safety net cleans contaminated UI views and all export formats
   assert.ok(docxRes.bytes.byteLength > 1000);
   assert.ok(pdfRes.bytes.byteLength > 1000);
 });
+
+test('MarkdownContent and documentExport preserve balanced-paren URLs and heading hashes like C#', () => {
+  const md = [
+    '### C#',
+    '## Closing Hashes ##',
+    'See [Newton](https://en.wikipedia.org/wiki/Newton%27s_laws_(physics)) for details.',
+  ].join('\n');
+
+  const html = renderToStaticMarkup(React.createElement(MarkdownContent, { text: md }));
+  assert.ok(html.includes('>C#</h3>'), `Expected C# heading to stay intact, got: ${html}`);
+  assert.ok(
+    html.includes('>Closing Hashes</h2>'),
+    `Expected whitespace-separated closing hashes to be stripped, got: ${html}`
+  );
+  assert.ok(
+    html.includes('href="https://en.wikipedia.org/wiki/Newton%27s_laws_(physics)"'),
+    `Expected balanced-paren URL to stay intact, got: ${html}`
+  );
+
+  const blocks = parseMarkdownToBlocks('See [Newton](https://en.wikipedia.org/wiki/Newton%27s_laws_(physics)) for details.');
+  assert.equal(blocks[0]?.kind, 'paragraph');
+  if (blocks[0]?.kind === 'paragraph') {
+    assert.equal(
+      blocks[0].text,
+      'See Newton (https://en.wikipedia.org/wiki/Newton%27s_laws_(physics)) for details.'
+    );
+  }
+});
