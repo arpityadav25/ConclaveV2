@@ -42,6 +42,7 @@ Your projects, chats, files, and API keys stay in your own browser (IndexedDB). 
   - **Claims audit & softening**: Scans the final deliverable for factual/quantitative claims, flags unsupported or risky statements (optionally checked against live web research), and supports one-click softening of flagged claims.
   - Download as **Word (`.docx`)**, **PDF (`.pdf`)**, or **Plain text (`.txt`)**, plus **Markdown (`.md`)** and **JSON (`.json`)** under **More formats**.
 - **Practice Mode (Test Mode)**: Run simulated collaboration scenarios (`early_exit`, `open_items`, `deadlock`, `cap`, `failover`, `all_exhausted`, `orchestrator_failover`) and stand-in research sources without consuming live API credits.
+- **Appearance & Themes**: Customize `System`/`Dark`/`Light` theme modes, **12 coordinated color schemes**, **8 icon styles** (`Classic`, `Minimal`, `Solid`, `Duotone`, `Comic`, `Sci-Fi`, `Sketch`, `Retro`), **3 glass finishes** (`Frosted`, `Clear`, `Solid`), animated canvas backgrounds with intensity/speed controls, subtle film grain, cursor glow, and interactive 3D card tilt.
 - **Backup Export / Import**: Export your workspace as JSON (backup format version 5; imports v1–v5). Binary attachments up to 5 MB per file (25 MB total) are embedded; larger files are listed as excluded.
 
 ## How Team Reviews Work
@@ -93,6 +94,7 @@ Configuration matches `render.yaml`:
 
 - **Runtime**: `node` (`plan: free`)
 - **Build Command**: `npm ci && npm run build`
+  > **Note on `npm ci` & `package-lock.json`**: Because Render runs `npm ci`, any `package-lock.json` committed in your repository must stay in sync with `package.json`. If a deploy fails with `npm error code EUSAGE` / `Missing: ... from lock file` after dependencies are added or updated, run `npm install` locally and commit/push the updated `package-lock.json` (or update your Render **Build Command** to `npm install && npm run build`).
 - **Start Command**: `npm start`
 - **Health Check Path**: `/healthz`
 - **Environment variables** (see `.env.example`):
@@ -119,7 +121,8 @@ Configuration matches `render.yaml`:
 - `client/src/engine/` — Collaboration engine (`runner.ts`, `depth.ts`, `exit.ts`, `ledger.ts`, `failover.ts`, `focusedPass.ts`, `claimsScan.ts`, `claimsAudit.ts`, `deliverableChecks.ts`, `research.ts`, `projectMemory.ts`, `userDecisions.ts`, `finalOutput*.ts`, `progress.ts`, `projectTokens.ts`, `runFixture.ts`, `untrusted.ts`, `validation.ts`, `prompts.ts`).
 - `client/src/orchestrator/` — Orchestrator chat, guided interview rules, draft permission and `READY_TO_DRAFT` handling, requirements validation/versioning, context builder, local file extraction (`pdfjs-dist`, `mammoth`), and chat retention.
 - `client/src/db/` — Versioned Dexie schema (`AgentCouncilDB`, v9), centralized project-scoped setting key prefixes, and backup export/import.
-- `client/src/pages/` — Top-level views (`AgentsPage`, `OrchestratorChatPage`, `RequirementsPage`, `CollaborationPage`, `ModelsPage`, `TagsPage`, `SettingsPage`) and collaboration sub-tabs (`collaboration/` including `SourcesTab`, `DecisionsNeededPanel`, `ProgressTicker`, `PreviewNextTurnModal`, `FinalOutputTab`, `LedgerTab`, `RollingSummaryTab`, `ModelSwapsTab`, `AgentDiscussionTab`).
+- `client/src/pages/` — Top-level views (`AgentsPage`, `OrchestratorChatPage`, `RequirementsPage`, `CollaborationPage`, `ModelsPage`, `TagsPage`, `AppearancePage`, `SettingsPage`) and collaboration sub-tabs (`collaboration/` including `SourcesTab`, `DecisionsNeededPanel`, `ProgressTicker`, `PreviewNextTurnModal`, `FinalOutputTab`, `LedgerTab`, `RollingSummaryTab`, `ModelSwapsTab`, `AgentDiscussionTab`).
+- `client/src/components/` — Shared UI components (`BrandMark`, `TiltCard`, `icons`, `Sidebar`, `AnimatedBackdrop`, `UnlockScreen`, modals, and loading states).
 - `client/src/providers/` — Unified `callModel()` gateway, provider adapters, model status/cooldown tracking, and error normalization.
 - `server/` — Stateless Express server (`index.ts`), session/token auth (`auth.ts`), SSRF-safe HTTPS forwarder (`forward.ts`), SSRF-safe web research & page fetch proxy (`research.ts`), and CSP/security helpers (`security.ts`).
 
