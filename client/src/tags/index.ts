@@ -35,17 +35,23 @@ export async function deleteTag(id: string): Promise<number> {
   await db.transaction('rw', [db.tags, db.agents], async () => {
     await db.tags.delete(id);
     const allAgents = await db.agents.toArray();
+    const now = Date.now();
+    const updatedAgents = [];
     for (const agent of allAgents) {
       const hasPrimary = agent.primary_tag === id;
       const hasSecondary = agent.secondary_tags.includes(id);
       if (hasPrimary || hasSecondary) {
-        await db.agents.update(agent.id, {
+        updatedAgents.push({
+          ...agent,
           primary_tag: hasPrimary ? null : agent.primary_tag,
           secondary_tags: agent.secondary_tags.filter((t) => t !== id),
-          updated_at: Date.now(),
+          updated_at: now,
         });
-        clearedCount += 1;
       }
+    }
+    clearedCount = updatedAgents.length;
+    if (updatedAgents.length > 0) {
+      await db.agents.bulkPut(updatedAgents);
     }
   });
   return clearedCount;

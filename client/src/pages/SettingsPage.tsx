@@ -40,6 +40,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadingButton } from '@/components/Loading';
 import { ProjectMemoryCard } from '@/components/ProjectMemoryCard';
 import { TiltCard } from '@/components/TiltCard';
+import { triggerBlobDownload } from '@/utils/download';
 
 interface SettingsPageProps {
   activeProjectId: string | null;
@@ -167,6 +168,9 @@ export function SettingsPage({
     researchProvider === 'google_cse';
 
   async function handleResearchProviderChange(next: ResearchProviderId) {
+    const prevProvider = researchProvider;
+    const prevLast4 = savedResearchKeyLast4;
+    const prevCse = researchCseDraft;
     setResearchProvider(next);
     setResearchKeyDraft('');
     const existing = getResearchApiKey(next);
@@ -180,6 +184,9 @@ export function SettingsPage({
         message: `Web search backend preference updated to "${next === 'auto' ? 'Auto' : next}".`,
       });
     } catch (err) {
+      setResearchProvider(prevProvider);
+      setSavedResearchKeyLast4(prevLast4);
+      setResearchCseDraft(prevCse);
       setFeedback({
         tone: 'error',
         message: humanizeErrorMessage(err, 'Could not update search backend preference.'),
@@ -377,15 +384,24 @@ export function SettingsPage({
   }
 
   async function handleRetentionChange(next: ChatRetentionPolicy) {
+    const prev = retentionDraft;
     setRetentionDraft(next);
-    await setChatRetentionSetting(next);
-    await onRefresh();
-    const label =
-      next === 'never' ? 'Keep forever' : next === '7_days' ? '7 days' : '30 days';
-    setFeedback({
-      tone: 'ok',
-      message: `Chat cleanup updated to "${label}". It runs each time you open Conclave.`,
-    });
+    try {
+      await setChatRetentionSetting(next);
+      await onRefresh();
+      const label =
+        next === 'never' ? 'Keep forever' : next === '7_days' ? '7 days' : '30 days';
+      setFeedback({
+        tone: 'ok',
+        message: `Chat cleanup updated to "${label}". It runs each time you open Conclave.`,
+      });
+    } catch (err) {
+      setRetentionDraft(prev);
+      setFeedback({
+        tone: 'error',
+        message: humanizeErrorMessage(err, 'Could not update chat cleanup preference.'),
+      });
+    }
   }
 
   async function confirmClearChat() {
@@ -420,12 +436,7 @@ export function SettingsPage({
       const { json, fileName, report } = await exportBackup(includeKeys);
       setExcludedReport(report.excludedFiles);
       const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      a.click();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(fileName, blob);
       await onRefresh();
       const summary = `Saved ${fileName} with ${report.messageCount} messages, ${report.requirementCount} requirement versions, ${report.finalOutputCount} final plans, and ${report.teamPresetCount} team presets.`;
       setFeedback({

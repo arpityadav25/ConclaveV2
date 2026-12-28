@@ -54,7 +54,7 @@ function makeContent(overrides: Partial<RequirementsContent> = {}): Requirements
     functional_requirements: ['Market analysis'],
     non_functional_requirements: [],
     constraints: ['Max budget 5,000 INR'],
-    assumptions: ['Small shops use Android phones', 'English/Hindi summary is fine'],
+    assumptions: ['Small shops use Android phones', 'English summary is fine'],
     open_questions: [],
     important_decisions: ['Confirmed by you: Small shops use Android phones'],
     ...overrides,
@@ -80,7 +80,7 @@ test('applyBulkAssumptionAction supports confirm_all (deduped) and delete_all', 
   assert.deepEqual(confirmed.assumptions, []);
   assert.deepEqual(confirmed.important_decisions, [
     'Confirmed by you: Small shops use Android phones',
-    'Confirmed by you: English/Hindi summary is fine',
+    'Confirmed by you: English summary is fine',
   ]);
 
   const cleared = applyBulkAssumptionAction(base, 'delete_all');

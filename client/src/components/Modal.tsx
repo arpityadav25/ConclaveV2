@@ -13,6 +13,10 @@ const FOCUSABLE_SELECTOR = [
 const EXIT_ANIMATION_MS = 160;
 const openModalStack: symbol[] = [];
 
+export function hasOpenModal(): boolean {
+  return openModalStack.length > 0;
+}
+
 export interface ModalProps {
   open: boolean;
   onClose: () => void;

@@ -298,9 +298,11 @@ export function LedgerTab({
                         </td>
                         <td
                           title={sanitizeModelOutput(item.text)}
-                          className="ui-text-secondary max-w-[200px] truncate px-2.5 py-2.5"
+                          className="ui-text-secondary max-w-[240px] px-2.5 py-2.5 align-top"
                         >
-                          <MarkdownContent inline text={item.text} />
+                          <div className="line-clamp-2 break-words leading-snug">
+                            <MarkdownContent inline text={item.text} />
+                          </div>
                         </td>
                         <td className="ui-text-secondary whitespace-nowrap px-2.5 py-2.5">
                           <span>

@@ -30,11 +30,13 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const titleId = React.useId();
+
   return (
     <Modal
       open={open}
       onClose={onCancel}
-      labelledBy="confirm-dialog-title"
+      labelledBy={titleId}
       busy={busy}
       closeOnBackdrop={!busy}
       backdropClassName="glass-backdrop fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] sm:p-4"
@@ -42,7 +44,7 @@ export function ConfirmDialog({
     >
       <div className="flex items-start justify-between gap-4">
         <h2
-          id="confirm-dialog-title"
+          id={titleId}
           className="text-base font-semibold ui-text"
         >
           {title}

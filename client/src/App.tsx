@@ -28,8 +28,8 @@ import {
   getCollabTestMode,
   isRequirementsLockedByRun,
   setCollabTestMode,
-  subscribeToProjectRun,
-} from '@/engine';
+} from '@/engine/runner';
+import { subscribeToProjectRun } from '@/engine/runStore';
 import { clearExpiredCooldowns, listModels } from '@/providers';
 import { listTags } from '@/tags';
 import { listTeamPresets } from '@/presets';
@@ -41,7 +41,6 @@ import { UnlockScreen } from '@/components/UnlockScreen';
 import { AmbientCursorGlow } from '@/components/AmbientCursorGlow';
 import { SurfaceEffects } from '@/components/SurfaceEffects';
 import { BrandMark } from '@/components/BrandMark';
-import { BackgroundAnimation } from '@/components/BackgroundAnimation';
 import {
   APPEARANCE_STORAGE_KEY,
   getThemeColorForScheme,
@@ -76,6 +75,9 @@ const RequirementsPage = lazy(() =>
 );
 const CollaborationPage = lazy(() =>
   import('@/pages/CollaborationPage').then((m) => ({ default: m.CollaborationPage }))
+);
+const BackgroundAnimation = lazy(() =>
+  import('@/components/BackgroundAnimation').then((m) => ({ default: m.BackgroundAnimation }))
 );
 
 export function App() {
@@ -406,17 +408,17 @@ export function App() {
     const seq = ++selectSeqRef.current;
     const lockSeq = ++lockCheckSeqRef.current;
     activeProjectIdRef.current = projectId;
-    setActiveProjectId(projectId);
-    await setSetting(SETTING_KEYS.ACTIVE_PROJECT_ID, projectId);
     const [projAgents, reqLocked] = await Promise.all([
       listProjectAgents(projectId),
       isRequirementsLockedByRun(projectId),
     ]);
     if (selectSeqRef.current !== seq) return;
+    setActiveProjectId(projectId);
     setAgents(projAgents);
     if (lockCheckSeqRef.current === lockSeq && activeProjectIdRef.current === projectId) {
       setRequirementsLocked(reqLocked);
     }
+    await setSetting(SETTING_KEYS.ACTIVE_PROJECT_ID, projectId);
   }
 
   async function handleToggleCollabTestMode(enabled: boolean) {
@@ -512,15 +514,19 @@ export function App() {
       data-bg-animated={appearance.animation !== 'none' ? 'true' : undefined}
     >
       <IconStyleFilters />
-      <BackgroundAnimation
-        theme={theme}
-        colorScheme={appearance.colorScheme}
-        animation={appearance.animation}
-        intensity={appearance.intensity}
-        speed={appearance.speed}
-        interactive={appearance.interactive}
-        ambientParallax={appearance.ambientParallax}
-      />
+      {appearance.animation !== 'none' && (
+        <Suspense fallback={null}>
+          <BackgroundAnimation
+            theme={theme}
+            colorScheme={appearance.colorScheme}
+            animation={appearance.animation}
+            intensity={appearance.intensity}
+            speed={appearance.speed}
+            interactive={appearance.interactive}
+            ambientParallax={appearance.ambientParallax}
+          />
+        </Suspense>
+      )}
       {appearance.cursorGlow && <AmbientCursorGlow userEnabled />}
       {appearance.grain && <div className="film-grain-overlay" aria-hidden="true" />}
       <SurfaceEffects

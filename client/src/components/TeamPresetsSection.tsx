@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronRight,
@@ -28,6 +28,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Modal } from '@/components/Modal';
 import { LoadingButton } from '@/components/Loading';
 import { TiltCard } from '@/components/TiltCard';
+import { triggerBlobDownload } from '@/utils/download';
 
 interface TeamPresetsSectionProps {
   projectId: string;
@@ -67,6 +68,19 @@ export function TeamPresetsSection({
     preset: TeamPresetRecord;
     plan: SlotApplyPlan;
   } | null>(null);
+
+  useEffect(() => {
+    setCreateOpen(false);
+    setNewName('');
+    setNewDesc('');
+    setRenameTarget(null);
+    setRenameDraft('');
+    setRenameDescDraft('');
+    setDeleteTarget(null);
+    setApplyTarget(null);
+    setCheckingPresetId(null);
+    setFeedback(null);
+  }, [projectId]);
 
   async function handleCreatePreset(e: React.FormEvent) {
     e.preventDefault();
@@ -178,12 +192,7 @@ export function TeamPresetsSection({
   function handleExportPreset(preset: TeamPresetRecord) {
     const json = formatPresetExportJson(preset);
     const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `preset-${preset.id}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(`preset-${preset.id}.json`, blob);
   }
 
   async function handleImportFiles(e: React.ChangeEvent<HTMLInputElement>) {

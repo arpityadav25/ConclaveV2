@@ -12,6 +12,7 @@ import { humanizeErrorMessage } from '@/providers';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadingButton } from '@/components/Loading';
 import { TiltCard } from '@/components/TiltCard';
+import { triggerBlobDownload } from '@/utils/download';
 
 interface TagsPageProps {
   tags: TagRecord[];
@@ -62,12 +63,7 @@ function splitLines(value: string): string[] {
 
 function downloadJson(fileName: string, data: unknown) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  a.click();
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(fileName, blob);
 }
 
 export function TagsPage({ tags, onRefresh }: TagsPageProps) {
@@ -354,13 +350,18 @@ export function TagsPage({ tags, onRefresh }: TagsPageProps) {
 
       {/* Search + category filter bar */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="glass-inset flex flex-wrap items-center gap-1 rounded-xl p-1">
+        <div
+          role="group"
+          aria-label="Filter roles by category"
+          className="glass-inset flex flex-wrap items-center gap-1 rounded-xl p-1"
+        >
           {categories.map((cat) => {
             const active = selectedCategory === cat;
             return (
               <button
                 key={cat}
                 type="button"
+                aria-pressed={active}
                 onClick={() => setSelectedCategory(cat)}
                 className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   active

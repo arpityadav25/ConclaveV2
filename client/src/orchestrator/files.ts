@@ -221,30 +221,33 @@ export async function promoteAttachmentToProjectFile(fileId: string): Promise<vo
 export async function garbageCollectUnreferencedAttachments(
   projectId?: string
 ): Promise<{ deletedCount: number; freedBytes: number }> {
-  const allMessages = projectId
-    ? await db.messages.where('project_id').equals(projectId).toArray()
-    : await db.messages.toArray();
+  return db.transaction('rw', [db.messages, db.project_files], async () => {
+    const allMessages = projectId
+      ? await db.messages.where('project_id').equals(projectId).toArray()
+      : await db.messages.toArray();
 
-  const referencedIds = new Set<string>();
-  for (const msg of allMessages) {
-    for (const id of msg.attachment_ids || []) {
-      referencedIds.add(id);
+    const referencedIds = new Set<string>();
+    for (const msg of allMessages) {
+      for (const id of msg.attachment_ids || []) {
+        referencedIds.add(id);
+      }
     }
-  }
 
-  const candidateFiles = projectId
-    ? await db.project_files.where('project_id').equals(projectId).toArray()
-    : await db.project_files.toArray();
+    const candidateFiles = projectId
+      ? await db.project_files.where('project_id').equals(projectId).toArray()
+      : await db.project_files.toArray();
 
-  const orphans = candidateFiles.filter(
-    (f) => f.scope === 'attachment' && !referencedIds.has(f.id)
-  );
+    const orphans = candidateFiles.filter(
+      (f) => f.scope === 'attachment' && !referencedIds.has(f.id)
+    );
 
-  let freedBytes = 0;
-  for (const orphan of orphans) {
-    freedBytes += orphan.size || 0;
-    await db.project_files.delete(orphan.id);
-  }
+    if (orphans.length === 0) {
+      return { deletedCount: 0, freedBytes: 0 };
+    }
 
-  return { deletedCount: orphans.length, freedBytes };
+    const freedBytes = orphans.reduce((sum, orphan) => sum + (orphan.size || 0), 0);
+    await db.project_files.bulkDelete(orphans.map((orphan) => orphan.id));
+
+    return { deletedCount: orphans.length, freedBytes };
+  });
 }

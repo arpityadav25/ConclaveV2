@@ -1062,14 +1062,14 @@ export function OrchestratorChatPage({
           liftPx={2}
           scaleOnHover={1.003}
           flattenOnFocus
-          className="glass-panel flex h-[calc(100dvh-8.75rem)] min-h-[260px] flex-col overflow-hidden rounded-2xl sm:h-[calc(100dvh-10.5rem)] md:h-[calc(100dvh-10rem)] md:min-h-[560px]"
+          className="glass-panel flex h-[calc(100dvh-8.75rem)] min-h-[260px] flex-col overflow-hidden rounded-2xl sm:h-[calc(100dvh-10.5rem)] md:h-[calc(100dvh-10rem)] md:min-h-[360px] [@media(min-height:760px)]:md:min-h-[560px]"
         >
           {/* Messages feed */}
           <div ref={messagesFeedRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-3.5 py-4 sm:px-6 sm:py-5">
             {loading ? (
               <LoadingBlock label="Loading conversation..." size="md" variant="inset" />
             ) : messages.length === 0 ? (
-              <div className="flex h-full min-h-[280px] flex-col items-center justify-center text-center">
+              <div className="flex h-full min-h-[200px] flex-col items-center justify-center py-6 text-center">
                 <p className="text-base font-medium ui-text">
                   Start planning {project.name}
                 </p>
@@ -1367,7 +1367,7 @@ export function OrchestratorChatPage({
                       className="glass-inset inline-flex items-center gap-1.5 rounded-lg px-2 py-1 ui-text-secondary"
                     >
                       <Paperclip className="h-3 w-3" />
-                      <span className="max-w-[180px] truncate">{file.filename}</span>
+                      <span title={file.filename} className="max-w-[180px] truncate">{file.filename}</span>
                       <button
                         type="button"
                         onClick={() =>
@@ -1390,6 +1390,7 @@ export function OrchestratorChatPage({
               value={composerText}
               onChange={(e) => setComposerText(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   void handleSend();

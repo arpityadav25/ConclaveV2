@@ -295,6 +295,8 @@ export function RequirementsPage({
   const activeProjectIdRef = useRef<string | null>(project?.id ?? null);
   const loadSeqRef = useRef(0);
   const genAbortRef = useRef<AbortController | null>(null);
+  const approveTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const approveRegionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -350,6 +352,16 @@ export function RequirementsPage({
           rows[0] ??
           null;
         setSelectedId(match?.id ?? null);
+      } catch (err) {
+        if (mountedRef.current && activeProjectIdRef.current === projectId && loadSeqRef.current === seq) {
+          setFeedback({
+            tone: 'error',
+            message: humanizeErrorMessage(
+              err,
+              'Could not load requirements versions. Please try again.'
+            ),
+          });
+        }
       } finally {
         if (mountedRef.current && activeProjectIdRef.current === projectId && loadSeqRef.current === seq) {
           setLoading(false);
@@ -404,6 +416,17 @@ export function RequirementsPage({
     const mode = inferFinalOutputMode(selected.content, project?.name);
     return checkDraftThinness(selected.content, mode);
   }, [selected, project?.name]);
+
+  const showInlineApproveOptions =
+    confirmApproveOpen &&
+    selected?.status === 'draft' &&
+    ((hasFinalOutputContent(selected.content) && !selected.content.final_output?.confirmed) ||
+      selected.content.assumptions.length > 0);
+
+  useEffect(() => {
+    if (!showInlineApproveOptions) return;
+    approveRegionRef.current?.focus({ preventScroll: false });
+  }, [showInlineApproveOptions]);
 
   async function handleAskOrchestratorAboutThinness() {
     if (!project || !selected || selected.status !== 'draft') return;
@@ -1053,6 +1076,7 @@ export function RequirementsPage({
                         <span>Edit draft</span>
                       </button>
                       <button
+                        ref={approveTriggerRef}
                         type="button"
                         disabled={requirementsLocked}
                         title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
@@ -1149,9 +1173,18 @@ export function RequirementsPage({
                   }
                   return (
                     <div
+                      ref={approveRegionRef}
+                      tabIndex={-1}
                       role="region"
                       aria-label="Approve draft options"
-                      className="notice-warn space-y-3 rounded-xl px-4 py-3 text-sm"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && !approving && !savingDraft) {
+                          e.preventDefault();
+                          setConfirmApproveOpen(false);
+                          approveTriggerRef.current?.focus({ preventScroll: true });
+                        }
+                      }}
+                      className="notice-warn space-y-3 rounded-xl px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[var(--accent)]"
                     >
                       <p className="font-medium">
                         Before approving v{selected.version}: {parts.join(' and ')}.

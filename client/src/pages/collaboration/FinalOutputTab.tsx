@@ -75,6 +75,7 @@ import { buildTextDownloadFilename, markdownToPlainText } from '@/utils/plainTex
 import { formatFinalPlanSectionPlainText } from '@/utils/textExportFormatters';
 import { triggerBlobDownload, triggerFileDownload, triggerTextDownload } from '@/utils/download';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { hasOpenModal } from '@/components/Modal';
 import { LoadingButton } from '@/components/Loading';
 import { MarkdownContent } from '@/components/MarkdownContent';
 import { sanitizeModelOutput } from '@/engine/untrusted';
@@ -164,6 +165,10 @@ export function FinalOutputTab({
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [exportingKey, setExportingKey] = useState<string | null>(null);
   const [exportWarning, setExportWarning] = useState<string | null>(null);
+  const [pendingPdfExport, setPendingPdfExport] = useState<{
+    scope: 'full' | 'section';
+    warning: string;
+  } | null>(null);
   const [moreFormatsOpen, setMoreFormatsOpen] = useState(false);
   const [moreFormatsAlign, setMoreFormatsAlign] = useState<'left' | 'right'>('left');
   const [editingPart, setEditingPart] = useState<FinalOutputPartKey | null>(null);
@@ -185,22 +190,35 @@ export function FinalOutputTab({
   const abortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const moreItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const partTabRefs = useRef<Partial<Record<FinalOutputPartKey, HTMLButtonElement | null>>>({});
   const lastAutoSelectedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!moreFormatsOpen) return;
+    const focusFirstEnabled = () => {
+      const firstEnabled = moreItemRefs.current.find((el) => el && !el.disabled);
+      firstEnabled?.focus();
+    };
+    const raf = window.requestAnimationFrame(focusFirstEnabled);
     const onPointerDown = (e: MouseEvent) => {
       if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setMoreFormatsOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreFormatsOpen(false);
+      if (e.key === 'Escape') {
+        if (hasOpenModal()) return;
+        e.preventDefault();
+        setMoreFormatsOpen(false);
+        moreTriggerRef.current?.focus();
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
     return () => {
+      window.cancelAnimationFrame(raf);
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
@@ -684,7 +702,8 @@ export function FinalOutputTab({
 
   async function handleBinaryExport(
     scope: 'full' | 'section',
-    format: 'docx' | 'pdf'
+    format: 'docx' | 'pdf',
+    skipPdfWarning = false
   ) {
     if (!currentRecord || exportingKey) return;
     const key = `${scope}-${format}`;
@@ -697,6 +716,24 @@ export function FinalOutputTab({
           ? mod.buildFullVersionExportDocument(projectName, currentRecord)
           : mod.buildSectionExportDocument(projectName, currentRecord, activePart);
       if (!payload) return;
+
+      if (format === 'pdf' && !skipPdfWarning) {
+        const allText = [
+          payload.title,
+          ...payload.metaLines,
+          ...payload.sections.flatMap((s) => [s.heading, s.bodyMarkdown]),
+        ].join('\n');
+        const unsupported = mod.detectUnsupportedPdfCharacters(allText);
+        const warning = mod.buildPdfUnsupportedWarning(unsupported);
+        if (warning) {
+          setPendingPdfExport({
+            scope,
+            warning,
+          });
+          return;
+        }
+      }
+
       const result =
         format === 'docx'
           ? await mod.generateDocxExport(payload)
@@ -935,7 +972,13 @@ export function FinalOutputTab({
       ) : (
         <div className="space-y-4">
           {/* Status line + prominent copy prompt + exports */}
-          <TiltCard as="section" maxTilt={3} className="glass-panel relative z-20 space-y-3 rounded-2xl p-4">
+          <TiltCard
+            as="section"
+            maxTilt={3}
+            className={`glass-panel relative space-y-3 rounded-2xl p-4 ${
+              moreFormatsOpen ? 'z-40' : 'z-20'
+            }`}
+          >
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div className="ui-text-muted space-y-1 text-xs">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -1091,9 +1134,11 @@ export function FinalOutputTab({
 
               <div ref={moreMenuRef} className="relative">
                 <button
+                  ref={moreTriggerRef}
                   type="button"
                   aria-expanded={moreFormatsOpen}
                   aria-haspopup="menu"
+                  aria-controls="final-output-more-formats-menu"
                   onClick={() => {
                     if (!moreFormatsOpen && moreMenuRef.current) {
                       const rect = moreMenuRef.current.getBoundingClientRect();
@@ -1110,27 +1155,56 @@ export function FinalOutputTab({
                 </button>
                 {moreFormatsOpen && (
                   <div
+                    id="final-output-more-formats-menu"
                     role="menu"
+                    onKeyDown={(e) => {
+                      const enabled = moreItemRefs.current.filter(
+                        (el): el is HTMLButtonElement => Boolean(el && !el.disabled)
+                      );
+                      if (enabled.length === 0) return;
+                      const currentIdx = enabled.indexOf(
+                        document.activeElement as HTMLButtonElement
+                      );
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        enabled[(currentIdx + 1) % enabled.length].focus();
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        enabled[(currentIdx - 1 + enabled.length) % enabled.length].focus();
+                      } else if (e.key === 'Home') {
+                        e.preventDefault();
+                        enabled[0].focus();
+                      } else if (e.key === 'End') {
+                        e.preventDefault();
+                        enabled[enabled.length - 1].focus();
+                      }
+                    }}
                     className={`glass-modal absolute z-30 mt-1.5 min-w-[190px] max-w-[calc(100vw-2rem)] space-y-0.5 rounded-xl p-1.5 ${
                       moreFormatsAlign === 'right' ? 'right-0' : 'left-0'
                     }`}
                   >
                     <button
+                      ref={(el) => {
+                        moreItemRefs.current[0] = el;
+                      }}
                       type="button"
                       role="menuitem"
                       disabled={!hasAnyPlanContent}
                       onClick={handleExportFullMd}
-                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] focus:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Download className="h-3.5 w-3.5 shrink-0" />
                       <span>Full plan (.md)</span>
                     </button>
                     <button
+                      ref={(el) => {
+                        moreItemRefs.current[1] = el;
+                      }}
                       type="button"
                       role="menuitem"
                       disabled={!primaryText.trim()}
                       onClick={handleExportPromptMd}
-                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] focus:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Download className="h-3.5 w-3.5 shrink-0" />
                       <span>
@@ -1138,10 +1212,13 @@ export function FinalOutputTab({
                       </span>
                     </button>
                     <button
+                      ref={(el) => {
+                        moreItemRefs.current[2] = el;
+                      }}
                       type="button"
                       role="menuitem"
                       onClick={handleExportJson}
-                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs"
+                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] focus:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs focus:outline-none"
                     >
                       <Download className="h-3.5 w-3.5 shrink-0" />
                       <span>Data (.json)</span>
@@ -1941,6 +2018,26 @@ export function FinalOutputTab({
         tone="danger"
         onConfirm={confirmPendingNav}
         onCancel={() => setPendingNav(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingPdfExport !== null}
+        title="Unsupported characters in PDF"
+        description={
+          pendingPdfExport
+            ? `${pendingPdfExport.warning.replace('could not display', 'cannot display').replace('and replaced them', 'and will replace them')}\n\nCancel to export as Word (.docx) or Plain text (.txt), or continue to download the PDF anyway.`
+            : ''
+        }
+        confirmLabel="Download PDF anyway"
+        cancelLabel="Cancel"
+        onConfirm={() => {
+          const target = pendingPdfExport;
+          setPendingPdfExport(null);
+          if (target) {
+            void handleBinaryExport(target.scope, 'pdf', true);
+          }
+        }}
+        onCancel={() => setPendingPdfExport(null)}
       />
     </div>
   );

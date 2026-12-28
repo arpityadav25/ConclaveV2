@@ -1,6 +1,7 @@
 import {
   collabRunSettingKey,
   db,
+  interviewGateFiredKey,
   projectMemorySettingKey,
   reqDraftPermissionSettingKey,
   tagSuggestionsSettingKey,
@@ -125,6 +126,7 @@ export async function deleteProject(projectId: string): Promise<void> {
       await db.settings.delete(tagSuggestionsSettingKey(projectId));
       await db.settings.delete(reqDraftPermissionSettingKey(projectId));
       await db.settings.delete(projectMemorySettingKey(projectId));
+      await db.settings.delete(interviewGateFiredKey(projectId));
       await db.projects.delete(projectId);
     }
   );

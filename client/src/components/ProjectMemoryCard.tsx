@@ -66,6 +66,7 @@ export function ProjectMemoryCard({
   useEffect(() => {
     if (isControlled) return;
     let cancelled = false;
+    setInternalMemory(null);
     getProjectMemory(projectId)
       .then((rec) => {
         if (!cancelled) setInternalMemory(rec);
@@ -80,6 +81,7 @@ export function ProjectMemoryCard({
 
   useEffect(() => {
     setEditing(false);
+    setDraft('');
     setFeedback(null);
     setConfirmClearOpen(false);
   }, [projectId]);
