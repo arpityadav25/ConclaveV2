@@ -8,6 +8,12 @@ import type {
   TagRecord,
 } from '@/db/types';
 import type { ProviderMessage } from '@/providers/types';
+import {
+  WORKSPACE_STATE_LABEL,
+  buildWorkspaceCapabilitiesText,
+  formatWorkspaceStateBlock,
+  type RuntimeCapabilitiesSnapshot,
+} from './capabilities';
 import { stripReadyToDraftMarker } from './draftProposal';
 import { selectRelevantFileExcerpt } from './fileUtils';
 import {
@@ -54,6 +60,8 @@ export interface BuildOrchestratorContextInput {
   reserveOutputTokens?: number;
   runStatus?: RunStatusContextSnapshot;
   draftPermission?: DraftPermission;
+  includeCapabilities?: boolean;
+  workspaceState?: RuntimeCapabilitiesSnapshot;
 }
 
 export interface ContextBuildStats {
@@ -71,6 +79,8 @@ export interface ContextBuildStats {
   runStatusTruncated?: boolean;
   requirementsStatusIncluded?: boolean;
   draftCoverageIncluded?: boolean;
+  capabilitiesIncluded?: boolean;
+  workspaceStateIncluded?: boolean;
 }
 
 export interface BuildOrchestratorContextResult {
@@ -187,7 +197,11 @@ export function buildOrchestratorContext(
       ? '\n\nOPEN REQUIREMENT CHECK: The "Final Output" section is proposed but not yet confirmed by the owner. Ask the owner to confirm or adjust it before treating it as locked.'
       : '';
   const draftPermission: DraftPermission = input.draftPermission ?? 'ask';
-  const p1 = `${input.orchestratorPrompt.trim()}\n\n${STAGE2_SYSTEM_RULES}\n\n${STAGE2_INTERVIEW_RULES}\n\nDraft permission: ${draftPermission}${finalOutputNotice}`;
+  const capabilitiesIncluded = Boolean(input.includeCapabilities);
+  const capabilitiesSection = capabilitiesIncluded
+    ? `\n\n${buildWorkspaceCapabilitiesText()}`
+    : '';
+  const p1 = `${input.orchestratorPrompt.trim()}\n\n${STAGE2_SYSTEM_RULES}\n\n${STAGE2_INTERVIEW_RULES}${capabilitiesSection}\n\nDraft permission: ${draftPermission}${finalOutputNotice}`;
   systemSections.push(p1);
   usedTokens += estimateTokens(p1) + 8;
 
@@ -248,6 +262,16 @@ export function buildOrchestratorContext(
     if (runStatusIncluded) {
       runStatusTruncated = formatted.truncated;
     }
+  }
+
+  // Priority 3c (trimmable under tight budgets): Local-only per-project WORKSPACE STATE block
+  let workspaceStateIncluded = false;
+  if (input.workspaceState) {
+    const stateSection = wrapUntrustedData(
+      WORKSPACE_STATE_LABEL,
+      formatWorkspaceStateBlock(input.workspaceState)
+    );
+    workspaceStateIncluded = tryAppendContextSection(stateSection);
   }
 
   // Priority 3: Approved requirements (user message, untrusted framing)
@@ -454,6 +478,8 @@ export function buildOrchestratorContext(
       runStatusTruncated,
       requirementsStatusIncluded: true,
       draftCoverageIncluded,
+      capabilitiesIncluded,
+      workspaceStateIncluded,
     },
   };
 }

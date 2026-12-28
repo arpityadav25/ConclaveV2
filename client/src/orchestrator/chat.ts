@@ -20,12 +20,18 @@ import type {
 import {
   GEMINI_SUMMARY_MAX_TOKENS,
   callAgentModel,
+  countBriefWords,
   formatOrchestratorSwapChatNotice,
+  getCollabTestMode,
   getInitialOutputMaxTokens,
+  getProjectMemory,
   getThinkingEffortForAttempt,
   hasUsableFallbackModel,
+  isAgentResearchAllowed,
+  isCollabDepth,
   readPersistedRunStatus,
   resolveOutputMaxTokens,
+  resolvePreferredResearchProvider,
   type SwapCallbackEvent,
 } from '@/engine';
 import { getAccessToken, getModelKey } from '@/vault';
@@ -34,6 +40,10 @@ import {
   sanitizeModelOutput,
   wrapUntrustedData,
 } from '@/engine/untrusted';
+import {
+  buildWorkspaceCapabilitiesText,
+  type RuntimeCapabilitiesSnapshot,
+} from './capabilities';
 import {
   buildOrchestratorContext,
   estimateTokens,
@@ -178,6 +188,67 @@ async function isProjectRunLocked(projectId: string): Promise<boolean> {
   }
 }
 
+/**
+ * Reads local-only per-project capability flags from IndexedDB (never makes
+ * network requests or triggers auth side effects).
+ */
+async function loadWorkspaceState(
+  projectId: string,
+  agents: AgentRecord[]
+): Promise<RuntimeCapabilitiesSnapshot> {
+  const [runRec, memoryRec, researchProvider, testMode, finalOutputs] = await Promise.all([
+    db.settings.get(collabRunSettingKey(projectId)).catch(() => undefined),
+    getProjectMemory(projectId).catch(() => null),
+    resolvePreferredResearchProvider().catch(() => 'auto' as const),
+    getCollabTestMode().catch(() => false),
+    db.final_outputs.where('project_id').equals(projectId).toArray().catch(() => []),
+  ]);
+
+  let parsedRun: Partial<CollabRunRecord> | null = null;
+  if (runRec?.value) {
+    try {
+      const candidate = JSON.parse(runRec.value) as unknown;
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsedRun = candidate as Partial<CollabRunRecord>;
+      }
+    } catch {
+      parsedRun = null;
+    }
+  }
+
+  const runDepth = isCollabDepth(parsedRun?.depth) ? parsedRun.depth : null;
+  const focusedPassesEnabled =
+    typeof parsedRun?.focused_passes_enabled === 'boolean'
+      ? parsedRun.focused_passes_enabled
+      : null;
+  const researchEnabledForRun =
+    typeof parsedRun?.research_enabled === 'boolean' ? parsedRun.research_enabled : null;
+  const roleMode = parsedRun?.research_role_mode === 'all' ? 'all' : 'tagged';
+
+  const specialists = agents.filter((a) => a.kind === 'agent');
+  const eligibleResearchAgents = specialists.filter((agent) =>
+    isAgentResearchAllowed(agent, roleMode, specialists)
+  ).length;
+
+  const brief = memoryRec?.brief.trim() ?? '';
+  const latestFinal = [...finalOutputs].sort((a, b) => b.version - a.version)[0];
+  const claimsAudit = latestFinal?.claims_audit;
+
+  return {
+    runDepth,
+    focusedPassesEnabled,
+    researchEnabledForRun,
+    researchProvider,
+    eligibleResearchAgents,
+    totalSpecialists: specialists.length,
+    projectMemoryExists: brief.length > 0,
+    projectMemoryWords: countBriefWords(brief),
+    claimsAuditPresent: Boolean(claimsAudit && claimsAudit.status !== 'failed'),
+    claimsAuditWebVerified: Boolean(claimsAudit?.research_used),
+    collabTestMode: testMode,
+  };
+}
+
 export async function listOrchestratorMessages(projectId: string): Promise<MessageRecord[]> {
   const rows = await db.messages
     .where('[project_id+channel]')
@@ -315,16 +386,25 @@ async function executeOrchestratorTurn(
     signal: options.signal,
     onStatus: options.onStatus,
     buildRequest: async (targetModel, handoff) => {
-      const [messages, files, approvedReq, draftReq, summary, runStatus, draftPermission] =
-        await Promise.all([
-          listOrchestratorMessages(projectId),
-          listProjectFiles(projectId),
-          getLatestApprovedRequirements(projectId),
-          getLatestDraftRequirements(projectId),
-          getProjectSummary(projectId),
-          readPersistedRunStatus(projectId),
-          getDraftPermission(projectId),
-        ]);
+      const [
+        messages,
+        files,
+        approvedReq,
+        draftReq,
+        summary,
+        runStatus,
+        draftPermission,
+        workspaceState,
+      ] = await Promise.all([
+        listOrchestratorMessages(projectId),
+        listProjectFiles(projectId),
+        getLatestApprovedRequirements(projectId),
+        getLatestDraftRequirements(projectId),
+        getProjectSummary(projectId),
+        readPersistedRunStatus(projectId),
+        getDraftPermission(projectId),
+        loadWorkspaceState(projectId, runtime.agents),
+      ]);
 
       const conversationOnly = messages.filter((m) => m.event_kind !== 'model_swap');
       const built = buildOrchestratorContext({
@@ -342,6 +422,8 @@ async function executeOrchestratorTurn(
         contextWindow: targetModel.context_window,
         runStatus,
         draftPermission,
+        includeCapabilities: true,
+        workspaceState,
       });
       lastStats = built.stats;
 
@@ -366,7 +448,10 @@ async function executeOrchestratorTurn(
       };
     },
     getMinimumContextTokens: () =>
-      estimateTokens(runtime.orchestratorPrompt) + estimateTokens(userMessage.content) + 128,
+      estimateTokens(runtime.orchestratorPrompt) +
+      estimateTokens(buildWorkspaceCapabilitiesText()) +
+      estimateTokens(userMessage.content) +
+      128,
     onSwap: async (event) => {
       await appendOrchestratorSwapNotice(projectId, event);
     },
