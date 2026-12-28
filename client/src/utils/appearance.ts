@@ -61,6 +61,10 @@ export type AnimationIntensity = 'subtle' | 'balanced' | 'vivid';
 
 export type AnimationSpeed = 'slow' | 'normal' | 'brisk';
 
+export type EffectStrength = 'soft' | 'normal' | 'strong';
+
+export type SurfacePresetId = 'minimal' | 'balanced' | 'vivid';
+
 export interface AppearanceSettings {
   themeMode: ThemeMode;
   colorScheme: ColorSchemeId;
@@ -70,9 +74,19 @@ export interface AppearanceSettings {
   intensity: AnimationIntensity;
   speed: AnimationSpeed;
   cursorGlow: boolean;
+  cursorGlowStrength: EffectStrength;
   interactive: boolean;
   grain: boolean;
   tiltEnabled: boolean;
+  tiltStrength: EffectStrength;
+  spotlightBorders: boolean;
+  ambientParallax: boolean;
+  clickRipples: boolean;
+  edgeVignette: boolean;
+  gradientShimmer: boolean;
+  magneticButtons: boolean;
+  smoothTransitions: boolean;
+  idleCalm: boolean;
 }
 
 export const APPEARANCE_STORAGE_KEY = 'conclave_appearance';
@@ -86,9 +100,19 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   intensity: 'balanced',
   speed: 'normal',
   cursorGlow: true,
+  cursorGlowStrength: 'normal',
   interactive: true,
   grain: false,
   tiltEnabled: true,
+  tiltStrength: 'normal',
+  spotlightBorders: true,
+  ambientParallax: true,
+  clickRipples: false,
+  edgeVignette: false,
+  gradientShimmer: true,
+  magneticButtons: false,
+  smoothTransitions: true,
+  idleCalm: false,
 };
 
 export const THEME_MODE_OPTIONS: ReadonlyArray<{
@@ -448,6 +472,112 @@ export const SPEED_OPTIONS: ReadonlyArray<{
   { id: 'brisk', label: 'Brisk', multiplier: 2.4 },
 ];
 
+export const EFFECT_STRENGTH_OPTIONS: ReadonlyArray<{
+  id: EffectStrength;
+  label: string;
+}> = [
+  { id: 'soft', label: 'Soft' },
+  { id: 'normal', label: 'Normal' },
+  { id: 'strong', label: 'Strong' },
+];
+
+export type SurfaceEffectKeys = Pick<
+  AppearanceSettings,
+  | 'cursorGlow'
+  | 'cursorGlowStrength'
+  | 'interactive'
+  | 'grain'
+  | 'tiltEnabled'
+  | 'tiltStrength'
+  | 'spotlightBorders'
+  | 'ambientParallax'
+  | 'clickRipples'
+  | 'edgeVignette'
+  | 'gradientShimmer'
+  | 'magneticButtons'
+  | 'smoothTransitions'
+  | 'idleCalm'
+>;
+
+export const SURFACE_PRESETS: Record<SurfacePresetId, SurfaceEffectKeys> = {
+  minimal: {
+    cursorGlow: false,
+    cursorGlowStrength: 'soft',
+    interactive: false,
+    grain: false,
+    tiltEnabled: false,
+    tiltStrength: 'soft',
+    spotlightBorders: false,
+    ambientParallax: false,
+    clickRipples: false,
+    edgeVignette: false,
+    gradientShimmer: false,
+    magneticButtons: false,
+    smoothTransitions: false,
+    idleCalm: true,
+  },
+  balanced: {
+    cursorGlow: true,
+    cursorGlowStrength: 'normal',
+    interactive: true,
+    grain: false,
+    tiltEnabled: true,
+    tiltStrength: 'normal',
+    spotlightBorders: true,
+    ambientParallax: true,
+    clickRipples: false,
+    edgeVignette: false,
+    gradientShimmer: true,
+    magneticButtons: false,
+    smoothTransitions: true,
+    idleCalm: false,
+  },
+  vivid: {
+    cursorGlow: true,
+    cursorGlowStrength: 'strong',
+    interactive: true,
+    grain: true,
+    tiltEnabled: true,
+    tiltStrength: 'strong',
+    spotlightBorders: true,
+    ambientParallax: true,
+    clickRipples: true,
+    edgeVignette: true,
+    gradientShimmer: true,
+    magneticButtons: true,
+    smoothTransitions: true,
+    idleCalm: false,
+  },
+};
+
+export const SURFACE_PRESET_OPTIONS: ReadonlyArray<{
+  id: SurfacePresetId;
+  label: string;
+}> = [
+  { id: 'minimal', label: 'Minimal' },
+  { id: 'balanced', label: 'Balanced' },
+  { id: 'vivid', label: 'Vivid' },
+];
+
+export function detectActiveSurfacePreset(
+  settings: AppearanceSettings
+): SurfacePresetId | null {
+  for (const id of ['minimal', 'balanced', 'vivid'] as const) {
+    const preset = SURFACE_PRESETS[id];
+    const matches = (Object.keys(preset) as Array<keyof SurfaceEffectKeys>).every(
+      (k) => settings[k] === preset[k]
+    );
+    if (matches) return id;
+  }
+  return null;
+}
+
+export function getTiltStrengthMultiplier(strength: EffectStrength): number {
+  if (strength === 'soft') return 0.55;
+  if (strength === 'strong') return 1.45;
+  return 1;
+}
+
 const VALID_THEME_MODES = new Set<ThemeMode>(THEME_MODE_OPTIONS.map((o) => o.id));
 const VALID_COLOR_SCHEMES = new Set<ColorSchemeId>(
   COLOR_SCHEME_OPTIONS.map((o) => o.id)
@@ -465,6 +595,9 @@ const VALID_INTENSITIES = new Set<AnimationIntensity>(
   INTENSITY_OPTIONS.map((o) => o.id)
 );
 const VALID_SPEEDS = new Set<AnimationSpeed>(SPEED_OPTIONS.map((o) => o.id));
+const VALID_STRENGTHS = new Set<EffectStrength>(
+  EFFECT_STRENGTH_OPTIONS.map((o) => o.id)
+);
 
 export function getIntensityMultiplier(intensity: AnimationIntensity): number {
   return INTENSITY_OPTIONS.find((o) => o.id === intensity)?.multiplier ?? 1.05;
@@ -534,6 +667,11 @@ export function normalizeAppearance(raw: unknown): AppearanceSettings {
     typeof obj.cursorGlow === 'boolean'
       ? obj.cursorGlow
       : DEFAULT_APPEARANCE.cursorGlow;
+  const cursorGlowStrength =
+    typeof obj.cursorGlowStrength === 'string' &&
+    VALID_STRENGTHS.has(obj.cursorGlowStrength as EffectStrength)
+      ? (obj.cursorGlowStrength as EffectStrength)
+      : DEFAULT_APPEARANCE.cursorGlowStrength;
   const interactive =
     typeof obj.interactive === 'boolean'
       ? obj.interactive
@@ -544,6 +682,43 @@ export function normalizeAppearance(raw: unknown): AppearanceSettings {
     typeof obj.tiltEnabled === 'boolean'
       ? obj.tiltEnabled
       : DEFAULT_APPEARANCE.tiltEnabled;
+  const tiltStrength =
+    typeof obj.tiltStrength === 'string' &&
+    VALID_STRENGTHS.has(obj.tiltStrength as EffectStrength)
+      ? (obj.tiltStrength as EffectStrength)
+      : DEFAULT_APPEARANCE.tiltStrength;
+  const spotlightBorders =
+    typeof obj.spotlightBorders === 'boolean'
+      ? obj.spotlightBorders
+      : DEFAULT_APPEARANCE.spotlightBorders;
+  const ambientParallax =
+    typeof obj.ambientParallax === 'boolean'
+      ? obj.ambientParallax
+      : DEFAULT_APPEARANCE.ambientParallax;
+  const clickRipples =
+    typeof obj.clickRipples === 'boolean'
+      ? obj.clickRipples
+      : DEFAULT_APPEARANCE.clickRipples;
+  const edgeVignette =
+    typeof obj.edgeVignette === 'boolean'
+      ? obj.edgeVignette
+      : DEFAULT_APPEARANCE.edgeVignette;
+  const gradientShimmer =
+    typeof obj.gradientShimmer === 'boolean'
+      ? obj.gradientShimmer
+      : DEFAULT_APPEARANCE.gradientShimmer;
+  const magneticButtons =
+    typeof obj.magneticButtons === 'boolean'
+      ? obj.magneticButtons
+      : DEFAULT_APPEARANCE.magneticButtons;
+  const smoothTransitions =
+    typeof obj.smoothTransitions === 'boolean'
+      ? obj.smoothTransitions
+      : DEFAULT_APPEARANCE.smoothTransitions;
+  const idleCalm =
+    typeof obj.idleCalm === 'boolean'
+      ? obj.idleCalm
+      : DEFAULT_APPEARANCE.idleCalm;
 
   return {
     themeMode,
@@ -554,9 +729,19 @@ export function normalizeAppearance(raw: unknown): AppearanceSettings {
     intensity,
     speed,
     cursorGlow,
+    cursorGlowStrength,
     interactive,
     grain,
     tiltEnabled,
+    tiltStrength,
+    spotlightBorders,
+    ambientParallax,
+    clickRipples,
+    edgeVignette,
+    gradientShimmer,
+    magneticButtons,
+    smoothTransitions,
+    idleCalm,
   };
 }
 
@@ -570,9 +755,19 @@ export function isDefaultAppearance(settings: AppearanceSettings): boolean {
     settings.intensity === DEFAULT_APPEARANCE.intensity &&
     settings.speed === DEFAULT_APPEARANCE.speed &&
     settings.cursorGlow === DEFAULT_APPEARANCE.cursorGlow &&
+    settings.cursorGlowStrength === DEFAULT_APPEARANCE.cursorGlowStrength &&
     settings.interactive === DEFAULT_APPEARANCE.interactive &&
     settings.grain === DEFAULT_APPEARANCE.grain &&
-    settings.tiltEnabled === DEFAULT_APPEARANCE.tiltEnabled
+    settings.tiltEnabled === DEFAULT_APPEARANCE.tiltEnabled &&
+    settings.tiltStrength === DEFAULT_APPEARANCE.tiltStrength &&
+    settings.spotlightBorders === DEFAULT_APPEARANCE.spotlightBorders &&
+    settings.ambientParallax === DEFAULT_APPEARANCE.ambientParallax &&
+    settings.clickRipples === DEFAULT_APPEARANCE.clickRipples &&
+    settings.edgeVignette === DEFAULT_APPEARANCE.edgeVignette &&
+    settings.gradientShimmer === DEFAULT_APPEARANCE.gradientShimmer &&
+    settings.magneticButtons === DEFAULT_APPEARANCE.magneticButtons &&
+    settings.smoothTransitions === DEFAULT_APPEARANCE.smoothTransitions &&
+    settings.idleCalm === DEFAULT_APPEARANCE.idleCalm
   );
 }
 

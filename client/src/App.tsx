@@ -39,6 +39,7 @@ import { Sidebar, type NavRoute } from '@/components/Sidebar';
 import { LoadingBlock, Spinner } from '@/components/Loading';
 import { UnlockScreen } from '@/components/UnlockScreen';
 import { AmbientCursorGlow } from '@/components/AmbientCursorGlow';
+import { SurfaceEffects } from '@/components/SurfaceEffects';
 import { BrandMark } from '@/components/BrandMark';
 import { BackgroundAnimation } from '@/components/BackgroundAnimation';
 import {
@@ -156,12 +157,29 @@ export function App() {
     }
     root.dataset.glass = appearance.glassFinish;
     root.dataset.tilt = appearance.tiltEnabled ? 'on' : 'off';
+    root.dataset.tiltStrength = appearance.tiltStrength;
     root.dataset.cursorGlow = appearance.cursorGlow ? 'on' : 'off';
+    root.dataset.glowStrength = appearance.cursorGlowStrength;
+    root.dataset.spotlightBorders = appearance.spotlightBorders ? 'on' : 'off';
+    root.dataset.shimmer = appearance.gradientShimmer ? 'on' : 'off';
+    root.dataset.transitions = appearance.smoothTransitions ? 'on' : 'off';
     const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute('content', getThemeColorForScheme(appearance.colorScheme, theme));
     }
-  }, [theme, appearance.colorScheme, appearance.iconStyle, appearance.glassFinish, appearance.tiltEnabled, appearance.cursorGlow]);
+  }, [
+    theme,
+    appearance.colorScheme,
+    appearance.iconStyle,
+    appearance.glassFinish,
+    appearance.tiltEnabled,
+    appearance.tiltStrength,
+    appearance.cursorGlow,
+    appearance.cursorGlowStrength,
+    appearance.spotlightBorders,
+    appearance.gradientShimmer,
+    appearance.smoothTransitions,
+  ]);
 
   const refreshWorkspace = useCallback(async (preferredProjectId?: string | null) => {
     const [
@@ -496,9 +514,16 @@ export function App() {
         intensity={appearance.intensity}
         speed={appearance.speed}
         interactive={appearance.interactive}
+        ambientParallax={appearance.ambientParallax}
       />
       {appearance.cursorGlow && <AmbientCursorGlow userEnabled />}
       {appearance.grain && <div className="film-grain-overlay" aria-hidden="true" />}
+      <SurfaceEffects
+        clickRipples={appearance.clickRipples}
+        edgeVignette={appearance.edgeVignette}
+        magneticButtons={appearance.magneticButtons}
+        idleCalm={appearance.idleCalm}
+      />
       <Sidebar
         activeRoute={activeRoute}
         onNavigate={setActiveRoute}

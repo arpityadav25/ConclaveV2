@@ -17,11 +17,15 @@ import {
   BACKGROUND_ANIMATION_OPTIONS,
   COLOR_SCHEME_OPTIONS,
   DEFAULT_APPEARANCE,
+  EFFECT_STRENGTH_OPTIONS,
   GLASS_FINISH_OPTIONS,
   ICON_STYLE_OPTIONS,
   INTENSITY_OPTIONS,
   SPEED_OPTIONS,
+  SURFACE_PRESETS,
+  SURFACE_PRESET_OPTIONS,
   THEME_MODE_OPTIONS,
+  detectActiveSurfacePreset,
   getSpeedMultiplier,
   isDefaultAppearance,
   type AnimationIntensity,
@@ -29,6 +33,7 @@ import {
   type AppearanceSettings,
   type BackgroundAnimationStyle,
   type ColorSchemeId,
+  type EffectStrength,
   type ResolvedTheme,
   type ThemeMode,
 } from '@/utils/appearance';
@@ -181,6 +186,7 @@ interface ToggleRowProps {
   disabled?: boolean;
   ariaLabel: string;
   onToggle: () => void;
+  children?: React.ReactNode;
 }
 
 function ToggleRow({
@@ -190,32 +196,75 @@ function ToggleRow({
   disabled = false,
   ariaLabel,
   onToggle,
+  children,
 }: ToggleRowProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-      <div className={disabled ? 'opacity-60' : ''}>
-        <h2 className="ui-text text-sm font-semibold">{title}</h2>
-        <p className="ui-text-muted mt-0.5 text-xs">{description}</p>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={ariaLabel}
-        disabled={disabled}
-        onClick={onToggle}
-        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-          checked
-            ? 'border-transparent bg-[var(--accent)]'
-            : 'border-[var(--glass-border-strong)] bg-[var(--glass-inset-bg)]'
-        }`}
-      >
-        <span
-          className={`inline-block h-4 w-4 rounded-full shadow-sm transition-transform ${
-            checked ? 'translate-x-[22px] bg-[var(--accent-ink)]' : 'translate-x-1 bg-[var(--text-secondary)]'
+    <div className="space-y-2.5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className={disabled ? 'opacity-60' : ''}>
+          <h3 className="ui-text text-sm font-semibold">{title}</h3>
+          <p className="ui-text-muted mt-0.5 text-xs">{description}</p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={checked}
+          aria-label={ariaLabel}
+          disabled={disabled}
+          onClick={onToggle}
+          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+            checked
+              ? 'border-transparent bg-[var(--accent)]'
+              : 'border-[var(--glass-border-strong)] bg-[var(--glass-inset-bg)]'
           }`}
-        />
-      </button>
+        >
+          <span
+            className={`inline-block h-4 w-4 rounded-full shadow-sm transition-transform ${
+              checked ? 'translate-x-[22px] bg-[var(--accent-ink)]' : 'translate-x-1 bg-[var(--text-secondary)]'
+            }`}
+          />
+        </button>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+interface StrengthChipsProps {
+  label: string;
+  value: EffectStrength;
+  onChange: (next: EffectStrength) => void;
+}
+
+function StrengthChips({ label, value, onChange }: StrengthChipsProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="ui-text-muted text-[11px] font-medium">Strength</span>
+      <div
+        role="radiogroup"
+        aria-label={label}
+        className="glass-inset inline-flex items-center gap-0.5 rounded-lg p-0.5"
+      >
+        {EFFECT_STRENGTH_OPTIONS.map((opt) => {
+          const selected = value === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              onClick={() => onChange(opt.id)}
+              className={`whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] transition-colors ${
+                selected
+                  ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-sm'
+                  : 'ui-text-secondary hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -400,11 +449,20 @@ export function AppearancePage({
     INTENSITY_OPTIONS.find((o) => o.id === appearance.intensity)?.label ?? appearance.intensity;
   const speedLabel =
     SPEED_OPTIONS.find((o) => o.id === appearance.speed)?.label ?? appearance.speed;
+  const activeSurfacePreset = detectActiveSurfacePreset(appearance);
   const enabledEffectsCount = [
     appearance.cursorGlow,
     animationEnabled && appearance.interactive,
     appearance.grain,
     appearance.tiltEnabled,
+    appearance.spotlightBorders,
+    animationEnabled && appearance.ambientParallax,
+    appearance.clickRipples,
+    appearance.edgeVignette,
+    appearance.gradientShimmer,
+    appearance.magneticButtons,
+    appearance.smoothTransitions,
+    appearance.idleCalm,
   ].filter(Boolean).length;
 
   return (
@@ -835,10 +893,41 @@ export function AppearancePage({
       <CollapsibleCard
         id="effects"
         title="Surface & pointer effects"
-        description="Fine-tune cursor glow, interactivity, film grain, and 3D card tilt."
-        summary={`${enabledEffectsCount} of 4 on`}
+        description="Fine-tune cursor glow, interactivity, card lighting, textures, and transitions."
+        summary={
+          activeSurfacePreset
+            ? `${SURFACE_PRESET_OPTIONS.find((p) => p.id === activeSurfacePreset)?.label} · ${enabledEffectsCount} of 12 on`
+            : `${enabledEffectsCount} of 12 on`
+        }
         collapsed={collapsed.effects}
         onToggle={() => toggleSection('effects')}
+        headerAction={
+          <div
+            role="radiogroup"
+            aria-label="Surface effects preset"
+            className="glass-inset inline-flex shrink-0 items-center gap-1 rounded-xl p-1"
+          >
+            {SURFACE_PRESET_OPTIONS.map((preset) => {
+              const selected = activeSurfacePreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => update({ ...SURFACE_PRESETS[preset.id] })}
+                  className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs transition-colors ${
+                    selected
+                      ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-sm'
+                      : 'ui-text-secondary hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+        }
         bodyClassName="divide-y divide-[var(--glass-border)] px-5"
       >
         <ToggleRow
@@ -847,7 +936,37 @@ export function AppearancePage({
           checked={appearance.cursorGlow}
           ariaLabel="Toggle cursor glow"
           onToggle={() => update({ cursorGlow: !appearance.cursorGlow })}
+        >
+          {appearance.cursorGlow && (
+            <StrengthChips
+              label="Cursor glow strength"
+              value={appearance.cursorGlowStrength}
+              onChange={(cursorGlowStrength) => update({ cursorGlowStrength })}
+            />
+          )}
+        </ToggleRow>
+        <ToggleRow
+          title="Spotlight borders"
+          description="Soft glowing rim highlight that tracks your pointer along glass card edges."
+          checked={appearance.spotlightBorders}
+          ariaLabel="Toggle spotlight borders"
+          onToggle={() => update({ spotlightBorders: !appearance.spotlightBorders })}
         />
+        <ToggleRow
+          title="3D card tilt"
+          description="Subtle hover tilt and depth lift on interactive cards and navigation items."
+          checked={appearance.tiltEnabled}
+          ariaLabel="Toggle 3D card tilt"
+          onToggle={() => update({ tiltEnabled: !appearance.tiltEnabled })}
+        >
+          {appearance.tiltEnabled && (
+            <StrengthChips
+              label="3D card tilt strength"
+              value={appearance.tiltStrength}
+              onChange={(tiltStrength) => update({ tiltStrength })}
+            />
+          )}
+        </ToggleRow>
         <ToggleRow
           title="Interactive background"
           description="Let the animation respond gently to pointer movement and clicks."
@@ -857,6 +976,42 @@ export function AppearancePage({
           onToggle={() => update({ interactive: !appearance.interactive })}
         />
         <ToggleRow
+          title="Ambient parallax"
+          description="Subtle depth drift on the background layer as you move your pointer or scroll."
+          checked={appearance.ambientParallax}
+          disabled={!animationEnabled}
+          ariaLabel="Toggle ambient parallax"
+          onToggle={() => update({ ambientParallax: !appearance.ambientParallax })}
+        />
+        <ToggleRow
+          title="Click ripples"
+          description="Gentle expanding rings matched to your color scheme when clicking open areas."
+          checked={appearance.clickRipples}
+          ariaLabel="Toggle click ripples"
+          onToggle={() => update({ clickRipples: !appearance.clickRipples })}
+        />
+        <ToggleRow
+          title="Magnetic buttons"
+          description="Subtle pull toward the cursor on primary actions and sidebar items on desktop."
+          checked={appearance.magneticButtons}
+          ariaLabel="Toggle magnetic buttons"
+          onToggle={() => update({ magneticButtons: !appearance.magneticButtons })}
+        />
+        <ToggleRow
+          title="Gradient shimmer"
+          description="Slow color flow across the CONCLAVE wordmark and primary buttons."
+          checked={appearance.gradientShimmer}
+          ariaLabel="Toggle gradient shimmer"
+          onToggle={() => update({ gradientShimmer: !appearance.gradientShimmer })}
+        />
+        <ToggleRow
+          title="Edge vignette"
+          description="Soft darkening around the viewport edges to frame the workspace cleanly."
+          checked={appearance.edgeVignette}
+          ariaLabel="Toggle edge vignette"
+          onToggle={() => update({ edgeVignette: !appearance.edgeVignette })}
+        />
+        <ToggleRow
           title="Subtle grain"
           description="Light film texture over the backdrop to keep gradients smooth and crisp."
           checked={appearance.grain}
@@ -864,11 +1019,19 @@ export function AppearancePage({
           onToggle={() => update({ grain: !appearance.grain })}
         />
         <ToggleRow
-          title="3D card tilt"
-          description="Subtle hover tilt and edge sheen on interactive cards and navigation items."
-          checked={appearance.tiltEnabled}
-          ariaLabel="Toggle 3D card tilt"
-          onToggle={() => update({ tiltEnabled: !appearance.tiltEnabled })}
+          title="Smooth transitions"
+          description="Animate tab and page changes. Turn off for instant snappy switching."
+          checked={appearance.smoothTransitions}
+          ariaLabel="Toggle smooth transitions"
+          onToggle={() => update({ smoothTransitions: !appearance.smoothTransitions })}
+        />
+        <ToggleRow
+          title="Idle calm"
+          description="Gently softens and slows background motion after brief inactivity."
+          checked={appearance.idleCalm}
+          disabled={!animationEnabled}
+          ariaLabel="Toggle idle calm"
+          onToggle={() => update({ idleCalm: !appearance.idleCalm })}
         />
       </CollapsibleCard>
     </div>

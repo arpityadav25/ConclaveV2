@@ -2529,6 +2529,125 @@ html[data-icon-style='scifi'] .brand-lockup:hover .brand-mark-hud {
   opacity: 1;
 }
 
+html[data-glow-strength='soft'] .ambient-cursor-glow {
+  background: radial-gradient(
+    420px circle at var(--cx, 50%) var(--cy, 50%),
+    color-mix(in srgb, var(--cursor-glow-core) 60%, transparent),
+    color-mix(in srgb, var(--cursor-glow-mid) 50%, transparent) 38%,
+    transparent 68%
+  );
+}
+
+html[data-glow-strength='strong'] .ambient-cursor-glow {
+  background:
+    radial-gradient(
+      460px circle at var(--cx, 50%) var(--cy, 50%),
+      var(--cursor-glow-core),
+      transparent 72%
+    ),
+    radial-gradient(
+      780px circle at var(--cx, 50%) var(--cy, 50%),
+      var(--cursor-glow-core),
+      var(--cursor-glow-mid) 44%,
+      transparent 74%
+    );
+}
+
+/* Soft edge vignette framing the workspace */
+.edge-vignette-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 15;
+  background: radial-gradient(
+    ellipse 86% 80% at 50% 48%,
+    transparent 52%,
+    rgba(24, 22, 18, 0.22) 100%
+  );
+}
+
+.dark .edge-vignette-overlay {
+  background: radial-gradient(
+    ellipse 86% 80% at 50% 48%,
+    transparent 48%,
+    rgba(3, 6, 12, 0.56) 100%
+  );
+}
+
+/* Click ripple layer matched to active color scheme */
+.surface-click-ripple-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 20;
+}
+
+.surface-click-ripple {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  margin-top: -7px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--focus-ring);
+  background: radial-gradient(circle, var(--cursor-glow-mid), transparent 72%);
+  pointer-events: none;
+  animation: conclave-click-ripple 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes conclave-click-ripple {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(10.5);
+    opacity: 0;
+  }
+}
+
+/* Idle-calm dimming & gentle background canvas transitions */
+[data-testid='background-animation'] {
+  transition: opacity 1600ms ease;
+}
+
+html[data-idle='true'] [data-testid='background-animation'] {
+  opacity: 0.42;
+}
+
+/* Optional toggle to turn off animated gradient shimmer on wordmark and primary buttons */
+html[data-shimmer='off'] .brand-wordmark {
+  animation: none !important;
+  background-position: 0% 50% !important;
+}
+
+html[data-shimmer='off'] .btn-primary::after {
+  display: none !important;
+}
+
+html[data-shimmer='on'] .btn-primary:not(:disabled) {
+  background-image: linear-gradient(
+    115deg,
+    var(--accent) 0%,
+    var(--accent-hover) 50%,
+    var(--accent) 100%
+  );
+  background-size: 210% 100%;
+  animation: conclave-wordmark-drift 10s ease-in-out infinite;
+}
+
+html[data-shimmer='on'] .btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+/* Optional toggle to skip view/tab/notice entrance animations for instant switching */
+html[data-transitions='off'] .animate-view-in,
+html[data-transitions='off'] .animate-notice-in,
+html[data-transitions='off'] .animate-msg-in {
+  animation: none !important;
+}
+
 /* Delicate film grain overlay to add tactile paper/film texture across backdrop & glass */
 .film-grain-overlay {
   position: fixed;
@@ -2943,7 +3062,7 @@ html[data-icon-style='scifi'] .brand-lockup:hover .brand-mark-hud {
     z-index: 2;
   }
 
-  /* Optional toggle to turn off 3D tilt and hover sheen across the workspace */
+  /* Optional toggle to turn off 3D tilt across the workspace (keeps spotlight borders decoupled) */
   html[data-tilt='off'] .tilt-3d,
   html[data-tilt='off'] .interactive-card:hover,
   html[data-tilt='off'] .interactive-card:active,
@@ -2952,15 +3071,18 @@ html[data-icon-style='scifi'] .brand-lockup:hover .brand-mark-hud {
     transform: none !important;
   }
 
-  html[data-tilt='off'] .tilt-3d::before,
-  html[data-tilt='off'] .tilt-3d::after {
+  html[data-tilt='off'] .tilt-3d::before {
     opacity: 0 !important;
   }
 
-  /* Hard-disable all cursor-following glow (ambient canvas and card spotlight/rim) when turned off */
+  html[data-tilt='off'][data-spotlight-borders='off'] .tilt-3d::after,
+  html[data-spotlight-borders='off'] .tilt-3d::after {
+    opacity: 0 !important;
+  }
+
+  /* Hard-disable ambient canvas glow and card face sheen when cursor glow is off */
   html[data-cursor-glow='off'] .ambient-cursor-glow,
-  html[data-cursor-glow='off'] .tilt-3d::before,
-  html[data-cursor-glow='off'] .tilt-3d::after {
+  html[data-cursor-glow='off'] .tilt-3d::before {
     opacity: 0 !important;
     display: none !important;
   }

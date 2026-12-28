@@ -112,12 +112,16 @@ function useTilt3D<T extends HTMLElement>(
     const glowOff =
       typeof document !== 'undefined' &&
       document.documentElement.dataset.cursorGlow === 'off';
+    const bordersOff =
+      typeof document !== 'undefined' &&
+      document.documentElement.dataset.spotlightBorders === 'off';
+    const noPointerLight = glowOff && bordersOff;
 
     cur.rx += (tgt.rx - cur.rx) * k;
     cur.ry += (tgt.ry - cur.ry) * k;
     cur.lift += (tgt.lift - cur.lift) * k;
     cur.scale += (tgt.scale - cur.scale) * k;
-    if (glowOff) {
+    if (noPointerLight) {
       cur.glare = 0;
       tgt.glare = 0;
     } else {
@@ -151,7 +155,7 @@ function useTilt3D<T extends HTMLElement>(
     const shadowY = (14 + cur.lift * 1.4 + cur.rx * 1.4).toFixed(1);
 
     el.style.transform = `perspective(920px) translateY(${(-cur.lift).toFixed(2)}px) rotateX(${cur.rx.toFixed(2)}deg) rotateY(${cur.ry.toFixed(2)}deg) scale(${cur.scale.toFixed(4)})`;
-    if (glowOff) {
+    if (noPointerLight) {
       el.style.setProperty('--glare-opacity', '0');
       el.style.removeProperty('--gx');
       el.style.removeProperty('--gy');
@@ -168,7 +172,7 @@ function useTilt3D<T extends HTMLElement>(
       Math.abs(tgt.ry - cur.ry) > EPS ||
       Math.abs(tgt.lift - cur.lift) > 0.05 ||
       Math.abs(tgt.scale - cur.scale) > 0.0005 ||
-      (!glowOff &&
+      (!noPointerLight &&
         (Math.abs(tgt.gx - cur.gx) > 0.1 ||
           Math.abs(tgt.gy - cur.gy) > 0.1 ||
           Math.abs(tgt.glare - cur.glare) > 0.005));
@@ -241,6 +245,22 @@ function useTilt3D<T extends HTMLElement>(
     return false;
   }, []);
 
+  const isSpotlightBordersDisabled = useCallback(() => {
+    if (typeof document !== 'undefined') {
+      return document.documentElement.dataset.spotlightBorders === 'off';
+    }
+    return false;
+  }, []);
+
+  const getTiltStrengthFactor = useCallback(() => {
+    if (typeof document !== 'undefined') {
+      const s = document.documentElement.dataset.tiltStrength;
+      if (s === 'soft') return 0.55;
+      if (s === 'strong') return 1.45;
+    }
+    return 1;
+  }, []);
+
   const isTiltDisabled = useCallback(() => {
     if (tiltDisabled) return true;
     if (typeof document !== 'undefined') {
@@ -260,9 +280,11 @@ function useTilt3D<T extends HTMLElement>(
 
     const syncDisabled = () => {
       if (reduced) reducedMotionRef.current = reduced.matches;
-      if (isTiltDisabled()) {
+      const tiltOff = isTiltDisabled();
+      const lightOff = isCursorGlowDisabled() && isSpotlightBordersDisabled();
+      if (tiltOff && lightOff) {
         resetTiltImmediate();
-      } else if (isCursorGlowDisabled()) {
+      } else if (lightOff) {
         clearGlareImmediate();
       }
     };
@@ -276,7 +298,7 @@ function useTilt3D<T extends HTMLElement>(
         : null;
     observer?.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-tilt', 'data-cursor-glow'],
+      attributeFilter: ['data-tilt', 'data-tilt-strength', 'data-cursor-glow', 'data-spotlight-borders'],
     });
 
     return () => {
@@ -284,7 +306,7 @@ function useTilt3D<T extends HTMLElement>(
       observer?.disconnect();
       stopLoop();
     };
-  }, [clearGlareImmediate, isCursorGlowDisabled, isTiltDisabled, resetTiltImmediate, stopLoop]);
+  }, [clearGlareImmediate, isCursorGlowDisabled, isSpotlightBordersDisabled, isTiltDisabled, resetTiltImmediate, stopLoop]);
 
   const isYieldingToChildCard = (target: EventTarget | null, el: T | null): boolean => {
     if (!el || !(target instanceof Element)) return false;
@@ -295,7 +317,9 @@ function useTilt3D<T extends HTMLElement>(
   const handleEnter = useCallback(
     (e: React.PointerEvent<T>) => {
       onPointerEnter?.(e);
-      if (isTiltDisabled()) {
+      const tiltOff = isTiltDisabled();
+      const lightOff = isCursorGlowDisabled() && isSpotlightBordersDisabled();
+      if (tiltOff && lightOff) {
         resetTiltImmediate();
         return;
       }
@@ -307,17 +331,18 @@ function useTilt3D<T extends HTMLElement>(
       }
       hoveringRef.current = true;
       if (el) el.dataset.tilting = 'true';
-      if (isCursorGlowDisabled()) {
+      if (lightOff) {
         clearGlareImmediate();
       } else {
         targetRef.current.glare = 1;
       }
-      if (!flattenOnFocus || !focusedRef.current) {
+      if (!tiltOff && (!flattenOnFocus || !focusedRef.current)) {
         const rect = el?.getBoundingClientRect();
         const maxSide = rect ? Math.max(rect.width, rect.height, 340) : 340;
         const sizeScale = Math.min(1, 340 / maxSide);
-        targetRef.current.lift = liftPx * Math.max(0.45, sizeScale);
-        targetRef.current.scale = 1 + (scaleOnHover - 1) * Math.max(0.28, sizeScale);
+        const strength = getTiltStrengthFactor();
+        targetRef.current.lift = liftPx * Math.max(0.45, sizeScale) * strength;
+        targetRef.current.scale = 1 + (scaleOnHover - 1) * Math.max(0.28, sizeScale) * Math.min(1.25, strength);
       }
       ensureLoop();
     },
@@ -325,7 +350,9 @@ function useTilt3D<T extends HTMLElement>(
       clearGlareImmediate,
       ensureLoop,
       flattenOnFocus,
+      getTiltStrengthFactor,
       isCursorGlowDisabled,
+      isSpotlightBordersDisabled,
       isTiltDisabled,
       liftPx,
       onPointerEnter,
@@ -338,7 +365,9 @@ function useTilt3D<T extends HTMLElement>(
   const handleMove = useCallback(
     (e: React.PointerEvent<T>) => {
       onPointerMove?.(e);
-      if (isTiltDisabled()) {
+      const tiltOff = isTiltDisabled();
+      const lightOff = isCursorGlowDisabled() && isSpotlightBordersDisabled();
+      if (tiltOff && lightOff) {
         resetTiltImmediate();
         return;
       }
@@ -357,29 +386,29 @@ function useTilt3D<T extends HTMLElement>(
 
       const px = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
       const py = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
-      const level = flattenOnFocus && focusedRef.current;
-      const glowOff = isCursorGlowDisabled();
+      const level = tiltOff || (flattenOnFocus && focusedRef.current);
 
       // Adapt rotation & lift proportionally so large workspace cards stay poised
       const maxSide = Math.max(rect.width, rect.height, 340);
       const sizeScale = Math.min(1, 340 / maxSide);
-      const effTilt = maxTilt * Math.max(0.32, sizeScale);
-      const effLift = liftPx * Math.max(0.45, sizeScale);
-      const effScale = 1 + (scaleOnHover - 1) * Math.max(0.28, sizeScale);
+      const strength = getTiltStrengthFactor();
+      const effTilt = maxTilt * Math.max(0.32, sizeScale) * strength;
+      const effLift = liftPx * Math.max(0.45, sizeScale) * strength;
+      const effScale = 1 + (scaleOnHover - 1) * Math.max(0.28, sizeScale) * Math.min(1.25, strength);
 
       hoveringRef.current = true;
       el.dataset.tilting = 'true';
-      if (glowOff) {
+      if (lightOff) {
         clearGlareImmediate();
       }
       targetRef.current = {
         rx: level ? 0 : (0.5 - py) * 2 * effTilt,
         ry: level ? 0 : (px - 0.5) * 2 * effTilt,
-        gx: glowOff ? REST_STATE.gx : px * 100,
-        gy: glowOff ? REST_STATE.gy : py * 100,
-        lift: level ? 1 : effLift,
-        scale: level ? 1 : effScale,
-        glare: glowOff ? 0 : 1,
+        gx: lightOff ? REST_STATE.gx : px * 100,
+        gy: lightOff ? REST_STATE.gy : py * 100,
+        lift: tiltOff ? 0 : level ? 1 : effLift,
+        scale: tiltOff ? 1 : level ? 1 : effScale,
+        glare: lightOff ? 0 : 1,
       };
       ensureLoop();
     },
@@ -387,7 +416,9 @@ function useTilt3D<T extends HTMLElement>(
       clearGlareImmediate,
       ensureLoop,
       flattenOnFocus,
+      getTiltStrengthFactor,
       isCursorGlowDisabled,
+      isSpotlightBordersDisabled,
       isTiltDisabled,
       liftPx,
       maxTilt,

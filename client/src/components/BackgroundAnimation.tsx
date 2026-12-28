@@ -2550,6 +2550,7 @@ interface BackgroundAnimationProps {
   intensity: AnimationIntensity;
   speed: AnimationSpeed;
   interactive: boolean;
+  ambientParallax?: boolean;
 }
 
 /**
@@ -2564,12 +2565,14 @@ export function BackgroundAnimation({
   intensity,
   speed,
   interactive,
+  ambientParallax = false,
 }: BackgroundAnimationProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const elapsedRef = useRef(2.4);
   const ripplesRef = useRef<RippleEvent[]>([]);
   const targetPtrRef = useRef({ nx: 0.5, ny: 0.5, active: false });
   const smoothPtrRef = useRef<PointerState>({ nx: 0.5, ny: 0.5, active: false });
+  const parallaxRef = useRef({ x: 0, y: 0, scrollY: 0 });
   const settingsRef = useRef({
     theme,
     colorScheme,
@@ -2577,6 +2580,7 @@ export function BackgroundAnimation({
     intensity,
     speed,
     interactive,
+    ambientParallax,
   });
   const redrawRef = useRef<(() => void) | null>(null);
 
@@ -2587,6 +2591,7 @@ export function BackgroundAnimation({
     intensity,
     speed,
     interactive,
+    ambientParallax,
   };
 
   useEffect(() => {
@@ -2594,8 +2599,13 @@ export function BackgroundAnimation({
       targetPtrRef.current.active = false;
       smoothPtrRef.current.active = false;
     }
+    if (!ambientParallax && canvasRef.current) {
+      parallaxRef.current.x = 0;
+      parallaxRef.current.y = 0;
+      canvasRef.current.style.transform = '';
+    }
     redrawRef.current?.();
-  }, [theme, colorScheme, animation, intensity, speed, interactive]);
+  }, [theme, colorScheme, animation, intensity, speed, interactive, ambientParallax]);
 
   useEffect(() => {
     if (animation === 'none') {
@@ -2668,16 +2678,27 @@ export function BackgroundAnimation({
       if (lastTs === 0) lastTs = ts;
       const dt = Math.min(0.08, Math.max(0, (ts - lastTs) / 1000));
       lastTs = ts;
-      elapsedRef.current += dt * getSpeedMultiplier(cfg.speed);
+      const isIdle = document.documentElement.dataset.idle === 'true';
+      const idleFactor = isIdle ? 0.35 : 1;
+      elapsedRef.current += dt * getSpeedMultiplier(cfg.speed) * idleFactor;
 
       const targetPtr = targetPtrRef.current;
       const smoothPtr = smoothPtrRef.current;
-      if (cfg.interactive && targetPtr.active) {
+      if ((cfg.interactive || cfg.ambientParallax) && targetPtr.active) {
         smoothPtr.nx += (targetPtr.nx - smoothPtr.nx) * 0.08;
         smoothPtr.ny += (targetPtr.ny - smoothPtr.ny) * 0.08;
-        smoothPtr.active = true;
+        smoothPtr.active = cfg.interactive;
       } else {
         smoothPtr.active = false;
+      }
+
+      if (cfg.ambientParallax) {
+        const pxTarget = targetPtr.active ? (0.5 - targetPtr.nx) * 26 : 0;
+        const scrollShift = Math.max(-18, Math.min(18, -parallaxRef.current.scrollY * 0.035));
+        const pyTarget = (targetPtr.active ? (0.5 - targetPtr.ny) * 18 : 0) + scrollShift;
+        parallaxRef.current.x += (pxTarget - parallaxRef.current.x) * 0.07;
+        parallaxRef.current.y += (pyTarget - parallaxRef.current.y) * 0.07;
+        canvas.style.transform = `translate3d(${parallaxRef.current.x.toFixed(2)}px, ${parallaxRef.current.y.toFixed(2)}px, 0) scale(1.06)`;
       }
 
       // Prune expired ripples
@@ -2704,15 +2725,19 @@ export function BackgroundAnimation({
 
     const onPointerMove = (e: PointerEvent) => {
       const cfg = settingsRef.current;
-      if (!cfg.interactive || e.pointerType === 'touch' || width <= 0 || height <= 0) return;
+      if ((!cfg.interactive && !cfg.ambientParallax) || e.pointerType === 'touch' || width <= 0 || height <= 0) return;
       targetPtrRef.current.nx = Math.min(1, Math.max(0, e.clientX / width));
       targetPtrRef.current.ny = Math.min(1, Math.max(0, e.clientY / height));
       targetPtrRef.current.active = true;
 
-      if (cfg.animation === 'ripples' && elapsedRef.current - lastMoveRippleAt > 0.65) {
+      if (cfg.interactive && cfg.animation === 'ripples' && elapsedRef.current - lastMoveRippleAt > 0.65) {
         lastMoveRippleAt = elapsedRef.current;
         pushRipple(e.clientX, e.clientY);
       }
+    };
+
+    const onScroll = () => {
+      parallaxRef.current.scrollY = window.scrollY || 0;
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -2729,6 +2754,7 @@ export function BackgroundAnimation({
     startLoop();
 
     window.addEventListener('resize', resize, { passive: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerdown', onPointerDown, { passive: true });
@@ -2738,6 +2764,7 @@ export function BackgroundAnimation({
       redrawRef.current = null;
       stopLoop();
       window.removeEventListener('resize', resize);
+      window.removeEventListener('scroll', onScroll);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerdown', onPointerDown);
