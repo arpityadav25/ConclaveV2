@@ -63,6 +63,7 @@ const {
   WORKSPACE_STATE_LABEL,
   buildOrchestratorContext,
   buildWorkspaceCapabilitiesText,
+  buildWorkspaceStateSnapshot,
   estimateTokens,
   formatWorkspaceStateBlock,
   generateRequirementsDraft,
@@ -201,6 +202,92 @@ test('formatWorkspaceStateBlock reflects depth gating, research config, existenc
   assert.match(idleText, /Project memory.*: none/);
   assert.match(idleText, /Claims audit on latest deliverable: none/);
   assert.match(idleText, /Practice\/test mode: off/);
+
+  // Unreadable run state must never claim "not started" or "none"
+  const unreadableSnap = buildWorkspaceStateSnapshot({
+    runStatus: { kind: 'unreadable', reason: "I couldn't read the run status" },
+    agents: [],
+    memoryRec: null,
+    researchProvider: 'auto',
+    testMode: false,
+  });
+  const unreadableText = formatWorkspaceStateBlock(unreadableSnap);
+  assert.match(unreadableText, /Run depth: unknown \(run status unreadable\)/);
+  assert.match(unreadableText, /Web research: unknown \(run status unreadable\)/);
+  assert.match(unreadableText, /Claims audit on latest deliverable: unknown \(run status unreadable\)/);
+  assert.equal(unreadableText.includes('not started'), false);
+
+  // Legacy ended run without depth or research_enabled reports legacy gates off and research off (not "not started")
+  const legacySnap = buildWorkspaceStateSnapshot({
+    runStatus: {
+      kind: 'ok',
+      displayStatus: 'finished',
+      runState: {
+        project_id: 'p-legacy',
+        status: 'ended',
+        max_rounds: 5,
+        current_round: 2,
+        current_agent_id: null,
+        current_agent_name: null,
+        end_reason: 'early_exit',
+        end_explanation: null,
+        deadlocked_objection_ids: [],
+        skipped_agents: [],
+        tokens_in: 0,
+        tokens_out: 0,
+        test_mode: false,
+        test_scenario: null,
+        approved_requirements_id: null,
+        approved_requirements_version: null,
+        paused_error: null,
+        pause_requested: false,
+        started_at: 1_000,
+        ended_at: 2_000,
+        updated_at: 2_000,
+      },
+      rounds: [],
+      ledgerItems: [],
+      latestFinalOutput: {
+        id: 'fo-1',
+        project_id: 'p-legacy',
+        version: 1,
+        mode: 'software_build',
+        architecture: 'A',
+        unresolved_tradeoffs: '',
+        development_prompt: '',
+        created_at: 2_000,
+        edited_at: 3_000,
+        source: {
+          mode: 'software_build',
+          end_reason: 'early_exit',
+          rounds: 2,
+          ledger_counts: { by_type: { decision: 0, open_issue: 0, proposal: 0, objection: 0 }, by_status: {}, total: 0 },
+          models_used: {},
+          unresolved_ids: [],
+        },
+        status: 'complete',
+        part_status: { architecture: 'complete', unresolved_tradeoffs: 'complete', development_prompt: 'complete' },
+        claims_audit: {
+          status: 'fallback',
+          source: 'scan_only',
+          generated_at: 2_500,
+          items: [],
+          summary: 'Scan only.',
+          stale: true,
+        },
+      },
+    },
+    agents: [],
+    memoryRec: null,
+    researchProvider: 'auto',
+    testMode: false,
+  });
+  const legacyText = formatWorkspaceStateBlock(legacySnap);
+  assert.match(legacyText, /Run depth: legacy \(unspecified\)/);
+  assert.match(legacyText, /cross_review\+sign_off: off/);
+  assert.match(legacyText, /auto claims_audit: off/);
+  assert.match(legacyText, /Web research: off for run/);
+  assert.match(legacyText, /Claims audit on latest deliverable: present \(fallback scan, stale\)/);
 });
 
 test('buildOrchestratorContext omits capabilities by default and keeps system strictly static when enabled', () => {
@@ -407,7 +494,7 @@ test('sendOrchestratorMessage injects capabilities locally with no research HTTP
     assert.ok(chatMsgs[1].content.includes('Run depth: Deep'));
     assert.ok(chatMsgs[1].content.includes('preferred provider: serper'));
     assert.ok(chatMsgs[1].content.includes('eligible specialists: 1/1'));
-    assert.ok(chatMsgs[1].content.includes('present (1 words)'));
+    assert.ok(chatMsgs[1].content.includes('present (1 word)'));
     // Existence-only: memory body text must NOT leak into chat
     assert.equal(
       chatMsgs.some((m) => m.content.includes('SECRET_MEMORY_BRIEF_TEXT_NOT_FOR_CHAT')),
