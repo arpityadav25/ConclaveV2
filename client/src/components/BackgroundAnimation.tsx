@@ -1610,7 +1610,9 @@ function drawMesh(
     grad.addColorStop(0.45, rgba(color, peak * 0.5));
     grad.addColorStop(1, rgba(color, 0));
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
   }
 }
 
@@ -1637,21 +1639,6 @@ function drawAurora(
     const speed = 0.55 + b * 0.14;
     const phase = b * 1.9;
 
-    const topPts: Array<[number, number]> = [];
-    const botPts: Array<[number, number]> = [];
-
-    for (let x = -step; x <= w + step; x += step) {
-      const u = x / w;
-      const sway =
-        Math.sin(u * Math.PI * 2.1 + t * speed + phase) * h * 0.09 +
-        Math.cos(u * Math.PI * 1.15 - t * speed * 0.72 + phase) * h * 0.045;
-      const ribbonWidth =
-        thickness * (0.72 + 0.38 * Math.sin(u * Math.PI * 1.8 - t * 0.48 + phase));
-      const cy = baseY + (u - 0.5) * slope + sway + p.dx * 0.05;
-      topPts.push([x, cy - ribbonWidth * 0.5]);
-      botPts.push([x, cy + ribbonWidth * 0.5]);
-    }
-
     const grad = ctx.createLinearGradient(0, baseY - thickness * 0.8, w, baseY + thickness * 0.8);
     grad.addColorStop(0, rgba(color, 0));
     grad.addColorStop(0.25, rgba(color, (0.24 - ratio * 0.03) * gain));
@@ -1660,9 +1647,30 @@ function drawAurora(
     grad.addColorStop(1, rgba(color, 0));
 
     ctx.beginPath();
-    ctx.moveTo(topPts[0][0], topPts[0][1]);
-    for (let i = 1; i < topPts.length; i++) ctx.lineTo(topPts[i][0], topPts[i][1]);
-    for (let i = botPts.length - 1; i >= 0; i--) ctx.lineTo(botPts[i][0], botPts[i][1]);
+    let maxX = -step;
+    for (let x = -step; x <= w + step; x += step) {
+      const u = x / w;
+      const sway =
+        Math.sin(u * Math.PI * 2.1 + t * speed + phase) * h * 0.09 +
+        Math.cos(u * Math.PI * 1.15 - t * speed * 0.72 + phase) * h * 0.045;
+      const ribbonWidth =
+        thickness * (0.72 + 0.38 * Math.sin(u * Math.PI * 1.8 - t * 0.48 + phase));
+      const cy = baseY + (u - 0.5) * slope + sway + p.dx * 0.05;
+      const topY = cy - ribbonWidth * 0.5;
+      if (x === -step) ctx.moveTo(x, topY);
+      else ctx.lineTo(x, topY);
+      maxX = x;
+    }
+    for (let x = maxX; x >= -step; x -= step) {
+      const u = x / w;
+      const sway =
+        Math.sin(u * Math.PI * 2.1 + t * speed + phase) * h * 0.09 +
+        Math.cos(u * Math.PI * 1.15 - t * speed * 0.72 + phase) * h * 0.045;
+      const ribbonWidth =
+        thickness * (0.72 + 0.38 * Math.sin(u * Math.PI * 1.8 - t * 0.48 + phase));
+      const cy = baseY + (u - 0.5) * slope + sway + p.dx * 0.05;
+      ctx.lineTo(x, cy + ribbonWidth * 0.5);
+    }
     ctx.closePath();
     ctx.fillStyle = grad;
     ctx.fill();
@@ -1815,16 +1823,21 @@ function drawWaves(
     const phase = l * 1.35 + p.dx * 0.008;
     const color = palette.waveColors[l % palette.waveColors.length];
 
-    ctx.beginPath();
-    ctx.moveTo(0, h);
+    const xs: number[] = [];
+    const ys: number[] = [];
     for (let x = 0; x <= w + step; x += step) {
       const clampedX = Math.min(x, w);
       const y =
         baseY +
         Math.sin(clampedX * freq + t * speed + phase) * amp +
         Math.cos(clampedX * freq * 0.55 - t * speed * 0.72 + phase * 1.4) * (amp * 0.45);
-      ctx.lineTo(clampedX, y);
+      xs.push(clampedX);
+      ys.push(y);
     }
+
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    for (let i = 0; i < xs.length; i++) ctx.lineTo(xs[i], ys[i]);
     ctx.lineTo(w, h);
     ctx.closePath();
 
@@ -1836,15 +1849,8 @@ function drawWaves(
     ctx.fill();
 
     ctx.beginPath();
-    for (let x = 0; x <= w + step; x += step) {
-      const clampedX = Math.min(x, w);
-      const y =
-        baseY +
-        Math.sin(clampedX * freq + t * speed + phase) * amp +
-        Math.cos(clampedX * freq * 0.55 - t * speed * 0.72 + phase * 1.4) * (amp * 0.45);
-      if (x === 0) ctx.moveTo(clampedX, y);
-      else ctx.lineTo(clampedX, y);
-    }
+    ctx.moveTo(xs[0], ys[0]);
+    for (let i = 1; i < xs.length; i++) ctx.lineTo(xs[i], ys[i]);
     ctx.strokeStyle = rgba(color, (0.26 + (1 - ratio) * 0.09) * gain);
     ctx.lineWidth = compact ? 1.1 : 1.25;
     ctx.stroke();
@@ -1893,24 +1899,46 @@ function drawGrid(
   }
   ctx.stroke();
 
+  const waveBand2 = waveBand * 0.85;
+  const waveBandSq = waveBand * waveBand;
+  const waveBand2Sq = waveBand2 * waveBand2;
+  const ptrBandSq = ptrBand * ptrBand;
+
   for (let r = 0; r < rows; r++) {
     const y = oy + r * spacing;
+    const dy1 = y - p1y;
+    const dy2 = y - p2y;
+    const dy1Sq = dy1 * dy1;
+    const dy2Sq = dy2 * dy2;
+    const dyp = y - ptrY;
+    const dypSq = dyp * dyp;
+
     for (let c = 0; c < cols; c++) {
       const x = ox + c * spacing;
-      const d1 = Math.hypot(x - p1x, y - p1y);
-      const d2 = Math.hypot(x - p2x, y - p2y);
-      const w1 = Math.max(0, 1 - d1 / waveBand);
-      const w2 = Math.max(0, 1 - d2 / (waveBand * 0.85));
-      const ptrBoost = ptrActive ? Math.max(0, 1 - Math.hypot(x - ptrX, y - ptrY) / ptrBand) : 0;
+      const dx1 = x - p1x;
+      const dx2 = x - p2x;
+      const d1Sq = dx1 * dx1 + dy1Sq;
+      const d2Sq = dx2 * dx2 + dy2Sq;
+      const d1 = d1Sq < waveBandSq ? Math.sqrt(d1Sq) : waveBand;
+      const d2 = d2Sq < waveBand2Sq ? Math.sqrt(d2Sq) : waveBand2;
+      const w1 = 1 - d1 / waveBand;
+      const w2 = 1 - d2 / waveBand2;
+      let ptrBoost = 0;
+      if (ptrActive) {
+        const dxp = x - ptrX;
+        const dpSq = dxp * dxp + dypSq;
+        if (dpSq < ptrBandSq) ptrBoost = 1 - Math.sqrt(dpSq) / ptrBand;
+      }
       const rawWave =
         0.5 +
-        0.5 * Math.sin(d1 * 0.024 - t * 2.3) * w1 +
-        0.5 * Math.sin(d2 * 0.028 - t * 1.9) * w2;
-      const wave = Math.max(0, Math.min(1, rawWave));
+        (w1 > 0 ? 0.5 * Math.sin(d1 * 0.024 - t * 2.3) * w1 : 0) +
+        (w2 > 0 ? 0.5 * Math.sin(d2 * 0.028 - t * 1.9) * w2 : 0);
+      const wave = rawWave < 0 ? 0 : rawWave > 1 ? 1 : rawWave;
       const boost = Math.min(1, w1 * 0.85 + w2 * 0.72 + ptrBoost * 0.9);
       const radius =
         (compact ? 1.1 : 1.55) + boost * (compact ? 1.1 : 1.85) * Math.max(wave, ptrBoost);
       const alpha = (0.14 + boost * 0.44 * Math.max(wave, ptrBoost * 0.95)) * gain;
+      if (alpha < 0.01) continue;
 
       ctx.beginPath();
       ctx.arc(x, y, radius, 0, Math.PI * 2);
@@ -1949,14 +1977,19 @@ function drawConstellation(
   }
 
   // Connecting threads
+  const linkDistSq = linkDist * linkDist;
+  const ptrLinkDist = linkDist * 1.18;
+  const ptrLinkDistSq = ptrLinkDist * ptrLinkDist;
   ctx.lineWidth = compact ? 0.85 : 1;
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i];
     for (let j = i + 1; j < pts.length; j++) {
       const b = pts[j];
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (d > linkDist) continue;
-      const ratio = 1 - d / linkDist;
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq > linkDistSq) continue;
+      const ratio = 1 - Math.sqrt(dSq) / linkDist;
       ctx.strokeStyle = rgba(palette.nodeColor, ratio * ratio * 0.32 * gain);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
@@ -1965,9 +1998,11 @@ function drawConstellation(
     }
 
     if (ptrActive) {
-      const dp = Math.hypot(a.x - ptrX, a.y - ptrY);
-      if (dp < linkDist * 1.18) {
-        const ratio = 1 - dp / (linkDist * 1.18);
+      const dxp = a.x - ptrX;
+      const dyp = a.y - ptrY;
+      const dpSq = dxp * dxp + dyp * dyp;
+      if (dpSq < ptrLinkDistSq) {
+        const ratio = 1 - Math.sqrt(dpSq) / ptrLinkDist;
         ctx.strokeStyle = rgba(palette.nodeHighlight, ratio * 0.42 * gain);
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
@@ -2320,36 +2355,74 @@ function drawIsogrid(
   const rows = Math.ceil(height / dy) + 2;
 
   ctx.save();
+  const ptrActive = Boolean(pointer?.active);
+  const ptrX = (pointer?.nx ?? 0.5) * width;
+  const ptrY = (pointer?.ny ?? 0.5) * height;
+  const ptrRadius = 170;
+  const ptrRadiusSq = ptrRadius * ptrRadius;
+  const halfDx = dx * 0.5;
+  const nodeR = compact ? 1.2 : 1.9;
+
+  // Pass 1: batch base lattice diamonds into a single stroke draw call
+  ctx.strokeStyle = rgba(palette.waveColors[0], 0.08 * gain);
+  ctx.lineWidth = 0.85;
+  ctx.beginPath();
   for (let r = 0; r < rows; r += 1) {
-    const offset = r % 2 === 0 ? 0 : dx * 0.5;
+    const offset = r % 2 === 0 ? 0 : halfDx;
+    const y = r * dy - dy * 0.5;
     for (let c = 0; c < cols; c += 1) {
-      const x = c * dx + offset - dx * 0.5;
-      const y = r * dy - dy * 0.5;
+      const x = c * dx + offset - halfDx;
+      ctx.moveTo(x, y - dy);
+      ctx.lineTo(x + halfDx, y);
+      ctx.lineTo(x, y + dy);
+      ctx.lineTo(x - halfDx, y);
+      ctx.closePath();
+    }
+  }
+  ctx.stroke();
+
+  // Pass 2: draw only illuminated wave/pointer highlights & nodes
+  const dotPts: Array<[number, number]> = [];
+  for (let r = 0; r < rows; r += 1) {
+    const offset = r % 2 === 0 ? 0 : halfDx;
+    const y = r * dy - dy * 0.5;
+    for (let c = 0; c < cols; c += 1) {
+      const x = c * dx + offset - halfDx;
       const wave = 0.5 + 0.5 * Math.sin(t * 0.9 + (c * 0.45 + r * 0.35));
       let ptrBoost = 0;
-      if (pointer?.active) {
-        const d = Math.hypot(x - pointer.nx * width, y - pointer.ny * height);
-        if (d < 170) ptrBoost = 1 - d / 170;
+      if (ptrActive) {
+        const ddx = x - ptrX;
+        const ddy = y - ptrY;
+        const dSq = ddx * ddx + ddy * ddy;
+        if (dSq < ptrRadiusSq) ptrBoost = 1 - Math.sqrt(dSq) / ptrRadius;
       }
-      const alpha = (0.05 + wave * 0.07 + ptrBoost * 0.22) * gain;
-      const color = ptrBoost > 0.3 ? palette.dotHighlight : palette.waveColors[(r + c) % palette.waveColors.length];
-      ctx.strokeStyle = rgba(color, alpha);
-      ctx.lineWidth = ptrBoost > 0.3 ? 1.3 : 0.85;
-      ctx.beginPath();
-      ctx.moveTo(x, y - dy);
-      ctx.lineTo(x + dx * 0.5, y);
-      ctx.lineTo(x, y + dy);
-      ctx.lineTo(x - dx * 0.5, y);
-      ctx.closePath();
-      ctx.stroke();
-
-      if (wave > 0.88 || ptrBoost > 0.45) {
-        ctx.fillStyle = rgba(palette.dotHighlight, (0.28 + ptrBoost * 0.4) * gain);
+      if (wave > 0.72 || ptrBoost > 0.15) {
+        const alpha = (0.06 + wave * 0.06 + ptrBoost * 0.24) * gain;
+        const color = ptrBoost > 0.3 ? palette.dotHighlight : palette.waveColors[(r + c) % palette.waveColors.length];
+        ctx.strokeStyle = rgba(color, alpha);
+        ctx.lineWidth = ptrBoost > 0.3 ? 1.3 : 0.95;
         ctx.beginPath();
-        ctx.arc(x, y - dy, compact ? 1.2 : 1.9, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(x, y - dy);
+        ctx.lineTo(x + halfDx, y);
+        ctx.lineTo(x, y + dy);
+        ctx.lineTo(x - halfDx, y);
+        ctx.closePath();
+        ctx.stroke();
+      }
+      if (wave > 0.88 || ptrBoost > 0.45) {
+        dotPts.push([x, y - dy]);
       }
     }
+  }
+  if (dotPts.length > 0) {
+    ctx.fillStyle = rgba(palette.dotHighlight, 0.38 * gain);
+    ctx.beginPath();
+    for (let i = 0; i < dotPts.length; i += 1) {
+      const [px, py] = dotPts[i];
+      ctx.moveTo(px + nodeR, py);
+      ctx.arc(px, py, nodeR, 0, Math.PI * 2);
+    }
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -2572,7 +2645,7 @@ export function BackgroundAnimation({
   const ripplesRef = useRef<RippleEvent[]>([]);
   const targetPtrRef = useRef({ nx: 0.5, ny: 0.5, active: false });
   const smoothPtrRef = useRef<PointerState>({ nx: 0.5, ny: 0.5, active: false });
-  const parallaxRef = useRef({ x: 0, y: 0, scrollY: 0 });
+  const parallaxRef = useRef({ x: 0, y: 0, scrollY: 0, lastTransform: '' });
   const settingsRef = useRef({
     theme,
     colorScheme,
@@ -2602,6 +2675,7 @@ export function BackgroundAnimation({
     if (!ambientParallax && canvasRef.current) {
       parallaxRef.current.x = 0;
       parallaxRef.current.y = 0;
+      parallaxRef.current.lastTransform = '';
       canvasRef.current.style.transform = '';
     }
     redrawRef.current?.();
@@ -2653,9 +2727,11 @@ export function BackgroundAnimation({
     redrawRef.current = drawCurrent;
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // Soft ambient backdrop behind frosted glass needs at most 1.5x DPR (44% lower pixel fill on 2x displays)
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       width = window.innerWidth;
       height = window.innerHeight;
+      parallaxRef.current.scrollY = window.scrollY || 0;
       canvas.width = Math.max(1, Math.floor(width * dpr));
       canvas.height = Math.max(1, Math.floor(height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2693,12 +2769,19 @@ export function BackgroundAnimation({
       }
 
       if (cfg.ambientParallax) {
-        const pxTarget = targetPtr.active ? (0.5 - targetPtr.nx) * 26 : 0;
-        const scrollShift = Math.max(-18, Math.min(18, -parallaxRef.current.scrollY * 0.035));
-        const pyTarget = (targetPtr.active ? (0.5 - targetPtr.ny) * 18 : 0) + scrollShift;
+        const maxX = Math.min(26, width * 0.025);
+        const maxY = Math.min(18, height * 0.025);
+        const pxTarget = targetPtr.active ? (0.5 - targetPtr.nx) * maxX * 2 : 0;
+        const scrollShift = Math.max(-maxY * 0.65, Math.min(maxY * 0.65, -parallaxRef.current.scrollY * 0.035));
+        const ptrY = targetPtr.active ? (0.5 - targetPtr.ny) * maxY * 1.4 : 0;
+        const pyTarget = Math.max(-maxY, Math.min(maxY, ptrY + scrollShift));
         parallaxRef.current.x += (pxTarget - parallaxRef.current.x) * 0.07;
         parallaxRef.current.y += (pyTarget - parallaxRef.current.y) * 0.07;
-        canvas.style.transform = `translate3d(${parallaxRef.current.x.toFixed(2)}px, ${parallaxRef.current.y.toFixed(2)}px, 0) scale(1.06)`;
+        const nextTransform = `translate3d(${parallaxRef.current.x.toFixed(2)}px, ${parallaxRef.current.y.toFixed(2)}px, 0) scale(1.06)`;
+        if (nextTransform !== parallaxRef.current.lastTransform) {
+          parallaxRef.current.lastTransform = nextTransform;
+          canvas.style.transform = nextTransform;
+        }
       }
 
       // Prune expired ripples

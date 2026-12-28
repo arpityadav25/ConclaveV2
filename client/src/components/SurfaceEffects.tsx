@@ -8,7 +8,7 @@ interface SurfaceEffectsProps {
 }
 
 const INTERACTIVE_SELECTOR =
-  'button, a, input, select, textarea, label, [role="button"], [role="radio"], [role="switch"], [role="tab"], .glass-modal';
+  'button, a, input, select, textarea, label, summary, [contenteditable="true"], [role="button"], [role="radio"], [role="switch"], [role="tab"], [role="slider"], [role="checkbox"], [role="option"], [role="menuitem"], .glass-modal';
 
 const MAGNETIC_SELECTOR = '.btn-primary, .nav-item-3d';
 const IDLE_DELAY_MS = 45_000;
@@ -40,8 +40,16 @@ export function SurfaceEffects({
       dot.className = 'surface-click-ripple';
       dot.style.left = `${e.clientX}px`;
       dot.style.top = `${e.clientY}px`;
-      const cleanup = () => dot.remove();
+      let fallbackTimer: number | null = null;
+      const cleanup = () => {
+        if (fallbackTimer !== null) {
+          window.clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        dot.remove();
+      };
       dot.addEventListener('animationend', cleanup, { once: true });
+      fallbackTimer = window.setTimeout(cleanup, 800);
       layer.appendChild(dot);
 
       // Keep DOM bounded during rapid clicking
@@ -65,49 +73,79 @@ export function SurfaceEffects({
     }
 
     let activeEl: HTMLElement | null = null;
+    let restCenterX = 0;
+    let restCenterY = 0;
+    let restWidth = 0;
+    let restHeight = 0;
+
     const resetEl = (el: HTMLElement | null) => {
       if (!el) return;
       el.style.translate = '';
       el.style.transition = '';
     };
 
-    const onMove = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
-      const target = e.target instanceof Element ? e.target : null;
-      const candidate = target?.closest<HTMLElement>(MAGNETIC_SELECTOR) ?? null;
-      const usable =
-        candidate && !(candidate as HTMLButtonElement).disabled ? candidate : null;
-
-      if (activeEl && activeEl !== usable) {
-        resetEl(activeEl);
-        activeEl = null;
-      }
-      if (!usable) return;
-
-      const rect = usable.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      const dx = (e.clientX - (rect.left + rect.width * 0.5)) / rect.width;
-      const dy = (e.clientY - (rect.top + rect.height * 0.5)) / rect.height;
-      const maxShift = usable.classList.contains('nav-item-3d') ? 4.5 : 6;
-      const tx = Math.max(-maxShift, Math.min(maxShift, dx * maxShift * 1.9));
-      const ty = Math.max(-maxShift, Math.min(maxShift, dy * maxShift * 1.9));
-
-      activeEl = usable;
-      usable.style.transition = 'translate 120ms cubic-bezier(0.16, 1, 0.3, 1)';
-      usable.style.translate = `${tx.toFixed(2)}px ${ty.toFixed(2)}px`;
-    };
-
-    const onLeave = () => {
+    const clearActive = () => {
       resetEl(activeEl);
       activeEl = null;
     };
 
+    const cacheRestBounds = (el: HTMLElement) => {
+      const rect = el.getBoundingClientRect();
+      restWidth = rect.width;
+      restHeight = rect.height;
+      restCenterX = rect.left + rect.width * 0.5;
+      restCenterY = rect.top + rect.height * 0.5;
+    };
+
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      if (activeEl && !activeEl.isConnected) {
+        activeEl = null;
+      }
+      const target = e.target instanceof Element ? e.target : null;
+      const candidate = target?.closest<HTMLElement>(MAGNETIC_SELECTOR) ?? null;
+      const usable =
+        candidate &&
+        !(candidate as HTMLButtonElement).disabled &&
+        candidate.getAttribute('aria-disabled') !== 'true'
+          ? candidate
+          : null;
+
+      if (activeEl && activeEl !== usable) {
+        clearActive();
+      }
+      if (!usable) return;
+
+      if (activeEl !== usable) {
+        cacheRestBounds(usable);
+        activeEl = usable;
+      }
+      if (restWidth === 0 || restHeight === 0) return;
+
+      const dx = (e.clientX - restCenterX) / restWidth;
+      const dy = (e.clientY - restCenterY) / restHeight;
+      const maxShift = usable.classList.contains('nav-item-3d') ? 4.5 : 6;
+      const tx = Math.max(-maxShift, Math.min(maxShift, dx * maxShift * 1.9));
+      const ty = Math.max(-maxShift, Math.min(maxShift, dy * maxShift * 1.9));
+
+      usable.style.transition = 'translate 120ms cubic-bezier(0.16, 1, 0.3, 1)';
+      usable.style.translate = `${tx.toFixed(2)}px ${ty.toFixed(2)}px`;
+    };
+
+    const onInvalidate = () => clearActive();
+
     window.addEventListener('pointermove', onMove, { passive: true });
-    document.addEventListener('pointerleave', onLeave);
+    window.addEventListener('scroll', onInvalidate, { passive: true });
+    window.addEventListener('resize', onInvalidate, { passive: true });
+    window.addEventListener('blur', onInvalidate);
+    document.addEventListener('pointerleave', onInvalidate);
     return () => {
       window.removeEventListener('pointermove', onMove);
-      document.removeEventListener('pointerleave', onLeave);
-      resetEl(activeEl);
+      window.removeEventListener('scroll', onInvalidate);
+      window.removeEventListener('resize', onInvalidate);
+      window.removeEventListener('blur', onInvalidate);
+      document.removeEventListener('pointerleave', onInvalidate);
+      clearActive();
     };
   }, [magneticButtons]);
 
@@ -121,13 +159,18 @@ export function SurfaceEffects({
     }
 
     let timer: number | null = null;
+    let lastResetAt = 0;
     const setIdle = () => {
       root.dataset.idle = 'true';
     };
     const resetIdle = () => {
-      if (root.dataset.idle === 'true') {
+      const wasIdle = root.dataset.idle === 'true';
+      if (wasIdle) {
         delete root.dataset.idle;
       }
+      const now = Date.now();
+      if (!wasIdle && now - lastResetAt < 300) return;
+      lastResetAt = now;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(setIdle, IDLE_DELAY_MS);
     };

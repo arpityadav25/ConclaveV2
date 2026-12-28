@@ -91,6 +91,7 @@ function useTilt3D<T extends HTMLElement>(
 
   const currentRef = useRef<TiltState>({ ...REST_STATE });
   const targetRef = useRef<TiltState>({ ...REST_STATE });
+  const rectRef = useRef<DOMRect | null>(null);
 
   const stopLoop = useCallback(() => {
     if (rafRef.current !== null) {
@@ -141,6 +142,7 @@ function useTilt3D<T extends HTMLElement>(
     if (settled) {
       currentRef.current = { ...REST_STATE };
       el.style.transform = '';
+      el.style.willChange = '';
       el.style.setProperty('--glare-opacity', '0');
       el.style.removeProperty('--gx');
       el.style.removeProperty('--gy');
@@ -151,10 +153,24 @@ function useTilt3D<T extends HTMLElement>(
       return;
     }
 
-    const shadowX = (-cur.ry * 2.1).toFixed(1);
-    const shadowY = (14 + cur.lift * 1.4 + cur.rx * 1.4).toFixed(1);
+    const hasTiltTransform =
+      Math.abs(cur.rx) >= EPS ||
+      Math.abs(cur.ry) >= EPS ||
+      Math.abs(cur.lift) >= 0.05 ||
+      Math.abs(cur.scale - 1) >= 0.0005;
 
-    el.style.transform = `perspective(920px) translateY(${(-cur.lift).toFixed(2)}px) rotateX(${cur.rx.toFixed(2)}deg) rotateY(${cur.ry.toFixed(2)}deg) scale(${cur.scale.toFixed(4)})`;
+    if (hasTiltTransform) {
+      const shadowX = (-cur.ry * 2.1).toFixed(1);
+      const shadowY = (14 + cur.lift * 1.4 + cur.rx * 1.4).toFixed(1);
+      el.style.transform = `perspective(920px) translateY(${(-cur.lift).toFixed(2)}px) rotateX(${cur.rx.toFixed(2)}deg) rotateY(${cur.ry.toFixed(2)}deg) scale(${cur.scale.toFixed(4)})`;
+      el.style.setProperty('--sx', `${shadowX}px`);
+      el.style.setProperty('--sy', `${shadowY}px`);
+    } else if (el.style.transform) {
+      el.style.transform = '';
+      el.style.removeProperty('--sx');
+      el.style.removeProperty('--sy');
+    }
+
     if (noPointerLight) {
       el.style.setProperty('--glare-opacity', '0');
       el.style.removeProperty('--gx');
@@ -164,8 +180,6 @@ function useTilt3D<T extends HTMLElement>(
       el.style.setProperty('--gy', `${cur.gy.toFixed(1)}%`);
       el.style.setProperty('--glare-opacity', cur.glare.toFixed(3));
     }
-    el.style.setProperty('--sx', `${shadowX}px`);
-    el.style.setProperty('--sy', `${shadowY}px`);
 
     const moving =
       Math.abs(tgt.rx - cur.rx) > EPS ||
@@ -229,6 +243,7 @@ function useTilt3D<T extends HTMLElement>(
     const el = ref.current;
     if (el) {
       el.style.transform = '';
+      el.style.willChange = '';
       el.style.setProperty('--glare-opacity', '0');
       el.style.removeProperty('--gx');
       el.style.removeProperty('--gy');
@@ -236,6 +251,7 @@ function useTilt3D<T extends HTMLElement>(
       el.style.removeProperty('--sy');
       el.dataset.tilting = 'false';
     }
+    rectRef.current = null;
   }, [stopLoop]);
 
   const isCursorGlowDisabled = useCallback(() => {
@@ -284,8 +300,26 @@ function useTilt3D<T extends HTMLElement>(
       const lightOff = isCursorGlowDisabled() && isSpotlightBordersDisabled();
       if (tiltOff && lightOff) {
         resetTiltImmediate();
-      } else if (lightOff) {
-        clearGlareImmediate();
+      } else {
+        if (lightOff) {
+          clearGlareImmediate();
+        }
+        if (tiltOff) {
+          targetRef.current.rx = 0;
+          targetRef.current.ry = 0;
+          targetRef.current.lift = 0;
+          targetRef.current.scale = 1;
+          currentRef.current.rx = 0;
+          currentRef.current.ry = 0;
+          currentRef.current.lift = 0;
+          currentRef.current.scale = 1;
+          const el = ref.current;
+          if (el) {
+            el.style.transform = '';
+            el.style.removeProperty('--sx');
+            el.style.removeProperty('--sy');
+          }
+        }
       }
     };
 
@@ -301,7 +335,16 @@ function useTilt3D<T extends HTMLElement>(
       attributeFilter: ['data-tilt', 'data-tilt-strength', 'data-cursor-glow', 'data-spotlight-borders'],
     });
 
+    const invalidateRect = () => {
+      rectRef.current = null;
+    };
+
+    window.addEventListener('scroll', invalidateRect, { passive: true });
+    window.addEventListener('resize', invalidateRect, { passive: true });
+
     return () => {
+      window.removeEventListener('scroll', invalidateRect);
+      window.removeEventListener('resize', invalidateRect);
       reduced?.removeEventListener?.('change', syncDisabled);
       observer?.disconnect();
       stopLoop();
@@ -330,14 +373,18 @@ function useTilt3D<T extends HTMLElement>(
         return;
       }
       hoveringRef.current = true;
-      if (el) el.dataset.tilting = 'true';
+      const rect = el ? el.getBoundingClientRect() : null;
+      rectRef.current = rect;
+      if (el) {
+        el.dataset.tilting = 'true';
+        if (!tiltOff) el.style.willChange = 'transform';
+      }
       if (lightOff) {
         clearGlareImmediate();
       } else {
         targetRef.current.glare = 1;
       }
       if (!tiltOff && (!flattenOnFocus || !focusedRef.current)) {
-        const rect = el?.getBoundingClientRect();
         const maxSide = rect ? Math.max(rect.width, rect.height, 340) : 340;
         const sizeScale = Math.min(1, 340 / maxSide);
         const strength = getTiltStrengthFactor();
@@ -381,7 +428,8 @@ function useTilt3D<T extends HTMLElement>(
         return;
       }
 
-      const rect = el.getBoundingClientRect();
+      const rect = rectRef.current ?? el.getBoundingClientRect();
+      rectRef.current = rect;
       if (rect.width === 0 || rect.height === 0) return;
 
       const px = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
@@ -432,6 +480,7 @@ function useTilt3D<T extends HTMLElement>(
   const handleLeave = useCallback(
     (e: React.PointerEvent<T>) => {
       onPointerLeave?.(e);
+      rectRef.current = null;
       settleToRest();
     },
     [onPointerLeave, settleToRest]

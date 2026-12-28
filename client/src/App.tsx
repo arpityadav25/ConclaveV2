@@ -43,13 +43,13 @@ import { SurfaceEffects } from '@/components/SurfaceEffects';
 import { BrandMark } from '@/components/BrandMark';
 import { BackgroundAnimation } from '@/components/BackgroundAnimation';
 import {
+  APPEARANCE_STORAGE_KEY,
   getThemeColorForScheme,
   loadAppearanceFromStorage,
   normalizeAppearance,
   parseAppearance,
   resolveThemeMode,
   saveAppearanceToStorage,
-  serializeAppearance,
   type AppearanceSettings,
   type ResolvedTheme,
 } from '@/utils/appearance';
@@ -353,9 +353,14 @@ export function App() {
 
   function handleChangeAppearance(next: AppearanceSettings) {
     const normalized = normalizeAppearance(next);
+    const serialized = JSON.stringify(normalized);
     setAppearance(normalized);
-    saveAppearanceToStorage(normalized);
-    void setSetting(SETTING_KEYS.APPEARANCE, serializeAppearance(normalized));
+    try {
+      window.localStorage.setItem(APPEARANCE_STORAGE_KEY, serialized);
+    } catch {
+      // Ignore storage quota or privacy mode errors; Dexie remains the primary store.
+    }
+    void setSetting(SETTING_KEYS.APPEARANCE, serialized);
     if (normalized.themeMode === 'dark' || normalized.themeMode === 'light') {
       void setSetting(SETTING_KEYS.THEME, normalized.themeMode);
     }
@@ -522,7 +527,7 @@ export function App() {
         clickRipples={appearance.clickRipples}
         edgeVignette={appearance.edgeVignette}
         magneticButtons={appearance.magneticButtons}
-        idleCalm={appearance.idleCalm}
+        idleCalm={appearance.animation !== 'none' && appearance.idleCalm}
       />
       <Sidebar
         activeRoute={activeRoute}

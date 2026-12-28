@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Ban,
   Check,
@@ -54,7 +54,49 @@ interface BackgroundPreviewProps {
   speed: AnimationSpeed;
 }
 
-function BackgroundPreview({
+type PreviewTick = (dt: number) => void;
+
+const previewSubscribers = new Set<PreviewTick>();
+let previewRaf: number | null = null;
+let previewLastTs = 0;
+
+function stopPreviewScheduler() {
+  if (previewRaf !== null && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(previewRaf);
+  }
+  previewRaf = null;
+  previewLastTs = 0;
+}
+
+function tickPreviewScheduler(ts: number) {
+  previewRaf = null;
+  if (previewSubscribers.size === 0 || (typeof document !== 'undefined' && document.hidden)) {
+    previewLastTs = 0;
+    return;
+  }
+  if (previewLastTs === 0) previewLastTs = ts;
+  const dt = Math.min(0.05, Math.max(0, (ts - previewLastTs) / 1000));
+  previewLastTs = ts;
+  previewSubscribers.forEach((cb) => cb(dt));
+  if (previewSubscribers.size > 0 && !(typeof document !== 'undefined' && document.hidden)) {
+    previewRaf = window.requestAnimationFrame(tickPreviewScheduler);
+  }
+}
+
+function startPreviewScheduler() {
+  if (
+    previewRaf !== null ||
+    previewSubscribers.size === 0 ||
+    typeof window === 'undefined' ||
+    (typeof document !== 'undefined' && document.hidden)
+  ) {
+    return;
+  }
+  previewLastTs = 0;
+  previewRaf = window.requestAnimationFrame(tickPreviewScheduler);
+}
+
+const BackgroundPreview = memo(function BackgroundPreview({
   style,
   theme,
   colorScheme,
@@ -82,23 +124,35 @@ function BackgroundPreview({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let raf: number | null = null;
     let hidden = document.hidden;
-    let lastTs = 0;
+    let visible = true;
+    let subscribed = false;
+    let cachedW = 0;
+    let cachedH = 0;
+
+    const updateSize = (w: number, h: number) => {
+      const nextW = Math.max(1, Math.round(w));
+      const nextH = Math.max(1, Math.round(h));
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const pxW = Math.max(1, Math.round(nextW * dpr));
+      const pxH = Math.max(1, Math.round(nextH * dpr));
+      if (canvas.width !== pxW || canvas.height !== pxH) {
+        canvas.width = pxW;
+        canvas.height = pxH;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cachedW = nextW;
+      cachedH = nextH;
+    };
 
     const renderFrame = () => {
       const cfg = settingsRef.current;
       if (cfg.style === 'none') return;
-      const rect = canvas.getBoundingClientRect();
-      const w = Math.max(1, Math.round(rect.width || 220));
-      const h = Math.max(1, Math.round(rect.height || 80));
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-        canvas.width = w * dpr;
-        canvas.height = h * dpr;
+      if (cachedW === 0 || cachedH === 0) {
+        const rect = canvas.getBoundingClientRect();
+        updateSize(rect.width || 220, rect.height || 80);
       }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawBackgroundFrame(ctx, w, h, elapsedRef.current, {
+      drawBackgroundFrame(ctx, cachedW, cachedH, elapsedRef.current, {
         style: cfg.style,
         theme: cfg.theme,
         colorScheme: cfg.colorScheme,
@@ -109,53 +163,75 @@ function BackgroundPreview({
 
     redrawRef.current = renderFrame;
 
-    const stopLoop = () => {
-      if (raf !== null) {
-        window.cancelAnimationFrame(raf);
-        raf = null;
-      }
-      lastTs = 0;
-    };
-
-    const tick = (ts: number) => {
-      raf = null;
-      if (hidden) return;
+    const onFrame: PreviewTick = (dt) => {
       const cfg = settingsRef.current;
       if (cfg.style === 'none') return;
-      if (lastTs === 0) lastTs = ts;
-      const dt = Math.min(0.08, Math.max(0, (ts - lastTs) / 1000));
-      lastTs = ts;
       elapsedRef.current += dt * getSpeedMultiplier(cfg.speed);
       renderFrame();
-      raf = window.requestAnimationFrame(tick);
     };
 
-    const startLoop = () => {
-      if (hidden || raf !== null) return;
-      lastTs = 0;
-      raf = window.requestAnimationFrame(tick);
+    const syncSubscription = () => {
+      const want = !hidden && visible;
+      if (want && !subscribed) {
+        previewSubscribers.add(onFrame);
+        subscribed = true;
+        startPreviewScheduler();
+      } else if (!want && subscribed) {
+        previewSubscribers.delete(onFrame);
+        subscribed = false;
+        if (previewSubscribers.size === 0) stopPreviewScheduler();
+      }
     };
 
     const onVisibility = () => {
       hidden = document.hidden;
-      if (hidden) stopLoop();
-      else startLoop();
+      if (hidden) stopPreviewScheduler();
+      syncSubscription();
     };
 
+    const initialRect = canvas.getBoundingClientRect();
+    updateSize(initialRect.width || 220, initialRect.height || 80);
     renderFrame();
-    startLoop();
+    syncSubscription();
 
     const ro =
       typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => renderFrame())
+        ? new ResizeObserver((entries) => {
+            const entry = entries[0];
+            if (!entry) return;
+            const { width, height } = entry.contentRect;
+            if (width > 0 && height > 0) {
+              updateSize(width, height);
+              renderFrame();
+            }
+          })
         : null;
     ro?.observe(canvas);
+
+    const io =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              const entry = entries[0];
+              if (!entry) return;
+              visible = entry.isIntersecting;
+              syncSubscription();
+            },
+            { rootMargin: '80px' }
+          )
+        : null;
+    io?.observe(canvas);
+
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       redrawRef.current = null;
-      stopLoop();
+      if (subscribed) {
+        previewSubscribers.delete(onFrame);
+        if (previewSubscribers.size === 0) stopPreviewScheduler();
+      }
       ro?.disconnect();
+      io?.disconnect();
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [style]);
@@ -177,7 +253,7 @@ function BackgroundPreview({
       />
     </div>
   );
-}
+});
 
 interface ToggleRowProps {
   title: string;
@@ -462,7 +538,7 @@ export function AppearancePage({
     appearance.gradientShimmer,
     appearance.magneticButtons,
     appearance.smoothTransitions,
-    appearance.idleCalm,
+    animationEnabled && appearance.idleCalm,
   ].filter(Boolean).length;
 
   return (
@@ -782,7 +858,7 @@ export function AppearancePage({
       >
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
           <div>
-            <h2 className="ui-text text-sm font-semibold">Glass finish</h2>
+            <h3 className="ui-text text-sm font-semibold">Glass finish</h3>
             <p className="ui-text-muted mt-0.5 text-xs">
               How clear or opaque the panels look over the background.
             </p>
@@ -816,7 +892,7 @@ export function AppearancePage({
 
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
           <div className={animationEnabled ? '' : 'opacity-60'}>
-            <h2 className="ui-text text-sm font-semibold">Intensity</h2>
+            <h3 className="ui-text text-sm font-semibold">Intensity</h3>
             <p className="ui-text-muted mt-0.5 text-xs">
               How visible the background shapes appear.
             </p>
@@ -853,7 +929,7 @@ export function AppearancePage({
 
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
           <div className={animationEnabled ? '' : 'opacity-60'}>
-            <h2 className="ui-text text-sm font-semibold">Speed</h2>
+            <h3 className="ui-text text-sm font-semibold">Speed</h3>
             <p className="ui-text-muted mt-0.5 text-xs">
               Pace of the background motion.
             </p>

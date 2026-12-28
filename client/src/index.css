@@ -2079,9 +2079,9 @@ html[data-icon-style='pixel'] .brand-mark ellipse {
 :root[data-glass='frosted'],
 :root:not([data-glass])[data-scheme],
 :root[data-glass='frosted'][data-scheme] {
-  --glass-blur: 22px;
-  --glass-sidebar-blur: 26px;
-  --glass-saturate: 165%;
+  --glass-blur: 14px;
+  --glass-sidebar-blur: 18px;
+  --glass-saturate: 155%;
   --glass-bg: color-mix(in srgb, var(--glass-tint-base) 54%, transparent);
   --glass-sidebar-bg: color-mix(in srgb, var(--glass-tint-sidebar) 62%, transparent);
   --glass-bg-strong: color-mix(in srgb, var(--glass-tint-strong) 88%, transparent);
@@ -2099,9 +2099,9 @@ html[data-icon-style='pixel'] .brand-mark ellipse {
 .dark[data-glass='frosted'],
 .dark:not([data-glass])[data-scheme],
 .dark[data-glass='frosted'][data-scheme] {
-  --glass-blur: 22px;
-  --glass-sidebar-blur: 26px;
-  --glass-saturate: 165%;
+  --glass-blur: 14px;
+  --glass-sidebar-blur: 18px;
+  --glass-saturate: 155%;
   --glass-bg: color-mix(in srgb, var(--glass-tint-base) 44%, transparent);
   --glass-sidebar-bg: color-mix(in srgb, var(--glass-tint-sidebar) 54%, transparent);
   --glass-bg-strong: color-mix(in srgb, var(--glass-tint-strong) 88%, transparent);
@@ -2422,6 +2422,7 @@ td,
   color: transparent;
   -webkit-text-fill-color: transparent;
   animation: conclave-wordmark-drift 9s ease-in-out infinite;
+  will-change: background-position;
   transition: filter 260ms ease, letter-spacing 260ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -2509,19 +2510,31 @@ html[data-icon-style='scifi'] .brand-lockup:hover .brand-mark-hud {
   background: var(--bg-base);
 }
 
-/* Smooth cursor-following ambient light behind frosted glass */
-.ambient-cursor-glow {
+/* Smooth GPU-composited cursor-following ambient light behind frosted glass */
+.ambient-cursor-glow-stage {
   position: fixed;
   inset: 0;
+  overflow: hidden;
   pointer-events: none;
   z-index: 0;
+  contain: strict;
+}
+
+.ambient-cursor-glow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1200px;
+  height: 1200px;
+  pointer-events: none;
   opacity: 0;
   background: radial-gradient(
-    600px circle at var(--cx, 50%) var(--cy, 50%),
+    600px circle at 50% 50%,
     var(--cursor-glow-core),
     var(--cursor-glow-mid) 38%,
     transparent 70%
   );
+  will-change: transform, opacity;
   transition: opacity 280ms ease;
 }
 
@@ -2531,7 +2544,7 @@ html[data-icon-style='scifi'] .brand-lockup:hover .brand-mark-hud {
 
 html[data-glow-strength='soft'] .ambient-cursor-glow {
   background: radial-gradient(
-    420px circle at var(--cx, 50%) var(--cy, 50%),
+    420px circle at 50% 50%,
     color-mix(in srgb, var(--cursor-glow-core) 60%, transparent),
     color-mix(in srgb, var(--cursor-glow-mid) 50%, transparent) 38%,
     transparent 68%
@@ -2541,12 +2554,12 @@ html[data-glow-strength='soft'] .ambient-cursor-glow {
 html[data-glow-strength='strong'] .ambient-cursor-glow {
   background:
     radial-gradient(
-      460px circle at var(--cx, 50%) var(--cy, 50%),
+      460px circle at 50% 50%,
       var(--cursor-glow-core),
       transparent 72%
     ),
     radial-gradient(
-      780px circle at var(--cx, 50%) var(--cy, 50%),
+      600px circle at 50% 50%,
       var(--cursor-glow-core),
       var(--cursor-glow-mid) 44%,
       transparent 74%
@@ -2559,6 +2572,7 @@ html[data-glow-strength='strong'] .ambient-cursor-glow {
   inset: 0;
   pointer-events: none;
   z-index: 15;
+  contain: strict;
   background: radial-gradient(
     ellipse 86% 80% at 50% 48%,
     transparent 52%,
@@ -2581,10 +2595,12 @@ html[data-glow-strength='strong'] .ambient-cursor-glow {
   pointer-events: none;
   overflow: hidden;
   z-index: 20;
+  contain: strict;
 }
 
 .surface-click-ripple {
   position: absolute;
+  will-change: transform, opacity;
   width: 14px;
   height: 14px;
   margin-left: -7px;
@@ -2609,6 +2625,8 @@ html[data-glow-strength='strong'] .ambient-cursor-glow {
 
 /* Idle-calm dimming & gentle background canvas transitions */
 [data-testid='background-animation'] {
+  contain: strict;
+  will-change: transform, opacity;
   transition: opacity 1600ms ease;
 }
 
@@ -2622,23 +2640,36 @@ html[data-shimmer='off'] .brand-wordmark {
   background-position: 0% 50% !important;
 }
 
-html[data-shimmer='off'] .btn-primary::after {
+html[data-shimmer='off'] .btn-primary::after,
+html[data-shimmer='off'] .btn-primary::before {
   display: none !important;
 }
 
-html[data-shimmer='on'] .btn-primary:not(:disabled) {
-  background-image: linear-gradient(
+/* GPU-composited ambient shimmer sweep (zero main-thread background-position repaints) */
+html[data-shimmer='on'] .btn-primary:not(:disabled)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
     115deg,
-    var(--accent) 0%,
-    var(--accent-hover) 50%,
-    var(--accent) 100%
+    transparent 24%,
+    rgba(255, 255, 255, 0.16) 50%,
+    transparent 76%
   );
-  background-size: 210% 100%;
-  animation: conclave-wordmark-drift 10s ease-in-out infinite;
+  transform: translate3d(-120%, 0, 0) skewX(-18deg);
+  animation: conclave-btn-shimmer 7.5s ease-in-out infinite;
+  will-change: transform;
 }
 
-html[data-shimmer='on'] .btn-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
+@keyframes conclave-btn-shimmer {
+  0%,
+  55% {
+    transform: translate3d(-120%, 0, 0) skewX(-18deg);
+  }
+  100% {
+    transform: translate3d(135%, 0, 0) skewX(-18deg);
+  }
 }
 
 /* Optional toggle to skip view/tab/notice entrance animations for instant switching */
@@ -2648,22 +2679,22 @@ html[data-transitions='off'] .animate-msg-in {
   animation: none !important;
 }
 
-/* Delicate film grain overlay to add tactile paper/film texture across backdrop & glass */
+/* Delicate film grain overlay (uses normal alpha compositing to avoid full-screen blend readback) */
 .film-grain-overlay {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 25;
-  opacity: 0.085;
-  mix-blend-mode: multiply;
+  opacity: 0.055;
+  contain: strict;
+  will-change: transform;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.78' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncR type='linear' slope='2.6' intercept='-0.8'/%3E%3CfeFuncG type='linear' slope='2.6' intercept='-0.8'/%3E%3CfeFuncB type='linear' slope='2.6' intercept='-0.8'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
   background-repeat: repeat;
   background-size: 160px 160px;
 }
 
 .dark .film-grain-overlay {
-  opacity: 0.08;
-  mix-blend-mode: soft-light;
+  opacity: 0.04;
 }
 
 /* Text role utilities (declared via @utility so Tailwind variants like hover:ui-text compile) */
@@ -3071,11 +3102,6 @@ html[data-transitions='off'] .animate-msg-in {
     transform: none !important;
   }
 
-  html[data-tilt='off'] .tilt-3d::before {
-    opacity: 0 !important;
-  }
-
-  html[data-tilt='off'][data-spotlight-borders='off'] .tilt-3d::after,
   html[data-spotlight-borders='off'] .tilt-3d::after {
     opacity: 0 !important;
   }
