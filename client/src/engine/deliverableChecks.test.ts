@@ -855,8 +855,8 @@ test('8. CLAIMS_AUDIT_PROTOCOL excludes automatic checks and parseAndValidateCla
   assert.ok(overstated && overstated.suggested_fix === 'Soften the wording or label it as approximate.');
 });
 
-test('9. ENGINE_RULES_VERSION is 17', () => {
-  assert.equal(ENGINE_RULES_VERSION, 17);
+test('9. ENGINE_RULES_VERSION is 18', () => {
+  assert.equal(ENGINE_RULES_VERSION, 18);
 });
 
 test('10. parseLengthTarget ignores words-per-minute pacing ranges and selects total word budget', () => {

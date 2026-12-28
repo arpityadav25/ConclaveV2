@@ -135,10 +135,13 @@ test('resolveThemeMode and getThemeColorForScheme return accurate values', () =>
   assert.equal(resolveThemeMode('system', true), 'dark');
   assert.equal(resolveThemeMode('system', false), 'light');
 
-  assert.equal(COLOR_SCHEME_OPTIONS.length, 12);
+  assert.equal(COLOR_SCHEME_OPTIONS.length, 22);
   for (const scheme of COLOR_SCHEME_OPTIONS) {
     assert.equal(getThemeColorForScheme(scheme.id, 'dark'), scheme.darkBase);
     assert.equal(getThemeColorForScheme(scheme.id, 'light'), scheme.lightBase);
+    if (scheme.tones === 4) {
+      assert.ok(scheme.darkAccent2 && scheme.lightAccent2);
+    }
   }
 });
 
@@ -164,6 +167,7 @@ test('appearance option catalogs expose unique IDs and positive multipliers', ()
     new Set(BACKGROUND_ANIMATION_OPTIONS.map((o) => o.id)).size,
     BACKGROUND_ANIMATION_OPTIONS.length
   );
+  assert.equal(BACKGROUND_ANIMATION_OPTIONS.length, 17);
   assert.equal(
     new Set(INTENSITY_OPTIONS.map((o) => o.id)).size,
     INTENSITY_OPTIONS.length

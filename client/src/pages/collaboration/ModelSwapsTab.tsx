@@ -61,17 +61,25 @@ export function ModelSwapsTab({ swaps, loading }: ModelSwapsTabProps) {
     return Array.from(map.entries()).sort((a, b) => a[1].localeCompare(b[1]));
   }, [swaps]);
 
+  const effectiveAgentFilter =
+    agentFilter === 'all' || agentOptions.some(([id]) => id === agentFilter)
+      ? agentFilter
+      : 'all';
+
   const filteredSwaps = useMemo(() => {
-    const list = agentFilter === 'all' ? swaps : swaps.filter((s) => s.agent_id === agentFilter);
+    const list =
+      effectiveAgentFilter === 'all'
+        ? swaps
+        : swaps.filter((s) => s.agent_id === effectiveAgentFilter);
     return [...list].sort((a, b) => b.at - a.at);
-  }, [swaps, agentFilter]);
+  }, [swaps, effectiveAgentFilter]);
 
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <select
           aria-label="Filter model swaps by agent"
-          value={agentFilter}
+          value={effectiveAgentFilter}
           onChange={(e) => setAgentFilter(e.target.value)}
           className="glass-input rounded-xl px-2.5 py-1.5 text-xs"
         >

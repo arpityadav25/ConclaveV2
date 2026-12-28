@@ -13,7 +13,7 @@ import { buildSystemPrompt } from '@/agents/prompt';
 import { estimateTokens } from '@/orchestrator/context';
 import { formatRequirementsForContext } from '@/orchestrator/requirementsLogic';
 import type { ProviderMessage } from '@/providers/types';
-import { formatInt } from './depth';
+import { formatCurrentUtcDateLine, formatInt } from './depth';
 import { formatHandoffNotice } from './failover';
 import { inferFinalOutputMode } from './finalOutputLogic';
 import {
@@ -166,6 +166,8 @@ export interface BuildAgentTurnContextInput {
   researchBudgetRemaining?: number;
   researchSources?: ResearchSourceRecord[];
   researchNoSourcesRetrieved?: boolean;
+  /** Optional injectable timestamp/date for deterministic UTC date header in tests. */
+  now?: number | Date;
 }
 
 const PRIOR_RUN_MEMORY_SECTION_LABEL = 'Prior Run Memory (non-binding context)';
@@ -697,9 +699,10 @@ export function buildAgentTurnContext(
       ? ' If you agree with the current ledger and have nothing new to add, you may set "no_new_points": true with empty objections and proposals (optional brief agreements only).'
       : '';
 
+  const dateLine = formatCurrentUtcDateLine(input.now);
   const roundHeader = isCrossReview
-    ? `Round ${input.roundNumber} of ${input.maxRounds} — Cross-Review Phase. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol and Cross-Review Protocol strictly and return ONLY JSON.${round2Line}`
-    : `Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol strictly and return ONLY JSON.${round2Line}${noNewPointsHint}`;
+    ? `${dateLine} Round ${input.roundNumber} of ${input.maxRounds} — Cross-Review Phase. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol and Cross-Review Protocol strictly and return ONLY JSON.${round2Line}`
+    : `${dateLine} Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). Follow the Collaboration Protocol strictly and return ONLY JSON.${round2Line}${noNewPointsHint}`;
 
   const priorMemoryBlock = buildPriorRunMemoryBlock(input.priorRunMemory);
   const researchSourcesBlock =
@@ -990,6 +993,8 @@ export interface BuildOrchestratorUpdateContextInput {
   handoff?: HandoffContextInput | null;
   /** Optional compact cross-run brief injected as non-binding context. */
   priorRunMemory?: string | null;
+  /** Optional injectable timestamp/date for deterministic UTC date header in tests. */
+  now?: number | Date;
 }
 
 /**
@@ -1184,7 +1189,7 @@ export function buildOrchestratorUpdateContext(
         ? `This was a focused pass with lens "${input.round.lens}"; turn each reported finding into a ledger item (${input.round.lens === 'coverage' ? 'proposal' : 'objection'}).`
         : null;
     sections.push(
-      `End of Round ${input.round.number} of ${input.round.max_rounds}. Produce ledger_operations and an updated rolling_summary (max 300 words).${focusedLine ? ` ${focusedLine}` : ''}`,
+      `${formatCurrentUtcDateLine(input.now)} End of Round ${input.round.number} of ${input.round.max_rounds}. Produce ledger_operations and an updated rolling_summary (max 300 words).${focusedLine ? ` ${focusedLine}` : ''}`,
       reqBlock,
       ledgerBlock
     );
@@ -1310,6 +1315,8 @@ export interface BuildStallRulingContextInput {
   maxRounds: number;
   contextWindow: number;
   handoff?: HandoffContextInput | null;
+  /** Optional injectable timestamp/date for deterministic UTC date header in tests. */
+  now?: number | Date;
 }
 
 function summarizeResponsesForItem(itemId: string, rounds: RoundRecord[]): string {
@@ -1430,7 +1437,7 @@ export function buildStallRulingContext(
     const sections: string[] = [];
     if (handoffNotice) sections.push(handoffNotice);
     sections.push(
-      `Stall Ruling — Round ${input.roundNumber} of ${input.maxRounds}. Issue one ruling for each stalled item below and a brief summary.`,
+      `${formatCurrentUtcDateLine(input.now)} Stall Ruling — Round ${input.roundNumber} of ${input.maxRounds}. Issue one ruling for each stalled item below and a brief summary.`,
       reqBlock,
       stalledBlock
     );
@@ -1524,6 +1531,8 @@ export interface BuildFocusedPassContextInput {
   researchBudgetRemaining?: number;
   researchSources?: ResearchSourceRecord[];
   researchNoSourcesRetrieved?: boolean;
+  /** Optional injectable timestamp/date for deterministic UTC date header in tests. */
+  now?: number | Date;
 }
 
 /**
@@ -1630,7 +1639,7 @@ export function buildFocusedPassContext(
             formatResearchSourcesForContext(input.researchSources, 10)
           )
         : null;
-  const header = `Focused Pass (${input.lens}) — Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). ${lensInstruction} Return ONLY JSON.`;
+  const header = `${formatCurrentUtcDateLine(input.now)} Focused Pass (${input.lens}) — Round ${input.roundNumber} of ${input.maxRounds}. Your agent ID is "${input.agent.id}" (${input.agent.name}). ${lensInstruction} Return ONLY JSON.`;
 
   let includeResolvedLedger = true;
   let summaryMode: 'full' | 'short' | 'none' = 'full';

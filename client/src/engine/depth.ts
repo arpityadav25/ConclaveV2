@@ -3,7 +3,14 @@ import type { CollabDepth, CollabRunRecord, FocusedPassLens, MinRoundsMode } fro
 export const COLLAB_DEPTH_SETTING_KEY = 'collab_depth';
 export const MAX_ROUNDS_HARD_LIMIT = 10;
 export const MIN_ROUNDS_HARD_LIMIT = 2;
-export const ENGINE_RULES_VERSION = 17;
+export const ENGINE_RULES_VERSION = 18;
+
+/** Formats the shared UTC date line injected into prompt headers. */
+export function formatCurrentUtcDateLine(now: number | Date = Date.now()): string {
+  const date = now instanceof Date ? now : new Date(now);
+  const safe = Number.isNaN(date.getTime()) ? new Date() : date;
+  return `Today's date: ${safe.toISOString().slice(0, 10)} (UTC).`;
+}
 
 /** Shared integer formatter locked to en-US so output is consistent across locales. */
 export function formatInt(value: number): string {

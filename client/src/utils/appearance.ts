@@ -14,7 +14,17 @@ export type ColorSchemeId =
   | 'amber'
   | 'rose'
   | 'nord'
-  | 'retro';
+  | 'retro'
+  | 'patina'
+  | 'saffron'
+  | 'moss'
+  | 'cobalt'
+  | 'jade'
+  | 'opal'
+  | 'solar'
+  | 'boreal'
+  | 'synthwave'
+  | 'botanical';
 
 export type IconStyleId =
   | 'default'
@@ -37,7 +47,15 @@ export type BackgroundAnimationStyle =
   | 'grid'
   | 'aurora'
   | 'constellation'
-  | 'ripples';
+  | 'ripples'
+  | 'topography'
+  | 'nebula'
+  | 'caustics'
+  | 'fireflies'
+  | 'ribbons'
+  | 'isogrid'
+  | 'raindrops'
+  | 'orbits';
 
 export type AnimationIntensity = 'subtle' | 'balanced' | 'vivid';
 
@@ -88,10 +106,13 @@ export const COLOR_SCHEME_OPTIONS: ReadonlyArray<{
   description: string;
   darkBase: string;
   darkAccent: string;
+  darkAccent2?: string;
   darkGlow: string;
   lightBase: string;
   lightAccent: string;
+  lightAccent2?: string;
   lightGlow: string;
+  tones?: 3 | 4;
 }> = [
   {
     id: 'default',
@@ -225,6 +246,138 @@ export const COLOR_SCHEME_OPTIONS: ReadonlyArray<{
     lightAccent: '#6929b8',
     lightGlow: '#3cb3a5',
   },
+  // Triple-tone palettes
+  {
+    id: 'patina',
+    label: 'Patina',
+    description: 'Verdigris teal & burnished copper',
+    darkBase: '#131c1a',
+    darkAccent: '#2d8c82',
+    darkGlow: '#c97848',
+    lightBase: '#e4eeec',
+    lightAccent: '#1f7068',
+    lightGlow: '#b86435',
+    tones: 3,
+  },
+  {
+    id: 'saffron',
+    label: 'Saffron Dusk',
+    description: 'Indigo night, saffron & rosewood',
+    darkBase: '#151426',
+    darkAccent: '#d9922b',
+    darkGlow: '#c85e76',
+    lightBase: '#f4eee5',
+    lightAccent: '#b57414',
+    lightGlow: '#a8475d',
+    tones: 3,
+  },
+  {
+    id: 'moss',
+    label: 'Moss & Clay',
+    description: 'Warm peat, lichen sage & clay',
+    darkBase: '#1a1d17',
+    darkAccent: '#5f8a62',
+    darkGlow: '#c06e4d',
+    lightBase: '#ebe8df',
+    lightAccent: '#466e49',
+    lightGlow: '#a6573a',
+    tones: 3,
+  },
+  {
+    id: 'cobalt',
+    label: 'Cobalt & Ochre',
+    description: 'Ink navy, cobalt & ochre gold',
+    darkBase: '#101829',
+    darkAccent: '#2f68c4',
+    darkGlow: '#dfb15b',
+    lightBase: '#e6ecf4',
+    lightAccent: '#2352a3',
+    lightGlow: '#bd8c2e',
+    tones: 3,
+  },
+  {
+    id: 'jade',
+    label: 'Jade & Coral',
+    description: 'Lagoon slate, jade & soft coral',
+    darkBase: '#0f1f1e',
+    darkAccent: '#2d9b83',
+    darkGlow: '#e07b6e',
+    lightBase: '#e3f0ed',
+    lightAccent: '#1d7d68',
+    lightGlow: '#c25d50',
+    tones: 3,
+  },
+  // Quad-tone palettes
+  {
+    id: 'opal',
+    label: 'Prismatic',
+    description: 'Cyan, iris violet & warm peach',
+    darkBase: '#121420',
+    darkAccent: '#28b8d5',
+    darkAccent2: '#8557d6',
+    darkGlow: '#f2a88d',
+    lightBase: '#ebeef5',
+    lightAccent: '#148ca6',
+    lightAccent2: '#6b3fb8',
+    lightGlow: '#d17b5c',
+    tones: 4,
+  },
+  {
+    id: 'solar',
+    label: 'Solar Flare',
+    description: 'Crimson, tangerine & sunlit gold',
+    darkBase: '#1d1118',
+    darkAccent: '#c23c58',
+    darkAccent2: '#e07438',
+    darkGlow: '#f2ca6b',
+    lightBase: '#f7ece6',
+    lightAccent: '#a32944',
+    lightAccent2: '#c45b20',
+    lightGlow: '#c99824',
+    tones: 4,
+  },
+  {
+    id: 'boreal',
+    label: 'Boreal',
+    description: 'Glacier blue, emerald & lavender',
+    darkBase: '#0e1722',
+    darkAccent: '#3e8cc7',
+    darkAccent2: '#2eb88a',
+    darkGlow: '#b49ef0',
+    lightBase: '#e6eff5',
+    lightAccent: '#286fa6',
+    lightAccent2: '#1f8f69',
+    lightGlow: '#7b63bf',
+    tones: 4,
+  },
+  {
+    id: 'synthwave',
+    label: 'Synthwave',
+    description: 'Hot magenta, cyan & acid amber',
+    darkBase: '#140d24',
+    darkAccent: '#d93e9a',
+    darkAccent2: '#29c7e6',
+    darkGlow: '#f5b841',
+    lightBase: '#f3eaf6',
+    lightAccent: '#b02477',
+    lightAccent2: '#138ba3',
+    lightGlow: '#c48612',
+    tones: 4,
+  },
+  {
+    id: 'botanical',
+    label: 'Botanical',
+    description: 'Chartreuse, blossom & warm cream',
+    darkBase: '#121d16',
+    darkAccent: '#6ea84f',
+    darkAccent2: '#d9849b',
+    darkGlow: '#efe0c6',
+    lightBase: '#edf0e6',
+    lightAccent: '#4f8234',
+    lightAccent2: '#b35c75',
+    lightGlow: '#a88c5e',
+    tones: 4,
+  },
 ];
 
 export const ICON_STYLE_OPTIONS: ReadonlyArray<{
@@ -265,6 +418,14 @@ export const BACKGROUND_ANIMATION_OPTIONS: ReadonlyArray<{
   { id: 'grid', label: 'Grid', description: 'Pulsing dot matrix' },
   { id: 'constellation', label: 'Constellation', description: 'Linked drifting nodes' },
   { id: 'ripples', label: 'Ripples', description: 'Expanding water rings' },
+  { id: 'topography', label: 'Topography', description: 'Morphing elevation contours' },
+  { id: 'nebula', label: 'Nebula', description: 'Layered clouds & starlight' },
+  { id: 'caustics', label: 'Caustics', description: 'Shimmering light webs' },
+  { id: 'fireflies', label: 'Fireflies', description: 'Bioluminescent drifting motes' },
+  { id: 'ribbons', label: 'Silk Ribbons', description: 'Weaving translucent satin bands' },
+  { id: 'isogrid', label: 'Iso-Grid', description: 'Isometric lattice light pulses' },
+  { id: 'raindrops', label: 'Bokeh Glass', description: 'Falling soft glass orbs' },
+  { id: 'orbits', label: 'Astrolabe', description: 'Tilted elliptical orbital rings' },
 ];
 
 export const INTENSITY_OPTIONS: ReadonlyArray<{

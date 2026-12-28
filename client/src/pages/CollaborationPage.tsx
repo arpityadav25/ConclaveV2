@@ -53,6 +53,7 @@ import {
   dismissCompletionBanner,
   evaluateRunPrerequisites,
   extendCollaborationRun,
+  fetchResearchStatus,
   formatDepthSummary,
   getBelowPresetMinRoundsNote,
   getProjectMemory,
@@ -63,11 +64,13 @@ import {
   hydrateTickerFromRun,
   isAgentModelReady,
   isCollabDepth,
+  isFallbackSearchProvider,
   isProjectOperationLocked,
   listDiscussionMessages,
   listFinalOutputs,
   listLedgerItems,
   resolveEffectiveRequiredLenses,
+  resolvePreferredResearchProvider,
   listModelSwaps,
   listRounds,
   previewNextTurn,
@@ -211,6 +214,7 @@ function CollaborationPageInner({
     String(DEFAULT_RESEARCH_MAX_PER_RUN)
   );
   const [researchRoleMode, setResearchRoleMode] = useState<ResearchRoleMode>('tagged');
+  const [resolvedResearchProvider, setResolvedResearchProvider] = useState<string | null>(null);
   const [testScenario, setTestScenario] = useState<CollabTestScenario>('early_exit');
   const [activeTab, setActiveTab] = useState<CollabTab>('discussion');
   const mainTabRefs = useRef<Partial<Record<CollabTab, HTMLButtonElement | null>>>({});
@@ -265,6 +269,27 @@ function CollaborationPageInner({
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    resolvePreferredResearchProvider()
+      .then(async (preferred) => {
+        if (cancelled) return;
+        if (preferred && preferred !== 'auto') {
+          setResolvedResearchProvider(preferred);
+          return;
+        }
+        const status = await fetchResearchStatus();
+        if (cancelled) return;
+        setResolvedResearchProvider(status?.defaultProvider ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedResearchProvider(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const refreshStores = useCallback(
     async (stores: CollabChangedStore[]) => {
       if (!mountedRef.current || stores.length === 0) return;
@@ -276,7 +301,7 @@ function CollaborationPageInner({
             getRunState(projectId).then((st) => {
               if (!mountedRef.current) return;
               setRunState(st);
-              if (st.status !== 'idle') {
+              if (st.status === 'running' || st.status === 'paused') {
                 const stDepth = isCollabDepth(st.depth) ? st.depth : DEFAULT_DEPTH;
                 const limits = clampDepthLimits({
                   depth: stDepth,
@@ -465,6 +490,8 @@ function CollaborationPageInner({
         setResearchMaxPerRun(DEFAULT_RESEARCH_MAX_PER_RUN);
         setResearchMaxPerRunDraft(String(DEFAULT_RESEARCH_MAX_PER_RUN));
         setResearchRoleMode('tagged');
+        setClaimsLensOverride(null);
+        setConsistencyLensOverride(null);
       } else {
         const stDepth = isCollabDepth(state.depth) ? state.depth : savedDepth;
         const limits = clampDepthLimits({
@@ -556,7 +583,7 @@ function CollaborationPageInner({
     });
   }, [projectId, scheduleStoreRefresh]);
 
-  // Re-evaluate prerequisites when agents, models, test mode, or selected requirements version change AFTER initial load (M-11)
+  // Re-evaluate prerequisites when agents, models, test mode, requirements versions, or selected version change AFTER initial load (M-11)
   useEffect(() => {
     if (!initialLoadDoneRef.current) return;
     let cancelled = false;
@@ -576,15 +603,20 @@ function CollaborationPageInner({
     return () => {
       cancelled = true;
     };
-  }, [projectId, agents, models, collabTestMode, selectedReqId]);
+  }, [projectId, agents, models, collabTestMode, selectedReqId, requirementsVersions]);
 
-  // Clear "Pausing after the current step finishes." once run is no longer running (M-02)
+  // Clear "Pausing after the current step finishes." once run is no longer active (M-02)
   useEffect(() => {
-    if (feedback?.kind === 'pause_pending' && runState?.status !== 'running') {
+    if (
+      feedback?.kind === 'pause_pending' &&
+      runState?.status !== 'running' &&
+      !runSnapshot.active &&
+      !runSnapshot.starting
+    ) {
       setFeedback(null);
       setPausePending(false);
     }
-  }, [feedback, runState?.status]);
+  }, [feedback, runState?.status, runSnapshot.active, runSnapshot.starting]);
 
   function applyDepthPreset(nextDepth: CollabDepth) {
     const preset = DEPTH_PRESETS[nextDepth];
@@ -869,7 +901,11 @@ function CollaborationPageInner({
     try {
       await resetCollaboration(projectId, { clearMemory });
       if (!mountedRef.current) return;
+      dismissCompletionBanner(projectId);
       setConfirmResetOpen(false);
+      setPreviewData(null);
+      setPausePending(false);
+      pendingDiscardForDraftStartRef.current = false;
       setSelectedLedgerId(null);
       setDiscRoundFilter('all');
       setDiscAgentFilter('all');
@@ -1600,8 +1636,9 @@ function CollaborationPageInner({
           </div>
 
           {runState?.paused_error && !isInterrupted && (() => {
-            const pausedAgentModelId =
-              agents.find((a) => a.id === runState.paused_error?.agent_id)?.model_id ?? '';
+            const pausedAgent = agents.find((a) => a.id === runState.paused_error?.agent_id);
+            if (!pausedAgent) return null;
+            const pausedAgentModelId = pausedAgent.model_id ?? '';
             return (
             <div className="glass-divider flex flex-col gap-2 border-t pt-3 text-xs sm:flex-row sm:flex-wrap sm:items-center">
               <label htmlFor="paused-model-swap" className="inline-flex items-center gap-1.5 font-medium">
@@ -1660,41 +1697,12 @@ function CollaborationPageInner({
 
       {/* Run controls & prerequisites card */}
       <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel rounded-2xl p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div className="space-y-3">
+        {/* Band 1: Readiness */}
+        <div className="space-y-3 border-b border-[var(--glass-border)] pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="ui-text text-sm font-semibold">Before you start</h2>
-            {prereq && (
-              <ul className="space-y-1.5 text-xs">
-                {prereq.checks.map((c) => (
-                  <li key={c.id} className="flex items-start gap-2">
-                    {c.ok ? (
-                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ok-text)]" />
-                    ) : (
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warn-text)]" />
-                    )}
-                    <span className="ui-text-secondary">
-                      <span className="ui-text font-medium">{c.label}:</span> {c.detail}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {prereq?.modelDiversityWarning && (
-              <p className="notice-info rounded-xl px-3 py-2 text-xs leading-relaxed">
-                {prereq.modelDiversityWarning}
-              </p>
-            )}
-
-            {prereq && prereq.skippedAgents.length > 0 && (
-              <p className="ui-text-muted text-xs">
-                Sitting out:{' '}
-                {prereq.skippedAgents.map((s) => `${s.agent_name} (${s.reason})`).join(' · ')}
-              </p>
-            )}
-
             {prereq && !prereq.canStart && (
-              <div className="flex flex-wrap gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
                 {!prereq.approvedReq && (
                   <button
                     type="button"
@@ -1715,9 +1723,53 @@ function CollaborationPageInner({
                 )}
               </div>
             )}
+          </div>
+
+          {prereq && (
+            <ul className="grid gap-2 text-xs md:grid-cols-3 md:gap-4">
+              {prereq.checks.map((c) => (
+                <li
+                  key={c.id}
+                  className="flex items-start gap-2 rounded-xl border border-[var(--glass-border)] bg-[var(--glass-inset-bg)] px-3 py-2"
+                >
+                  {c.ok ? (
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ok-text)]" />
+                  ) : (
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warn-text)]" />
+                  )}
+                  <span className="min-w-0 leading-snug">
+                    <span className="ui-text block font-medium">{c.label}</span>
+                    <span className="ui-text-muted mt-0.5 block text-[11px]">{c.detail}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {prereq?.modelDiversityWarning && (
+            <p className="notice-info rounded-xl px-3.5 py-2 text-xs leading-relaxed">
+              {prereq.modelDiversityWarning}
+            </p>
+          )}
+
+          {prereq && prereq.skippedAgents.length > 0 && (
+            <p className="ui-text-muted text-xs">
+              Sitting out:{' '}
+              {prereq.skippedAgents.map((s) => `${s.agent_name} (${s.reason})`).join(' · ')}
+            </p>
+          )}
+        </div>
+
+        {/* Band 2: Context & Run Settings */}
+        <div className="grid gap-5 py-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] lg:gap-6">
+          {/* Left column: Context & sources */}
+          <div className="space-y-3">
+            <h3 className="ui-text-muted text-[11px] font-medium uppercase tracking-wider">
+              Context &amp; sources
+            </h3>
 
             <label
-              className={`flex items-start gap-2 pt-1 text-xs ${
+              className={`flex items-start gap-2.5 text-xs ${
                 projectMemory?.brief.trim() && !isRunning && !isPaused && !heldInOtherTab
                   ? 'ui-text-secondary cursor-pointer'
                   : 'ui-text-muted cursor-not-allowed opacity-75'
@@ -1735,11 +1787,11 @@ function CollaborationPageInner({
                   !projectMemory?.brief.trim() || isRunning || isPaused || heldInOtherTab
                 }
                 onChange={(e) => setUsePriorMemory(e.target.checked)}
-                className="mt-0.5 h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-[var(--accent)]"
               />
-              <span>
-                <span className="ui-text font-medium">Include prior run memory</span>
-                <span className="block text-[11px] ui-text-muted">
+              <span className="min-w-0">
+                <span className="ui-text block font-medium">Include prior run memory</span>
+                <span className="ui-text-muted mt-0.5 block text-[11px] leading-snug">
                   {isRunning || isPaused
                     ? runState?.use_prior_memory
                       ? 'Active (non-binding snapshot locked for this review)'
@@ -1751,9 +1803,9 @@ function CollaborationPageInner({
               </span>
             </label>
 
-            <div className="space-y-2 pt-1">
+            <div className="space-y-2.5">
               <label
-                className={`flex items-start gap-2 text-xs ${
+                className={`flex items-start gap-2.5 text-xs ${
                   !isRunning && !isPaused && !heldInOtherTab
                     ? 'ui-text-secondary cursor-pointer'
                     : 'ui-text-muted cursor-not-allowed opacity-75'
@@ -1769,11 +1821,11 @@ function CollaborationPageInner({
                   }
                   disabled={isRunning || isPaused || heldInOtherTab}
                   onChange={(e) => setResearchEnabled(e.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-[var(--accent)]"
                 />
-                <span>
-                  <span className="ui-text font-medium">Web research</span>
-                  <span className="block text-[11px] ui-text-muted">
+                <span className="min-w-0">
+                  <span className="ui-text block font-medium">Web research</span>
+                  <span className="ui-text-muted mt-0.5 block text-[11px] leading-snug">
                     {isRunning || isPaused
                       ? runState?.research_enabled
                         ? `On for this review (${runState.research_searches_used ?? 0} / ${runState.research_max_per_run ?? DEFAULT_RESEARCH_MAX_PER_RUN} searches used)`
@@ -1784,165 +1836,190 @@ function CollaborationPageInner({
               </label>
 
               {(isRunning || isPaused ? Boolean(runState?.research_enabled) : researchEnabled) && (
-                <div className="glass-inset flex flex-wrap items-end gap-3 rounded-xl px-3 py-2">
-                  <label className="ui-text-secondary flex flex-col gap-1 text-[11px] font-medium">
-                    <span>Max searches</span>
-                    <input
-                      type="number"
-                      aria-label="Maximum web searches per run"
-                      min={1}
-                      max={MAX_RESEARCH_MAX_PER_RUN}
-                      value={researchMaxPerRunDraft}
-                      disabled={isRunning || isPaused || heldInOtherTab}
-                      onChange={(e) => setResearchMaxPerRunDraft(e.target.value)}
-                      onBlur={() => commitResearchMaxDraft()}
-                      className="glass-input w-20 rounded-lg px-2 py-1 text-xs tabular-nums disabled:opacity-50"
-                    />
-                  </label>
-                  <label className="ui-text-secondary flex flex-col gap-1 text-[11px] font-medium">
-                    <span>Who can search</span>
-                    <select
-                      aria-label="Who can perform web research"
-                      value={
-                        isRunning || isPaused
-                          ? (runState?.research_role_mode ?? 'tagged')
-                          : researchRoleMode
-                      }
-                      disabled={isRunning || isPaused || heldInOtherTab}
-                      onChange={(e) => setResearchRoleMode(e.target.value as ResearchRoleMode)}
-                      className="glass-input rounded-lg px-2.5 py-1 text-xs disabled:opacity-50"
-                    >
-                      <option value="tagged">Research &amp; fact-check roles</option>
-                      <option value="all">All specialists</option>
-                    </select>
-                  </label>
+                <div className="glass-inset ml-6 space-y-2.5 rounded-xl p-3">
+                  <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-end gap-3">
+                    <label className="ui-text-secondary flex flex-col gap-1 text-[11px] font-medium">
+                      <span>Max searches</span>
+                      <input
+                        type="number"
+                        aria-label="Maximum web searches per run"
+                        min={1}
+                        max={MAX_RESEARCH_MAX_PER_RUN}
+                        value={researchMaxPerRunDraft}
+                        disabled={isRunning || isPaused || heldInOtherTab}
+                        onChange={(e) => setResearchMaxPerRunDraft(e.target.value)}
+                        onBlur={() => commitResearchMaxDraft()}
+                        className="glass-input h-8 w-full rounded-lg px-2 text-xs tabular-nums disabled:opacity-50"
+                      />
+                    </label>
+                    <label className="ui-text-secondary flex flex-col gap-1 text-[11px] font-medium">
+                      <span>Who can search</span>
+                      <select
+                        aria-label="Who can perform web research"
+                        value={
+                          isRunning || isPaused
+                            ? (runState?.research_role_mode ?? 'tagged')
+                            : researchRoleMode
+                        }
+                        disabled={isRunning || isPaused || heldInOtherTab}
+                        onChange={(e) => setResearchRoleMode(e.target.value as ResearchRoleMode)}
+                        className="glass-input h-8 w-full rounded-lg px-2.5 text-xs disabled:opacity-50"
+                      >
+                        <option value="tagged">Research &amp; fact-check roles</option>
+                        <option value="all">All specialists</option>
+                      </select>
+                    </label>
+                  </div>
+                  {resolvedResearchProvider && isFallbackSearchProvider(resolvedResearchProvider) && (
+                    <p role="status" className="notice-warn rounded-lg px-2.5 py-2 text-[11px] leading-relaxed">
+                      Only the {resolvedResearchProvider} fallback is configured: results will be thin for data-heavy topics. Add a Tavily, Brave or Serper key in Settings for better results.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-end gap-3">
-            {requirementsVersions.length > 0 && (
+          {/* Right column: Run settings */}
+          <div className="space-y-3 lg:border-l lg:border-[var(--glass-border)] lg:pl-6">
+            <h3 className="ui-text-muted text-[11px] font-medium uppercase tracking-wider">
+              Run settings
+            </h3>
+
+            <div
+              className={`grid gap-3 ${
+                requirementsVersions.length > 0 ? 'sm:grid-cols-2' : 'grid-cols-1'
+              }`}
+            >
+              {requirementsVersions.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
+                    <span>Requirements version</span>
+                    <select
+                      aria-label="Requirements version for review"
+                      value={
+                        (isRunning || isPaused) && lockedRunReq
+                          ? lockedRunReq.id
+                          : (selectedReqId ?? '')
+                      }
+                      disabled={isRunning || isPaused || heldInOtherTab}
+                      onChange={(e) => setSelectedReqId(e.target.value || null)}
+                      className="glass-input h-9 w-full rounded-xl px-2.5 text-sm disabled:opacity-50"
+                    >
+                      {requirementsVersions.map((ver) => (
+                        <option key={ver.id} value={ver.id}>
+                          {`v${ver.version} — ${
+                            ver.status === 'approved'
+                              ? 'Active'
+                              : ver.status === 'superseded'
+                                ? 'Earlier (superseded)'
+                                : 'Draft'
+                          }`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {isRunning || isPaused ? (
+                    <span className="ui-text-muted text-[11px] leading-snug">
+                      {runState?.approved_requirements_version
+                        ? `Locked to v${runState.approved_requirements_version} for this review`
+                        : 'Locked for this review'}
+                    </span>
+                  ) : selectedReq?.status === 'superseded' ? (
+                    <span className="ui-text-muted text-[11px] leading-snug">
+                      Earlier version — starting reactivates it.
+                    </span>
+                  ) : selectedReq?.status === 'draft' ? (
+                    <span className="text-[11px] leading-snug text-[var(--warn-text)]">
+                      Draft — you’ll approve it before starting.
+                    </span>
+                  ) : (
+                    <span className="ui-text-muted text-[11px] leading-snug">
+                      Locked onto the run when you start.
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-col gap-1">
                 <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
-                  <span>Requirements version</span>
+                  <span>Depth</span>
                   <select
-                    aria-label="Requirements version for review"
-                    value={
-                      (isRunning || isPaused) && lockedRunReq
-                        ? lockedRunReq.id
-                        : (selectedReqId ?? '')
-                    }
+                    aria-label="Review depth"
+                    value={depth}
                     disabled={isRunning || isPaused || heldInOtherTab}
-                    onChange={(e) => setSelectedReqId(e.target.value || null)}
-                    className="glass-input max-w-[230px] rounded-xl px-2.5 py-2 text-sm disabled:opacity-50"
+                    onChange={(e) => applyDepthPreset(e.target.value as CollabDepth)}
+                    className="glass-input h-9 w-full rounded-xl px-2.5 text-sm disabled:opacity-50"
                   >
-                    {requirementsVersions.map((ver) => (
-                      <option key={ver.id} value={ver.id}>
-                        {`v${ver.version} — ${
-                          ver.status === 'approved'
-                            ? 'Active'
-                            : ver.status === 'superseded'
-                              ? 'Earlier (superseded)'
-                              : 'Draft'
-                        }`}
+                    {DEPTH_PRESET_ORDER.map((id) => (
+                      <option key={id} value={id}>
+                        {DEPTH_PRESETS[id].label}
                       </option>
                     ))}
                   </select>
                 </label>
-                {isRunning || isPaused ? (
-                  <span className="ui-text-muted text-[11px]">
-                    {runState?.approved_requirements_version
-                      ? `Locked to v${runState.approved_requirements_version} for this review`
-                      : 'Locked for this review'}
-                  </span>
-                ) : selectedReq?.status === 'superseded' ? (
-                  <span className="ui-text-muted text-[11px]">
-                    Earlier version — starting reactivates it.
-                  </span>
-                ) : selectedReq?.status === 'draft' ? (
-                  <span className="text-[11px] text-[var(--warn-text)]">
-                    Draft — you’ll approve it before starting.
-                  </span>
-                ) : (
-                  <span className="ui-text-muted text-[11px]">
-                    Locked onto the run when you start.
-                  </span>
-                )}
+                <span className="ui-text-muted text-[11px] leading-snug">
+                  {formatDepthSummary({ depth, minRounds, maxRounds, tokenBudget })}
+                </span>
+                {(() => {
+                  const belowMinNote = getBelowPresetMinRoundsNote(depth, minRounds);
+                  return belowMinNote ? (
+                    <span className="ui-text-muted text-[11px] leading-snug">{belowMinNote}</span>
+                  ) : null;
+                })()}
               </div>
-            )}
-
-            <div className="flex flex-col gap-1">
-              <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
-                <span>Depth</span>
-                <select
-                  aria-label="Review depth"
-                  value={depth}
-                  disabled={isRunning || isPaused || heldInOtherTab}
-                  onChange={(e) => applyDepthPreset(e.target.value as CollabDepth)}
-                  className="glass-input rounded-xl px-2.5 py-2 text-sm disabled:opacity-50"
-                >
-                  {DEPTH_PRESET_ORDER.map((id) => (
-                    <option key={id} value={id}>
-                      {DEPTH_PRESETS[id].label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <span className="ui-text-muted text-[11px]">
-                {formatDepthSummary({ depth, minRounds, maxRounds, tokenBudget })}
-              </span>
-              {(() => {
-                const belowMinNote = getBelowPresetMinRoundsNote(depth, minRounds);
-                return belowMinNote ? (
-                  <span className="ui-text-muted text-[11px]">{belowMinNote}</span>
-                ) : null;
-              })()}
             </div>
 
-            <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
-              <span>Min rounds</span>
-              <input
-                type="number"
-                min={1}
-                max={maxRounds}
-                value={minRoundsDraft}
-                disabled={isRunning || isPaused || heldInOtherTab}
-                onChange={(e) => setMinRoundsDraft(e.target.value)}
-                onBlur={() => commitMinRoundsDraft()}
-                className="glass-input w-20 rounded-xl px-2.5 py-2 text-sm tabular-nums disabled:opacity-50"
-              />
-            </label>
+            <div className="grid grid-cols-3 gap-3">
+              <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
+                <span>Min rounds</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={maxRounds}
+                  value={minRoundsDraft}
+                  disabled={isRunning || isPaused || heldInOtherTab}
+                  onChange={(e) => setMinRoundsDraft(e.target.value)}
+                  onBlur={() => commitMinRoundsDraft()}
+                  className="glass-input h-9 w-full rounded-xl px-2.5 text-sm tabular-nums disabled:opacity-50"
+                />
+              </label>
 
-            <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
-              <span>Max rounds</span>
-              <input
-                type="number"
-                min={1}
-                max={10}
-                value={maxRoundsDraft}
-                disabled={isRunning || isPaused || heldInOtherTab}
-                onChange={(e) => setMaxRoundsDraft(e.target.value)}
-                onBlur={() => commitMaxRoundsDraft()}
-                className="glass-input w-20 rounded-xl px-2.5 py-2 text-sm tabular-nums disabled:opacity-50"
-              />
-            </label>
+              <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
+                <span>Max rounds</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={maxRoundsDraft}
+                  disabled={isRunning || isPaused || heldInOtherTab}
+                  onChange={(e) => setMaxRoundsDraft(e.target.value)}
+                  onBlur={() => commitMaxRoundsDraft()}
+                  className="glass-input h-9 w-full rounded-xl px-2.5 text-sm tabular-nums disabled:opacity-50"
+                />
+              </label>
 
-            <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
-              <span>Token cap</span>
-              <input
-                type="number"
-                min={0}
-                step={10000}
-                value={tokenBudgetDraft}
-                disabled={isRunning || isPaused || heldInOtherTab}
-                title="0 means no token cap"
-                onChange={(e) => setTokenBudgetDraft(e.target.value)}
-                onBlur={() => commitTokenBudgetDraft()}
-                className="glass-input w-28 rounded-xl px-2.5 py-2 text-sm tabular-nums disabled:opacity-50"
-              />
-            </label>
+              <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
+                <span>Token cap</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={10000}
+                  value={tokenBudgetDraft}
+                  disabled={isRunning || isPaused || heldInOtherTab}
+                  title="0 means no token cap"
+                  onChange={(e) => setTokenBudgetDraft(e.target.value)}
+                  onBlur={() => commitTokenBudgetDraft()}
+                  className="glass-input h-9 w-full rounded-xl px-2.5 text-sm tabular-nums disabled:opacity-50"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
 
+        {/* Band 3: Footer options & primary action */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--glass-border)] pt-4">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
             {depth !== 'quick' && (() => {
               const effectiveLenses = computeSelectedLenses();
               const claimsChecked = effectiveLenses.lenses.includes('claims');
@@ -1950,39 +2027,39 @@ function CollaborationPageInner({
               const claimsAutoAdded = effectiveLenses.autoAdded.includes('claims');
               const lensDisabled = isRunning || isPaused || heldInOtherTab;
               return (
-                <div className="flex flex-col gap-1">
-                  <span className="ui-text-secondary text-xs font-medium">Extra checks</span>
-                  <div className="flex items-center gap-3 py-2">
-                    <label
-                      className="ui-text-secondary inline-flex items-center gap-1.5 text-xs"
-                      title="Run a focused claims & sources pass before final drafting"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={claimsChecked}
-                        disabled={lensDisabled}
-                        onChange={(e) => setClaimsLensOverride(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-[color:var(--glass-border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
-                      />
-                      <span>Claims</span>
-                    </label>
-                    <label
-                      className="ui-text-secondary inline-flex items-center gap-1.5 text-xs"
-                      title="Run a focused consistency check across accepted items and requirements"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={consistencyChecked}
-                        disabled={lensDisabled}
-                        onChange={(e) => setConsistencyLensOverride(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-[color:var(--glass-border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
-                      />
-                      <span>Consistency</span>
-                    </label>
-                  </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span className="ui-text-muted text-[11px] font-medium uppercase tracking-wider">
+                    Extra checks
+                  </span>
+                  <label
+                    className="ui-text-secondary inline-flex cursor-pointer items-center gap-1.5 text-xs"
+                    title="Run a focused claims & sources pass before final drafting"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={claimsChecked}
+                      disabled={lensDisabled}
+                      onChange={(e) => setClaimsLensOverride(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-[color:var(--glass-border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
+                    />
+                    <span>Claims</span>
+                  </label>
+                  <label
+                    className="ui-text-secondary inline-flex cursor-pointer items-center gap-1.5 text-xs"
+                    title="Run a focused consistency check across accepted items and requirements"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={consistencyChecked}
+                      disabled={lensDisabled}
+                      onChange={(e) => setConsistencyLensOverride(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-[color:var(--glass-border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
+                    />
+                    <span>Consistency</span>
+                  </label>
                   {claimsAutoAdded && (
                     <span className="ui-text-muted text-[11px]">
-                      Claims auto-enabled for research brief
+                      (Claims auto-enabled for research brief)
                     </span>
                   )}
                 </div>
@@ -1990,14 +2067,15 @@ function CollaborationPageInner({
             })()}
 
             {collabTestMode && (
-              <>
-                <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
-                  <span>Practice scenario</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="ui-text-secondary flex items-center gap-2 text-xs font-medium">
+                  <span>Practice</span>
                   <select
+                    aria-label="Practice scenario"
                     value={testScenario}
                     disabled={isRunning || isPaused || heldInOtherTab}
                     onChange={(e) => setTestScenario(e.target.value as CollabTestScenario)}
-                    className="glass-input rounded-xl px-2.5 py-2 text-sm disabled:opacity-50"
+                    className="glass-input h-8 rounded-lg px-2 text-xs disabled:opacity-50"
                   >
                     <option value="early_exit">Early wrap-up (by round 3)</option>
                     <option value="open_items">Open items stay open past R2</option>
@@ -2015,13 +2093,15 @@ function CollaborationPageInner({
                   loadingLabel="Setting up..."
                   disabled={isRunning || isPaused || heldInOtherTab}
                   onClick={() => void handleSetupFailoverTestModels()}
-                  className="btn-soft inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                  className="btn-soft inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Load practice models
                 </LoadingButton>
-              </>
+              </div>
             )}
+          </div>
 
+          <div className="flex shrink-0 items-center gap-2">
             {isRunning && !heldInOtherTab ? (
               <>
                 <button
@@ -2074,7 +2154,7 @@ function CollaborationPageInner({
                       ? prereq.reasons.join(' ')
                       : 'Start team review'
                 }
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                className="btn-primary inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-5 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Play className="h-4 w-4" />
                 <span>Start review</span>
@@ -2518,7 +2598,10 @@ function CollaborationPageInner({
         confirmLabel="Approve & start"
         busy={startingOrResuming}
         onConfirm={() => void handleApproveDraftAndStartConfirm()}
-        onCancel={() => setConfirmApproveDraftStartOpen(false)}
+        onCancel={() => {
+          pendingDiscardForDraftStartRef.current = false;
+          setConfirmApproveDraftStartOpen(false);
+        }}
       />
     </div>
   );

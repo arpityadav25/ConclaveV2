@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Ban,
   Check,
+  ChevronDown,
   Globe,
   IconStyleScope,
   MessageSquare,
@@ -225,12 +226,124 @@ function ThemeModeIcon({ mode }: { mode: ThemeMode }) {
   return <Sun className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
 }
 
+type AppearanceSectionId = 'theme' | 'style' | 'animation' | 'motion' | 'effects';
+
+const ALL_SECTION_IDS: ReadonlyArray<AppearanceSectionId> = [
+  'theme',
+  'style',
+  'animation',
+  'motion',
+  'effects',
+];
+
+const COLLAPSED_STORAGE_KEY = 'conclave_appearance_collapsed';
+
+type CollapsedMap = Record<AppearanceSectionId, boolean>;
+
+const DEFAULT_COLLAPSED: CollapsedMap = {
+  theme: false,
+  style: false,
+  animation: false,
+  motion: false,
+  effects: false,
+};
+
+function loadCollapsedSections(): CollapsedMap {
+  if (typeof window === 'undefined') return { ...DEFAULT_COLLAPSED };
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_COLLAPSED };
+    const parsed = JSON.parse(raw) as Partial<Record<AppearanceSectionId, unknown>>;
+    const next = { ...DEFAULT_COLLAPSED };
+    for (const id of ALL_SECTION_IDS) {
+      if (typeof parsed[id] === 'boolean') {
+        next[id] = parsed[id] as boolean;
+      }
+    }
+    return next;
+  } catch {
+    return { ...DEFAULT_COLLAPSED };
+  }
+}
+
+function saveCollapsedSections(next: CollapsedMap) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+interface CollapsibleCardProps {
+  id: AppearanceSectionId;
+  title: string;
+  description: string;
+  summary: string;
+  collapsed: boolean;
+  onToggle: () => void;
+  headerAction?: React.ReactNode;
+  bodyClassName?: string;
+  children: React.ReactNode;
+}
+
+function CollapsibleCard({
+  id,
+  title,
+  description,
+  summary,
+  collapsed,
+  onToggle,
+  headerAction,
+  bodyClassName = 'p-5',
+  children,
+}: CollapsibleCardProps) {
+  const panelId = `appearance-section-${id}`;
+  return (
+    <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel rounded-2xl">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          aria-controls={panelId}
+          onClick={onToggle}
+          className="group flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 rounded-xl text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+        >
+          <div className="min-w-0">
+            <h2 className="ui-text text-base font-semibold leading-snug">{title}</h2>
+            <p className="ui-text-muted mt-0.5 text-xs">
+              {collapsed ? summary : description}
+            </p>
+          </div>
+          <span
+            aria-hidden="true"
+            className="ui-text-muted group-hover:text-[var(--text-primary)] flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors group-hover:bg-[var(--glass-hover-bg)]"
+          >
+            <ChevronDown
+              className={`h-4 w-4 transition-transform duration-200 ${
+                collapsed ? '-rotate-90' : 'rotate-0'
+              }`}
+            />
+          </span>
+        </button>
+        {headerAction && <div className="shrink-0">{headerAction}</div>}
+      </div>
+      {!collapsed && (
+        <div id={panelId} className={`border-t border-[var(--glass-border)] ${bodyClassName}`}>
+          {children}
+        </div>
+      )}
+    </TiltCard>
+  );
+}
+
 export function AppearancePage({
   resolvedTheme,
   appearance,
   onChangeAppearance,
 }: AppearancePageProps) {
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [collapsed, setCollapsed] = useState<CollapsedMap>(loadCollapsedSections);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -243,10 +356,56 @@ export function AppearancePage({
 
   const animationEnabled = appearance.animation !== 'none';
   const atDefaults = isDefaultAppearance(appearance);
+  const allCollapsed = ALL_SECTION_IDS.every((id) => collapsed[id]);
 
   function update(patch: Partial<AppearanceSettings>) {
     onChangeAppearance({ ...appearance, ...patch });
   }
+
+  function toggleSection(id: AppearanceSectionId) {
+    setCollapsed((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      saveCollapsedSections(next);
+      return next;
+    });
+  }
+
+  function toggleAllSections() {
+    const target = !allCollapsed;
+    const next: CollapsedMap = {
+      theme: target,
+      style: target,
+      animation: target,
+      motion: target,
+      effects: target,
+    };
+    setCollapsed(next);
+    saveCollapsedSections(next);
+  }
+
+  const themeModeLabel =
+    THEME_MODE_OPTIONS.find((o) => o.id === appearance.themeMode)?.label ?? appearance.themeMode;
+  const schemeLabel =
+    COLOR_SCHEME_OPTIONS.find((o) => o.id === appearance.colorScheme)?.label ??
+    appearance.colorScheme;
+  const iconStyleLabel =
+    ICON_STYLE_OPTIONS.find((o) => o.id === appearance.iconStyle)?.label ?? appearance.iconStyle;
+  const animationLabel =
+    BACKGROUND_ANIMATION_OPTIONS.find((o) => o.id === appearance.animation)?.label ??
+    appearance.animation;
+  const glassLabel =
+    GLASS_FINISH_OPTIONS.find((o) => o.id === appearance.glassFinish)?.label ??
+    appearance.glassFinish;
+  const intensityLabel =
+    INTENSITY_OPTIONS.find((o) => o.id === appearance.intensity)?.label ?? appearance.intensity;
+  const speedLabel =
+    SPEED_OPTIONS.find((o) => o.id === appearance.speed)?.label ?? appearance.speed;
+  const enabledEffectsCount = [
+    appearance.cursorGlow,
+    animationEnabled && appearance.interactive,
+    appearance.grain,
+    appearance.tiltEnabled,
+  ].filter(Boolean).length;
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -257,15 +416,30 @@ export function AppearancePage({
             Pick a theme, color palette, icon style, glass finish, and calm background motion.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={atDefaults}
-          onClick={() => onChangeAppearance({ ...DEFAULT_APPEARANCE })}
-          className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs disabled:opacity-45"
-        >
-          <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          Reset defaults
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleAllSections}
+            className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs"
+          >
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                allCollapsed ? '-rotate-90' : 'rotate-0'
+              }`}
+              aria-hidden="true"
+            />
+            {allCollapsed ? 'Expand all' : 'Collapse all'}
+          </button>
+          <button
+            type="button"
+            disabled={atDefaults}
+            onClick={() => onChangeAppearance({ ...DEFAULT_APPEARANCE })}
+            className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs disabled:opacity-45"
+          >
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            Reset defaults
+          </button>
+        </div>
       </header>
 
       {reducedMotion && (
@@ -275,14 +449,14 @@ export function AppearancePage({
       )}
 
       {/* Theme & Color Schemes */}
-      <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel space-y-5 rounded-2xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="ui-text text-base font-semibold">Theme &amp; color scheme</h2>
-            <p className="ui-text-muted mt-0.5 text-xs">
-              Every scheme includes coordinated dark and light palettes plus matching animations.
-            </p>
-          </div>
+      <CollapsibleCard
+        id="theme"
+        title="Theme & color scheme"
+        description="Every scheme includes coordinated dark and light palettes plus matching animations."
+        summary={`${themeModeLabel} · ${schemeLabel}`}
+        collapsed={collapsed.theme}
+        onToggle={() => toggleSection('theme')}
+        headerAction={
           <div
             role="radiogroup"
             aria-label="Theme mode"
@@ -309,7 +483,8 @@ export function AppearancePage({
               );
             })}
           </div>
-        </div>
+        }
+      >
 
         <div
           role="radiogroup"
@@ -336,35 +511,58 @@ export function AppearancePage({
                 {/* Split dark / light preview swatch */}
                 <div className="flex h-12 w-full overflow-hidden rounded-xl border border-[var(--glass-border)]">
                   <div
-                    className="flex flex-1 items-end justify-between p-2"
+                    className="flex flex-1 items-end justify-between gap-1 p-2"
                     style={{ backgroundColor: scheme.darkBase }}
                   >
+                    <div className="flex items-center gap-1">
+                      <span
+                        className="h-3.5 w-3.5 rounded-full border border-white/25"
+                        style={{ backgroundColor: scheme.darkAccent }}
+                      />
+                      {scheme.darkAccent2 && (
+                        <span
+                          className="h-3 w-3 rounded-full border border-white/25"
+                          style={{ backgroundColor: scheme.darkAccent2 }}
+                        />
+                      )}
+                    </div>
                     <span
-                      className="h-3.5 w-3.5 rounded-full border border-white/25"
-                      style={{ backgroundColor: scheme.darkAccent }}
-                    />
-                    <span
-                      className="h-2 w-5 rounded-full opacity-80"
+                      className={`h-2 rounded-full opacity-85 ${scheme.darkAccent2 ? 'w-3.5' : 'w-5'}`}
                       style={{ backgroundColor: scheme.darkGlow }}
                     />
                   </div>
                   <div
-                    className="flex flex-1 items-end justify-between p-2"
+                    className="flex flex-1 items-end justify-between gap-1 p-2"
                     style={{ backgroundColor: scheme.lightBase }}
                   >
+                    <div className="flex items-center gap-1">
+                      <span
+                        className="h-3.5 w-3.5 rounded-full border border-black/15"
+                        style={{ backgroundColor: scheme.lightAccent }}
+                      />
+                      {scheme.lightAccent2 && (
+                        <span
+                          className="h-3 w-3 rounded-full border border-black/15"
+                          style={{ backgroundColor: scheme.lightAccent2 }}
+                        />
+                      )}
+                    </div>
                     <span
-                      className="h-3.5 w-3.5 rounded-full border border-black/15"
-                      style={{ backgroundColor: scheme.lightAccent }}
-                    />
-                    <span
-                      className="h-2 w-5 rounded-full opacity-85"
+                      className={`h-2 rounded-full opacity-85 ${scheme.lightAccent2 ? 'w-3.5' : 'w-5'}`}
                       style={{ backgroundColor: scheme.lightGlow }}
                     />
                   </div>
                 </div>
                 <div className="flex items-start justify-between gap-2 px-0.5 pb-0.5">
                   <div className="min-w-0">
-                    <div className="ui-text text-sm leading-tight">{scheme.label}</div>
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="ui-text text-sm leading-tight">{scheme.label}</span>
+                      {scheme.tones && (
+                        <span className="ui-text-muted text-[10px] font-medium uppercase tracking-wider">
+                          {scheme.tones}-tone
+                        </span>
+                      )}
+                    </div>
                     <div className="ui-text-muted mt-0.5 text-xs leading-snug">
                       {scheme.description}
                     </div>
@@ -382,16 +580,17 @@ export function AppearancePage({
             );
           })}
         </div>
-      </TiltCard>
+      </CollapsibleCard>
 
       {/* Style & Icon set */}
-      <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel space-y-4 rounded-2xl p-5">
-        <div>
-          <h2 className="ui-text text-base font-semibold">Style</h2>
-          <p className="ui-text-muted mt-0.5 text-xs">
-            Choose the icon look used across navigation, buttons, and panels.
-          </p>
-        </div>
+      <CollapsibleCard
+        id="style"
+        title="Style"
+        description="Choose the icon look used across navigation, buttons, and panels."
+        summary={iconStyleLabel}
+        collapsed={collapsed.style}
+        onToggle={() => toggleSection('style')}
+      >
 
         <div
           role="radiogroup"
@@ -448,16 +647,17 @@ export function AppearancePage({
             );
           })}
         </div>
-      </TiltCard>
+      </CollapsibleCard>
 
       {/* Background animation style */}
-      <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel space-y-4 rounded-2xl p-5">
-        <div>
-          <h2 className="ui-text text-base font-semibold">Background animation</h2>
-          <p className="ui-text-muted mt-0.5 text-xs">
-            Live previews adapt to your active theme and color scheme.
-          </p>
-        </div>
+      <CollapsibleCard
+        id="animation"
+        title="Background animation"
+        description="Live previews adapt to your active theme and color scheme."
+        summary={animationLabel}
+        collapsed={collapsed.animation}
+        onToggle={() => toggleSection('animation')}
+      >
 
         <div
           role="radiogroup"
@@ -510,10 +710,18 @@ export function AppearancePage({
             );
           })}
         </div>
-      </TiltCard>
+      </CollapsibleCard>
 
       {/* Glass finish & motion */}
-      <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel divide-y divide-[var(--glass-border)] rounded-2xl px-5">
+      <CollapsibleCard
+        id="motion"
+        title="Glass finish & motion"
+        description="Adjust panel opacity, animation intensity, and movement speed."
+        summary={`${glassLabel} · ${intensityLabel} · ${speedLabel}`}
+        collapsed={collapsed.motion}
+        onToggle={() => toggleSection('motion')}
+        bodyClassName="divide-y divide-[var(--glass-border)] px-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
           <div>
             <h2 className="ui-text text-sm font-semibold">Glass finish</h2>
@@ -621,10 +829,18 @@ export function AppearancePage({
             })}
           </div>
         </div>
-      </TiltCard>
+      </CollapsibleCard>
 
       {/* Surface & pointer effects */}
-      <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel divide-y divide-[var(--glass-border)] rounded-2xl px-5">
+      <CollapsibleCard
+        id="effects"
+        title="Surface & pointer effects"
+        description="Fine-tune cursor glow, interactivity, film grain, and 3D card tilt."
+        summary={`${enabledEffectsCount} of 4 on`}
+        collapsed={collapsed.effects}
+        onToggle={() => toggleSection('effects')}
+        bodyClassName="divide-y divide-[var(--glass-border)] px-5"
+      >
         <ToggleRow
           title="Cursor glow"
           description="Soft spotlight matched to your color scheme that follows your pointer on desktop."
@@ -654,7 +870,7 @@ export function AppearancePage({
           ariaLabel="Toggle 3D card tilt"
           onToggle={() => update({ tiltEnabled: !appearance.tiltEnabled })}
         />
-      </TiltCard>
+      </CollapsibleCard>
     </div>
   );
 }

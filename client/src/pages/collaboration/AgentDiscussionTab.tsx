@@ -114,14 +114,14 @@ export function AgentDiscussionTab({
 
   useEffect(() => {
     const prevCount = prevCountRef.current;
-    prevCountRef.current = totalMessageCount;
-    if (totalMessageCount <= prevCount || prevCount === 0) return;
+    prevCountRef.current = allMessages.length;
+    if (allMessages.length <= prevCount || prevCount === 0 || isFiltered) return;
     if (nearBottomRef.current) {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     } else {
       setShowJumpToLatest(true);
     }
-  }, [totalMessageCount]);
+  }, [allMessages.length, isFiltered]);
 
   const handleJumpToLatest = () => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });

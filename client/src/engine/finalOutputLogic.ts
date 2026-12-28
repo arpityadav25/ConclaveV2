@@ -16,7 +16,7 @@ import type {
   RoundRecord,
   RunEndReason,
 } from '@/db/types';
-import { formatInt } from './depth';
+import { formatCurrentUtcDateLine, formatInt } from './depth';
 import { estimateTokens } from '@/orchestrator/context';
 import {
   formatRequirementsForContext,
@@ -711,6 +711,8 @@ function buildPartInstructions(
 
   const part1ConsistencyRule =
     'Before finishing, check silently that nothing in the output contradicts an accepted proposal or a resolved constraint; any list, total, or summary derived from the body (for example shopping lists, cost totals, schedules) must include every item the body uses and no item the body does not use.';
+  const dateWindowRule =
+    'When a requirement says "last N years" or similar, use a window ending at the most recent complete year for which data is likely to exist, state the period covered and why, and never leave the window silently at an older range.';
 
   const keepApprovedReqRule = hasReqChanges
     ? `Keep all approved requirements unchanged — do NOT apply any requirement-change proposal (${reqChangeIds.join(', ')}) because only the project owner can approve requirement changes. Do not introduce a new guideline or requirement from an unapproved proposal and then claim in Caveats that it was "not applied".`
@@ -775,6 +777,7 @@ function buildPartInstructions(
         keepApprovedReqRule,
         caveatRule,
         part1ConsistencyRule,
+        dateWindowRule,
         ...unconfirmedNoticeRule,
         ...honestyRules,
         qualityRetryNote,
@@ -856,6 +859,7 @@ function buildPartInstructions(
       keepApprovedReqRule,
       openHighRule,
       part1ConsistencyRule,
+      dateWindowRule,
       ...unconfirmedNoticeRule,
       'Do NOT invent agreement on unresolved items — note briefly where an item remains open and refer to the Unresolved Trade-offs section.',
       ...commonRules,
@@ -918,6 +922,8 @@ export interface BuildFinalOutputPartContextInput {
   missingIdsRetry?: string[];
   qualityRetryReasons?: string[];
   handoff?: { previousModelName?: string | null } | null;
+  /** Optional injectable timestamp/date for deterministic UTC date header in tests. */
+  now?: number | Date;
 }
 
 export type BuildFinalOutputContextResult =
@@ -1025,7 +1031,7 @@ export function buildFinalOutputPartContext(
     if (handoffNotice) sections.push(handoffNotice);
 
     sections.push(
-      `Project: ${input.projectName}\nRun status: ${input.runState.status} | End reason: ${input.runState.end_reason ?? 'ended'} | Rounds completed: ${input.runState.current_round} of ${input.runState.max_rounds}`
+      `${formatCurrentUtcDateLine(input.now)}\nProject: ${input.projectName}\nRun status: ${input.runState.status} | End reason: ${input.runState.end_reason ?? 'ended'} | Rounds completed: ${input.runState.current_round} of ${input.runState.max_rounds}`
     );
     if (input.runState.end_explanation) {
       sections.push(wrapUntrusted('Run End Explanation', input.runState.end_explanation));

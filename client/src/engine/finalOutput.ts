@@ -817,6 +817,7 @@ export async function generateFinalOutput(
               rounds: ctx.rounds,
               requiredLenses: getRunRequiredLenses(ctx.runState),
               researchSources: ctx.runState.research_sources,
+              researchEnabled: Boolean(ctx.runState.research_enabled),
             });
           }
 
@@ -1180,6 +1181,7 @@ export async function regenerateFinalOutputPart(
               rounds: ctx.rounds,
               requiredLenses: getRunRequiredLenses(ctx.runState),
               researchSources: ctx.runState.research_sources,
+              researchEnabled: Boolean(ctx.runState.research_enabled),
             }
           );
         }
@@ -1526,6 +1528,7 @@ export async function retryMissingFinalOutputParts(
               rounds: ctx.rounds,
               requiredLenses: getRunRequiredLenses(ctx.runState),
               researchSources: ctx.runState.research_sources,
+              researchEnabled: Boolean(ctx.runState.research_enabled),
             });
           }
 

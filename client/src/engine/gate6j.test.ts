@@ -855,7 +855,7 @@ test('5. Part 4: equal-split and time-range budgets on attached deliverable; exp
   assert.deepEqual(deriveEqualSplitSectionBudgets(bodyText, null), []);
 });
 
-// 6. ENGINE_RULES_VERSION === 17
-test('6. ENGINE_RULES_VERSION is 17', () => {
-  assert.equal(ENGINE_RULES_VERSION, 17);
+// 6. ENGINE_RULES_VERSION === 18
+test('6. ENGINE_RULES_VERSION is 18', () => {
+  assert.equal(ENGINE_RULES_VERSION, 18);
 });

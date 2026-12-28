@@ -331,7 +331,7 @@ export function ApprovedRequirementChangeNotice({
       <p>
         <strong>{notice.itemId}:</strong> Approved. This does not edit your Requirements. To apply
         it, open Requirements, start a new draft, add the change and approve it before the next
-        review. To include it in the deliverable now, open Final Output and click{' '}
+        review. To include it in the deliverable now, open Final plan and click{' '}
         &quot;Create new version&quot; (or &quot;Create final plan&quot; if none exists yet).
       </p>
       <div className="flex flex-wrap items-center gap-2">

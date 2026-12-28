@@ -35,15 +35,19 @@ import {
   buildExportFilename,
   buildStructuredExportJson,
   buildUnresolvedLedgerList,
+  allFlaggedClaimsChecked,
   formatClaimAuditIssueLabel,
   formatClaimsAuditText,
+  formatClaimsCoverageLine,
   formatClaimsWebChecksLine,
   formatConsolidatedPromptMarkdown,
+  formatDataRequirementWarningLine,
   formatFocusedPassLensLabel,
   formatFullResultMarkdown,
   formatExpandedSectionsLine,
   formatHedgingCheckLine,
   formatLengthCheckLine,
+  formatSearchBackendLine,
   formatSourceAttributionsLine,
   formatSpokenLengthLine,
   fetchResearchStatus,
@@ -1652,6 +1656,36 @@ export function FinalOutputTab({
                                   )}
                               </li>
                             )}
+                            {autoChecks.search_backend && (
+                              <li className="flex flex-wrap items-center gap-2">
+                                <span className="ui-text-secondary font-medium">
+                                  Search backend:
+                                </span>
+                                <span className="ui-text">
+                                  {formatSearchBackendLine(autoChecks.search_backend)}
+                                </span>
+                                {autoChecks.search_backend.limited && (
+                                  <span className="notice-warn rounded-md px-1.5 py-0.5 text-[11px] font-medium">
+                                    limited
+                                  </span>
+                                )}
+                              </li>
+                            )}
+                            {autoChecks.data_requirement_warnings &&
+                              autoChecks.data_requirement_warnings.length > 0 &&
+                              autoChecks.data_requirement_warnings.map((w) => (
+                                <li
+                                  key={w.part_id}
+                                  className="flex flex-wrap items-center gap-2"
+                                >
+                                  <span className="ui-text">
+                                    {formatDataRequirementWarningLine(w)}
+                                  </span>
+                                  <span className="notice-warn rounded-md px-1.5 py-0.5 text-[11px] font-medium">
+                                    warning
+                                  </span>
+                                </li>
+                              ))}
                             <li className="flex flex-wrap items-center gap-2">
                               <span className="ui-text-secondary font-medium">Ledger ids:</span>
                               <span className="ui-text">
@@ -1707,8 +1741,16 @@ export function FinalOutputTab({
                     </p>
                     {(() => {
                       const webChecksLine = audit ? formatClaimsWebChecksLine(audit) : null;
-                      return webChecksLine ? (
-                        <p className="ui-text-secondary text-xs font-medium">{webChecksLine}</p>
+                      const coverageLine = audit ? formatClaimsCoverageLine(audit) : null;
+                      return (webChecksLine || coverageLine) ? (
+                        <div className="space-y-0.5">
+                          {webChecksLine && (
+                            <p className="ui-text-secondary text-xs font-medium">{webChecksLine}</p>
+                          )}
+                          {coverageLine && (
+                            <p className="ui-text-secondary text-xs font-medium">{coverageLine}</p>
+                          )}
+                        </div>
                       ) : null;
                     })()}
                     {audit &&
@@ -1799,11 +1841,17 @@ export function FinalOutputTab({
                         No claims audit has been run for v{currentRecord.version} yet.
                       </p>
                     ) : audit.items.length === 0 ? (
-                      <p className="glass-inset ui-text-secondary rounded-xl px-3 py-3 text-xs">
-                        {audit.research_used
-                          ? 'No unsourced or contradicted claims flagged.'
-                          : 'No concerns flagged. This is not verification.'}
-                      </p>
+                      audit.verified_claims && audit.verified_claims.length > 0 ? (
+                        allFlaggedClaimsChecked(audit) ? (
+                          <p className="glass-inset ui-text-secondary rounded-xl px-3 py-3 text-xs">
+                            No remaining unverified or contradicted claims flagged.
+                          </p>
+                        ) : null
+                      ) : (
+                        <p className="glass-inset ui-text-secondary rounded-xl px-3 py-3 text-xs">
+                          No concerns flagged. This is not verification.
+                        </p>
+                      )
                     ) : (
                       <ul className="space-y-2.5">
                         {audit.items.map((item) => {

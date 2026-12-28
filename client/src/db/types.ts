@@ -768,6 +768,9 @@ export interface ClaimsAuditResult {
   research_used?: boolean;
   searches_used?: number;
   provider?: string;
+  queries?: string[];
+  checked_claims_count?: number;
+  flagged_claims_count?: number;
   retrieved_sources?: ResearchSourceRecord[];
   summary: string;
   dropped_quotes?: number;
@@ -861,6 +864,16 @@ export interface FinalOutputAutoChecks {
   source_attributions_exempt?: number;
   source_attributions_sources_present?: boolean;
   source_attribution_examples?: string[];
+  search_backend?: {
+    provider: string;
+    limited: boolean;
+  };
+  data_requirement_warnings?: Array<{
+    part_id: string;
+    label: string;
+    figure_count: number;
+    no_pages_fetched?: boolean;
+  }>;
 }
 
 export interface FinalOutputRecord {

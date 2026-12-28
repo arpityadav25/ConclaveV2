@@ -766,9 +766,9 @@ test('7. A section already within 70% of budget is never expanded; replaceSectio
   );
 });
 
-// 8. ENGINE_RULES_VERSION is 17
-test('8. ENGINE_RULES_VERSION is 17', () => {
-  assert.equal(ENGINE_RULES_VERSION, 17);
+// 8. ENGINE_RULES_VERSION is 18
+test('8. ENGINE_RULES_VERSION is 18', () => {
+  assert.equal(ENGINE_RULES_VERSION, 18);
 });
 
 // 9. Time-range section budgets (e.g. "Act I (Intro, 0:00-2:00)") convert proportionally to word budgets

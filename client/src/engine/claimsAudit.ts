@@ -27,7 +27,7 @@ import { callAgentModel, type CallAgentModelDeps, type CallAgentModelInput } fro
 import { formatClaimCandidates, scanClaimCandidates } from './claimsScan';
 import { resolveContextWindow } from './context';
 import { computeFinalOutputAutoChecks, formatAutoChecksLines } from './deliverableChecks';
-import { formatInt } from './depth';
+import { formatCurrentUtcDateLine, formatInt } from './depth';
 import { formatHandoffNotice, type RunFailedModelEntry } from './failover';
 import { getFinalOutputMode } from './finalOutputLogic';
 import { withProjectOperationLock } from './locks';
@@ -211,6 +211,8 @@ export interface BuildClaimsAuditContextInput {
   handoff?: { previousModelName?: string | null } | null;
   verifiedSources?: ResearchSourceRecord[];
   researchEnabled?: boolean;
+  /** Optional injectable timestamp/date for deterministic UTC date header in tests. */
+  now?: number | Date;
 }
 
 export type BuildClaimsAuditContextResult =
@@ -268,6 +270,7 @@ export function buildClaimsAuditContext(
       )
     );
   }
+  sections.push(formatCurrentUtcDateLine(input.now));
   sections.push(
     wrapUntrustedData('1. Approved Requirements (short form)', shortReqs),
     wrapUntrustedData(
@@ -370,6 +373,11 @@ const CLAIM_QUERY_STOPWORDS = new Set([
   'while', 'who', 'will', 'with', 'within', 'without', 'would', 'according', 'also', 'note',
   'report', 'reported', 'reports', 'shows', 'show', 'shown', 'state', 'stated', 'states',
   'approximately', 'roughly', 'nearly', 'about', 'around', 'using', 'used', 'based',
+  'overview', 'brief', 'research', 'analysis', 'introduction', 'conclusion', 'summary',
+  'section', 'scope', 'methodology', 'nationwide', 'dynamics', 'background', 'chapter',
+  'comprehensive', 'detailed', 'overall', 'general', 'key', 'main', 'findings', 'highlights',
+  'executive', 'notes', 'study', 'review', 'document', 'guide', 'draft', 'table', 'heading',
+  'context', 'ten', 'decade',
 ]);
 
 export function buildClaimVerificationQuery(sentence: string): string {
@@ -412,7 +420,7 @@ export function buildClaimVerificationQuery(sentence: string): string {
     return cleaned.slice(0, 120).trim();
   }
 
-  const MAX_TOKENS = 12;
+  const MAX_TOKENS = 10;
   const MAX_CHARS = 120;
   const picked = [...candidates]
     .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
@@ -426,6 +434,130 @@ export function buildClaimVerificationQuery(sentence: string): string {
     query = next;
   }
   return query || cleaned.slice(0, MAX_CHARS).trim();
+}
+
+const CLAIM_VERB_RE =
+  /\b(?:is|are|was|were|be|been|being|has|have|had|do|does|did|will|would|can|could|may|might|shall|should|must|lost|gained|rose|fell|dropped|increased|decreased|reached|remained|declined|grew|exceeded|averaged|totaled|totalled|accounted|represented|estimated|reported|found|showed|shows|covers|covered|spans|spanned|employs|employed|produces|produced|costs|cost|requires|required|includes|included|contains|contained|holds|held|makes|made|uses|used|gives|gave|takes|took|runs|ran|sets|set|leads|led|cuts|cut|adds|added|builds|built|tracks|tracked|measures|measured|exceeds|equals|stands|stood|ranks|ranked|falls|rises|grows|declines|reaches|remains|accounts|represents|totals|averages|estimates|predicts|projects|states|claims|cites|indicates|suggests|confirms|reveals|publishes|published|announced|launched|enacted|passed|signed|adopted|banned|mandated|recorded|created|generated|emitted|absorbed|planted|cleared|burned|deforested|reforested|occurred|caused|reduced|expanded|shrank|peaked|climbed|averaged|spans|covers)\b/i;
+
+const PRIORITY_CLAIM_KINDS = new Set(['figure', 'year', 'percentage', 'attribution']);
+
+function normalizeHeadingKey(raw: string): string {
+  return raw
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .replace(/[^a-z0-9]+/gi, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function extractHeadingKeysFromMarkdown(text: string): Set<string> {
+  const keys = new Set<string>();
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  for (const originalLine of lines) {
+    const trimmed = originalLine.trim();
+    if (!trimmed) continue;
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      const key = normalizeHeadingKey(trimmed);
+      if (key) keys.add(key);
+      continue;
+    }
+    const stripped = trimmed.replace(/(\*\*|__|~~|`)/g, '').trim();
+    const alpha = stripped.replace(/[^a-zA-Z]/g, '');
+    if (alpha.length >= 4 && alpha === alpha.toUpperCase()) {
+      const key = normalizeHeadingKey(stripped);
+      if (key) keys.add(key);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Returns true when a candidate sentence looks like a factual prose claim rather
+ * than a markdown heading, all-caps line, or short verbless label.
+ */
+export function isFactualClaimSentence(
+  sentence: string,
+  headingKeys?: ReadonlySet<string>
+): boolean {
+  const trimmed = sentence.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return false;
+  if (/^#{1,6}\s+/.test(trimmed)) return false;
+
+  const alpha = trimmed.replace(/[^a-zA-Z]/g, '');
+  if (alpha.length >= 4 && alpha === alpha.toUpperCase()) return false;
+
+  if (headingKeys && headingKeys.size > 0) {
+    const key = normalizeHeadingKey(trimmed);
+    if (key && headingKeys.has(key)) return false;
+  }
+
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length < 6 && !CLAIM_VERB_RE.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+export interface SelectedClaimsAuditQueries {
+  queries: string[];
+  totalFlagged: number;
+}
+
+/**
+ * Selects up to `max` web-verification queries from factual claim candidates only.
+ * Skips markdown headings, all-caps lines, and short verbless lines, and prefers
+ * figure, year, percentage, and attribution claims.
+ */
+export function selectClaimsAuditSearchQueries(
+  text: string,
+  max = 3
+): SelectedClaimsAuditQueries {
+  if (!text || !text.trim()) return { queries: [], totalFlagged: 0 };
+  const headingKeys = extractHeadingKeysFromMarkdown(text);
+  const rawCandidates = scanClaimCandidates(text, { max: 40 });
+
+  const bySentence = new Map<
+    string,
+    { sentence: string; priority: boolean; firstIndex: number }
+  >();
+  for (let i = 0; i < rawCandidates.length; i += 1) {
+    const cand = rawCandidates[i];
+    if (!isFactualClaimSentence(cand.sentence, headingKeys)) continue;
+    const key = normalizeHeadingKey(cand.sentence);
+    if (!key) continue;
+    const isPriority = PRIORITY_CLAIM_KINDS.has(cand.kind);
+    const existing = bySentence.get(key);
+    if (existing) {
+      if (isPriority) existing.priority = true;
+    } else {
+      bySentence.set(key, {
+        sentence: cand.sentence,
+        priority: isPriority,
+        firstIndex: i,
+      });
+    }
+  }
+
+  const ranked = Array.from(bySentence.values()).sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority ? -1 : 1;
+    return a.firstIndex - b.firstIndex;
+  });
+
+  const queries: string[] = [];
+  const seenQueries = new Set<string>();
+  const cap = Math.max(0, Math.floor(max));
+  for (const item of ranked) {
+    if (queries.length >= cap) break;
+    const cleanQuery = buildClaimVerificationQuery(item.sentence);
+    if (!cleanQuery || seenQueries.has(cleanQuery.toLowerCase())) continue;
+    seenQueries.add(cleanQuery.toLowerCase());
+    queries.push(cleanQuery);
+  }
+
+  return {
+    queries,
+    totalFlagged: ranked.length,
+  };
 }
 
 export type ParseClaimsAuditResult =
@@ -723,17 +855,55 @@ export function formatClaimsWebChecksLine(
   return `Web checks: ${n} search${n === 1 ? '' : 'es'} via ${prov}`;
 }
 
+export function allFlaggedClaimsChecked(
+  audit: Pick<ClaimsAuditResult, 'research_used' | 'checked_claims_count' | 'flagged_claims_count'>
+): boolean {
+  if (!audit.research_used) return false;
+  if (
+    typeof audit.flagged_claims_count !== 'number' ||
+    audit.flagged_claims_count <= 0 ||
+    typeof audit.checked_claims_count !== 'number'
+  ) {
+    return false;
+  }
+  return audit.checked_claims_count >= audit.flagged_claims_count;
+}
+
+export function formatClaimsCoverageLine(
+  audit: Pick<
+    ClaimsAuditResult,
+    'research_used' | 'searches_used' | 'checked_claims_count' | 'flagged_claims_count'
+  >
+): string | null {
+  const flagged = audit.flagged_claims_count;
+  if (typeof flagged !== 'number' || flagged <= 0) return null;
+  if (
+    !audit.research_used &&
+    !(typeof audit.searches_used === 'number' && audit.searches_used > 0) &&
+    typeof audit.checked_claims_count !== 'number'
+  ) {
+    return null;
+  }
+  const checked =
+    typeof audit.checked_claims_count === 'number'
+      ? Math.max(0, Math.min(flagged, audit.checked_claims_count))
+      : 0;
+  return `Web check covered ${checked} of ${flagged} flagged claims; the rest are not checked.`;
+}
+
 export function formatClaimsAuditText(
   audit: ClaimsAuditResult,
   version: number,
   autoChecks?: FinalOutputAutoChecks | null
 ): string {
   const webChecksLine = formatClaimsWebChecksLine(audit);
+  const coverageLine = formatClaimsCoverageLine(audit);
   const lines: string[] = [
     `Claims to Check — Final Output v${version}`,
     audit.research_used ? CLAIMS_AUDIT_VERIFIED_DISCLAIMER : CLAIMS_AUDIT_DISCLAIMER,
     `Source: ${audit.source === 'scan_only' ? 'Automatic scan (fallback)' : audit.research_used ? 'Model audit + web search' : 'Model audit'} | Status: ${audit.status}`,
     ...(webChecksLine ? [webChecksLine] : []),
+    ...(coverageLine ? [coverageLine] : []),
   ];
   if (audit.stale) {
     lines.push(
@@ -761,11 +931,13 @@ export function formatClaimsAuditText(
   }
 
   if (audit.items.length === 0) {
-    lines.push(
-      verifiedClaims.length > 0
-        ? 'No remaining unverified or contradicted claims flagged.'
-        : 'No concerns flagged. This is not verification.'
-    );
+    if (verifiedClaims.length > 0) {
+      if (allFlaggedClaimsChecked(audit)) {
+        lines.push('No remaining unverified or contradicted claims flagged.');
+      }
+    } else {
+      lines.push('No concerns flagged. This is not verification.');
+    }
     const auditSources = audit.retrieved_sources ?? [];
     if (auditSources.length > 0) {
       lines.push('', `Sources checked (${auditSources.length}):`);
@@ -880,6 +1052,7 @@ export async function runClaimsAudit(
             requiredLenses: runState ? getRunRequiredLenses(runState) : [],
             researchSources: combinedSources,
             verifiedClaims: audit.verified_claims,
+            researchEnabled: Boolean(runState?.research_enabled),
           });
           const updated: FinalOutputRecord = {
             ...latest,
@@ -979,18 +1152,15 @@ export async function runClaimsAudit(
     let verifiedSources: ResearchSourceRecord[] = [...initialRunSources];
     let auditSearchesUsed = 0;
     let auditResearchProvider: string | undefined;
+    let auditQueries: string[] = [];
+    let auditCheckedClaimsCount = 0;
+    let auditFlaggedClaimsCount = 0;
 
     if (useWebResearch && !callbacks.signal?.aborted) {
-      const scanCandidates = scanClaimCandidates(auditedText, { max: 3 });
-      const searchQueries: string[] = [];
-      const seenQueries = new Set<string>();
-      for (const cand of scanCandidates) {
-        const cleanQuery = buildClaimVerificationQuery(cand.sentence);
-        if (!cleanQuery || seenQueries.has(cleanQuery.toLowerCase())) continue;
-        seenQueries.add(cleanQuery.toLowerCase());
-        searchQueries.push(cleanQuery);
-        if (searchQueries.length >= 3) break;
-      }
+      const selected = selectClaimsAuditSearchQueries(auditedText, 3);
+      const searchQueries = selected.queries;
+      auditQueries = searchQueries;
+      auditFlaggedClaimsCount = selected.totalFlagged;
 
       if (searchQueries.length > 0) {
         const researchTickerKey = `claims-audit-search-${finalOutputId}`;
@@ -1020,6 +1190,7 @@ export async function runClaimsAudit(
             now: nowFn(),
           }).map((s) => ({ ...s, source_origin: 'claims_audit' as const }));
           auditSearchesUsed = reqs.length;
+          auditCheckedClaimsCount = reqs.length;
           auditResearchProvider = 'test_standin';
           verifiedSources = deduplicateAndAssignSourceIds(verifiedSources, generated);
         } else {
@@ -1041,6 +1212,7 @@ export async function runClaimsAudit(
               auditResearchProvider = res.provider;
             }
             if (res.ok && res.sources.length > 0) {
+              auditCheckedClaimsCount += 1;
               const taggedSources = res.sources.map((s) => ({
                 ...s,
                 source_origin: 'claims_audit' as const,
@@ -1287,6 +1459,13 @@ export async function runClaimsAudit(
           ...(researchActuallyUsed ? { research_used: true } : {}),
           ...(auditSearchesUsed > 0 ? { searches_used: auditSearchesUsed } : {}),
           ...(auditResearchProvider ? { provider: auditResearchProvider } : {}),
+          ...(auditQueries.length > 0 ? { queries: auditQueries } : {}),
+          ...(auditFlaggedClaimsCount > 0
+            ? {
+                checked_claims_count: auditCheckedClaimsCount,
+                flagged_claims_count: auditFlaggedClaimsCount,
+              }
+            : {}),
           ...(auditRetrievedSources.length > 0 ? { retrieved_sources: auditRetrievedSources } : {}),
           summary: parsed.summary,
           tokens_in: totalTokensIn,
@@ -1321,6 +1500,13 @@ export async function runClaimsAudit(
       }),
       ...(auditSearchesUsed > 0 ? { searches_used: auditSearchesUsed } : {}),
       ...(auditResearchProvider ? { provider: auditResearchProvider } : {}),
+      ...(auditQueries.length > 0 ? { queries: auditQueries } : {}),
+      ...(auditFlaggedClaimsCount > 0
+        ? {
+            checked_claims_count: auditCheckedClaimsCount,
+            flagged_claims_count: auditFlaggedClaimsCount,
+          }
+        : {}),
       ...(auditRetrievedSources.length > 0 ? { retrieved_sources: auditRetrievedSources } : {}),
       tokens_in: totalTokensIn,
       tokens_out: totalTokensOut,
@@ -1985,6 +2171,7 @@ export async function softenFlaggedClaims(
         rounds,
         requiredLenses: runState ? getRunRequiredLenses(runState) : [],
         researchSources: runState?.research_sources,
+        researchEnabled: Boolean(runState?.research_enabled),
       });
       created = draft;
       await db.final_outputs.put(created);

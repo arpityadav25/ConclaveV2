@@ -1,0 +1,48 @@
+Claims to Check — Final Output v1
+Checked against retrieved web sources where available, plus model review. Review both verified citations and flagged claims before publishing.
+Source: Model audit + web search | Status: complete
+Web checks: 3 searches via wikipedia
+
+Automatic checks
+Automatic word-level checks, no model involved.
+Length: 940 words vs target 1,000 (800 to 1,200): ok
+Sections:
+  - Introduction and Scope: 117 vs ~167 words (derived: equal split): ok
+  - Methodology and Data Reconciliation: 198 vs ~167 words (derived: equal split): ok
+  - Tree Loss Trends Over the Last Decade (2013–2023): 137 vs ~167 words (derived: equal split): ok
+  - Natural Forests Versus Commercial Plantations and Tree Cover Outside Forests: 161 vs ~167 words (derived: equal split): ok
+  - Data Limitations and Pre-Mortem Risk Mitigation: 160 vs ~167 words (derived: equal split): ok
+  - Conclusion: 154 vs ~167 words (derived: equal split): ok
+Hedging phrases: 3 per 1,000 words: ok
+Source attributions: 0 statement(s) credit sources not found in this run's retrieved sources; verify them
+Ledger ids: 0 removed, 0 remaining in text
+Requirement parts: 7 of 8 parts found in the text
+  - Not found (R9): Target word count of approximately 1,000 words
+  - R6: Maintain an objective and academic tone suitable for studen… — not word-checked (style or format)
+Requirement part check is word-level and can miss paraphrases.
+
+Summary: Verified general references to the ISFR and Global Forest Watch against available sources; specific empirical metrics remain unsourced due to general Wikipedia search returns.
+
+Verified Against Sources (2):
+V-1 [Verified]
+Quote: "the biennial India State of Forest Report (ISFR) published by the Forest Survey of India"
+Check: Confirms the existence and publisher of the India State of Forest Report.
+Source: India (https://en.wikipedia.org/wiki/India)
+
+V-2 [Verified]
+Quote: "Global Forest Watch provides continuous, annual pixel-based estimates of tree cover loss derived from time-series satellite imagery"
+Check: Confirms that Global Forest Watch publishes annual estimates of tree cover loss derived from time-series data.
+Source: Forestry in Bhutan (https://en.wikipedia.org/wiki/Forestry_in_Bhutan)
+
+No remaining unverified or contradicted claims flagged.
+
+Sources checked (9):
+- [S-009] Cinema of India (https://en.wikipedia.org/wiki/Cinema_of_India)
+- [S-010] Chennai (https://en.wikipedia.org/wiki/Chennai)
+- [S-011] Bangladesh (https://en.wikipedia.org/wiki/Bangladesh)
+- [S-012] Forest management (https://en.wikipedia.org/wiki/Forest_management)
+- [S-013] Indian National Congress (https://en.wikipedia.org/wiki/Indian_National_Congress)
+- [S-014] Agriculture in India (https://en.wikipedia.org/wiki/Agriculture_in_India)
+- [S-015] India (https://en.wikipedia.org/wiki/India)
+- [S-016] Economic liberalisation in India (https://en.wikipedia.org/wiki/Economic_liberalisation_in_India)
+- [S-017] Great Depression (https://en.wikipedia.org/wiki/Great_Depression)

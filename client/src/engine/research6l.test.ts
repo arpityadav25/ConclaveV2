@@ -1080,8 +1080,8 @@ test('7 & 8. Circuit breaker disables research after 2 errors (not 1), and faile
   }
 });
 
-test('9. No bare toLocaleString() remains in client/src/engine/*.ts and ENGINE_RULES_VERSION is 17', () => {
-  assert.equal(ENGINE_RULES_VERSION, 17);
+test('9. No bare toLocaleString() remains in client/src/engine/*.ts and ENGINE_RULES_VERSION is 18', () => {
+  assert.equal(ENGINE_RULES_VERSION, 18);
   assert.equal(formatInt(1234567), '1,234,567');
 
   const engineDir = path.join(ROOT, 'client/src/engine');

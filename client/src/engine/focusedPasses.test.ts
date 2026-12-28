@@ -1131,7 +1131,7 @@ test('11. buildRunFixture and validateRunFixture accept focused_turns steps and 
   assert.equal(validateRunFixture(exported).ok, true);
 });
 
-// 12. ENGINE_RULES_VERSION === 17
-test('12. ENGINE_RULES_VERSION is 17', () => {
-  assert.equal(ENGINE_RULES_VERSION, 17);
+// 12. ENGINE_RULES_VERSION === 18
+test('12. ENGINE_RULES_VERSION is 18', () => {
+  assert.equal(ENGINE_RULES_VERSION, 18);
 });

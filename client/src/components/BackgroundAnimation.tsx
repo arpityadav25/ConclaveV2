@@ -426,6 +426,336 @@ const DARK_PALETTES: Record<ColorSchemeId, ThemePalette> = {
     rippleSecondary: [168, 96, 242],
     baseAlpha: 1,
   },
+  patina: {
+    orbs: [
+      [45, 140, 130],
+      [201, 120, 72],
+      [32, 92, 86],
+      [229, 155, 109],
+      [88, 186, 174],
+    ],
+    ringPrimary: [92, 196, 184],
+    ringSecondary: [229, 155, 109],
+    circleFill: [45, 140, 130],
+    circleAlt: [201, 120, 72],
+    circleStroke: [232, 246, 244],
+    waveColors: [
+      [45, 140, 130],
+      [88, 186, 174],
+      [201, 120, 72],
+      [229, 155, 109],
+    ],
+    dotBase: [92, 186, 174],
+    dotHighlight: [240, 184, 142],
+    auroraColors: [
+      [45, 140, 130],
+      [201, 120, 72],
+      [88, 186, 174],
+      [229, 155, 109],
+    ],
+    nodeColor: [116, 206, 194],
+    nodeHighlight: [242, 192, 152],
+    ripplePrimary: [92, 196, 184],
+    rippleSecondary: [229, 155, 109],
+    baseAlpha: 1,
+  },
+  saffron: {
+    orbs: [
+      [217, 146, 43],
+      [200, 94, 118],
+      [78, 72, 138],
+      [240, 181, 88],
+      [226, 128, 152],
+    ],
+    ringPrimary: [240, 181, 88],
+    ringSecondary: [200, 94, 118],
+    circleFill: [217, 146, 43],
+    circleAlt: [200, 94, 118],
+    circleStroke: [252, 240, 224],
+    waveColors: [
+      [217, 146, 43],
+      [200, 94, 118],
+      [104, 96, 168],
+      [240, 181, 88],
+    ],
+    dotBase: [217, 146, 43],
+    dotHighlight: [246, 206, 148],
+    auroraColors: [
+      [217, 146, 43],
+      [200, 94, 118],
+      [98, 90, 168],
+      [240, 181, 88],
+    ],
+    nodeColor: [232, 174, 118],
+    nodeHighlight: [252, 212, 164],
+    ripplePrimary: [240, 181, 88],
+    rippleSecondary: [226, 128, 152],
+    baseAlpha: 1,
+  },
+  moss: {
+    orbs: [
+      [95, 138, 98],
+      [192, 110, 77],
+      [142, 152, 112],
+      [224, 150, 118],
+      [74, 108, 76],
+    ],
+    ringPrimary: [143, 192, 144],
+    ringSecondary: [224, 150, 118],
+    circleFill: [95, 138, 98],
+    circleAlt: [192, 110, 77],
+    circleStroke: [240, 244, 232],
+    waveColors: [
+      [95, 138, 98],
+      [143, 192, 144],
+      [192, 110, 77],
+      [224, 150, 118],
+    ],
+    dotBase: [143, 182, 144],
+    dotHighlight: [236, 178, 148],
+    auroraColors: [
+      [95, 138, 98],
+      [192, 110, 77],
+      [143, 192, 144],
+      [224, 150, 118],
+    ],
+    nodeColor: [162, 198, 158],
+    nodeHighlight: [242, 188, 160],
+    ripplePrimary: [143, 192, 144],
+    rippleSecondary: [224, 150, 118],
+    baseAlpha: 1,
+  },
+  cobalt: {
+    orbs: [
+      [47, 104, 196],
+      [223, 177, 91],
+      [34, 68, 136],
+      [114, 164, 240],
+      [240, 201, 117],
+    ],
+    ringPrimary: [114, 164, 240],
+    ringSecondary: [240, 201, 117],
+    circleFill: [47, 104, 196],
+    circleAlt: [223, 177, 91],
+    circleStroke: [236, 244, 255],
+    waveColors: [
+      [47, 104, 196],
+      [114, 164, 240],
+      [223, 177, 91],
+      [240, 201, 117],
+    ],
+    dotBase: [114, 164, 240],
+    dotHighlight: [246, 214, 142],
+    auroraColors: [
+      [47, 104, 196],
+      [223, 177, 91],
+      [114, 164, 240],
+      [240, 201, 117],
+    ],
+    nodeColor: [132, 176, 242],
+    nodeHighlight: [248, 222, 156],
+    ripplePrimary: [114, 164, 240],
+    rippleSecondary: [240, 201, 117],
+    baseAlpha: 1,
+  },
+  jade: {
+    orbs: [
+      [45, 155, 131],
+      [224, 123, 110],
+      [28, 98, 86],
+      [95, 212, 184],
+      [242, 157, 145],
+    ],
+    ringPrimary: [95, 212, 184],
+    ringSecondary: [242, 157, 145],
+    circleFill: [45, 155, 131],
+    circleAlt: [224, 123, 110],
+    circleStroke: [234, 248, 246],
+    waveColors: [
+      [45, 155, 131],
+      [95, 212, 184],
+      [224, 123, 110],
+      [242, 157, 145],
+    ],
+    dotBase: [95, 198, 176],
+    dotHighlight: [248, 184, 172],
+    auroraColors: [
+      [45, 155, 131],
+      [224, 123, 110],
+      [95, 212, 184],
+      [242, 157, 145],
+    ],
+    nodeColor: [118, 216, 194],
+    nodeHighlight: [250, 192, 180],
+    ripplePrimary: [95, 212, 184],
+    rippleSecondary: [242, 157, 145],
+    baseAlpha: 1,
+  },
+  opal: {
+    orbs: [
+      [40, 184, 213],
+      [133, 87, 214],
+      [242, 168, 141],
+      [108, 224, 245],
+      [179, 146, 240],
+    ],
+    ringPrimary: [108, 224, 245],
+    ringSecondary: [179, 146, 240],
+    circleFill: [40, 184, 213],
+    circleAlt: [133, 87, 214],
+    circleStroke: [242, 206, 192],
+    waveColors: [
+      [40, 184, 213],
+      [133, 87, 214],
+      [242, 168, 141],
+      [108, 224, 245],
+    ],
+    dotBase: [132, 168, 232],
+    dotHighlight: [248, 196, 174],
+    auroraColors: [
+      [40, 184, 213],
+      [133, 87, 214],
+      [242, 168, 141],
+      [108, 224, 245],
+    ],
+    nodeColor: [142, 214, 242],
+    nodeHighlight: [248, 196, 174],
+    ripplePrimary: [108, 224, 245],
+    rippleSecondary: [242, 168, 141],
+    baseAlpha: 1,
+  },
+  solar: {
+    orbs: [
+      [194, 60, 88],
+      [224, 116, 56],
+      [242, 202, 107],
+      [242, 121, 144],
+      [240, 151, 92],
+    ],
+    ringPrimary: [240, 151, 92],
+    ringSecondary: [242, 121, 144],
+    circleFill: [194, 60, 88],
+    circleAlt: [224, 116, 56],
+    circleStroke: [252, 224, 156],
+    waveColors: [
+      [194, 60, 88],
+      [224, 116, 56],
+      [242, 202, 107],
+      [242, 121, 144],
+    ],
+    dotBase: [228, 132, 108],
+    dotHighlight: [250, 218, 132],
+    auroraColors: [
+      [194, 60, 88],
+      [224, 116, 56],
+      [242, 202, 107],
+      [242, 121, 144],
+    ],
+    nodeColor: [242, 164, 122],
+    nodeHighlight: [252, 224, 148],
+    ripplePrimary: [242, 202, 107],
+    rippleSecondary: [242, 121, 144],
+    baseAlpha: 1,
+  },
+  boreal: {
+    orbs: [
+      [62, 140, 199],
+      [46, 184, 138],
+      [180, 158, 240],
+      [116, 184, 236],
+      [95, 217, 176],
+    ],
+    ringPrimary: [95, 217, 176],
+    ringSecondary: [180, 158, 240],
+    circleFill: [62, 140, 199],
+    circleAlt: [46, 184, 138],
+    circleStroke: [214, 204, 248],
+    waveColors: [
+      [62, 140, 199],
+      [46, 184, 138],
+      [180, 158, 240],
+      [116, 184, 236],
+    ],
+    dotBase: [116, 184, 236],
+    dotHighlight: [198, 184, 248],
+    auroraColors: [
+      [62, 140, 199],
+      [46, 184, 138],
+      [180, 158, 240],
+      [95, 217, 176],
+    ],
+    nodeColor: [118, 212, 198],
+    nodeHighlight: [206, 194, 250],
+    ripplePrimary: [95, 217, 176],
+    rippleSecondary: [180, 158, 240],
+    baseAlpha: 1,
+  },
+  synthwave: {
+    orbs: [
+      [217, 62, 154],
+      [41, 199, 230],
+      [245, 184, 65],
+      [247, 104, 186],
+      [82, 220, 245],
+    ],
+    ringPrimary: [82, 220, 245],
+    ringSecondary: [247, 104, 186],
+    circleFill: [217, 62, 154],
+    circleAlt: [41, 199, 230],
+    circleStroke: [245, 201, 98],
+    waveColors: [
+      [217, 62, 154],
+      [41, 199, 230],
+      [245, 184, 65],
+      [176, 86, 236],
+    ],
+    dotBase: [217, 108, 204],
+    dotHighlight: [245, 208, 108],
+    auroraColors: [
+      [217, 62, 154],
+      [41, 199, 230],
+      [245, 184, 65],
+      [168, 76, 234],
+    ],
+    nodeColor: [118, 220, 242],
+    nodeHighlight: [248, 212, 118],
+    ripplePrimary: [247, 104, 186],
+    rippleSecondary: [82, 220, 245],
+    baseAlpha: 1,
+  },
+  botanical: {
+    orbs: [
+      [110, 168, 79],
+      [217, 132, 155],
+      [239, 224, 198],
+      [152, 212, 116],
+      [232, 164, 183],
+    ],
+    ringPrimary: [152, 212, 116],
+    ringSecondary: [232, 164, 183],
+    circleFill: [110, 168, 79],
+    circleAlt: [217, 132, 155],
+    circleStroke: [239, 224, 198],
+    waveColors: [
+      [110, 168, 79],
+      [217, 132, 155],
+      [239, 224, 198],
+      [152, 212, 116],
+    ],
+    dotBase: [152, 198, 128],
+    dotHighlight: [242, 228, 202],
+    auroraColors: [
+      [110, 168, 79],
+      [217, 132, 155],
+      [239, 224, 198],
+      [152, 212, 116],
+    ],
+    nodeColor: [168, 214, 138],
+    nodeHighlight: [244, 224, 212],
+    ripplePrimary: [152, 212, 116],
+    rippleSecondary: [232, 164, 183],
+    baseAlpha: 1,
+  },
 };
 
 const LIGHT_PALETTES: Record<ColorSchemeId, ThemePalette> = {
@@ -823,6 +1153,336 @@ const LIGHT_PALETTES: Record<ColorSchemeId, ThemePalette> = {
     nodeHighlight: [42, 124, 118],
     ripplePrimary: [105, 41, 184],
     rippleSecondary: [48, 166, 154],
+    baseAlpha: 0.9,
+  },
+  patina: {
+    orbs: [
+      [45, 140, 130],
+      [201, 120, 72],
+      [31, 112, 104],
+      [184, 100, 53],
+      [96, 174, 164],
+    ],
+    ringPrimary: [31, 112, 104],
+    ringSecondary: [184, 100, 53],
+    circleFill: [45, 140, 130],
+    circleAlt: [201, 120, 72],
+    circleStroke: [26, 78, 72],
+    waveColors: [
+      [31, 112, 104],
+      [184, 100, 53],
+      [68, 156, 146],
+      [148, 86, 52],
+    ],
+    dotBase: [31, 112, 104],
+    dotHighlight: [184, 100, 53],
+    auroraColors: [
+      [45, 140, 130],
+      [201, 120, 72],
+      [82, 168, 158],
+      [184, 100, 53],
+    ],
+    nodeColor: [31, 112, 104],
+    nodeHighlight: [184, 100, 53],
+    ripplePrimary: [31, 112, 104],
+    rippleSecondary: [184, 100, 53],
+    baseAlpha: 0.9,
+  },
+  saffron: {
+    orbs: [
+      [217, 146, 43],
+      [200, 94, 118],
+      [181, 116, 20],
+      [168, 71, 93],
+      [112, 104, 168],
+    ],
+    ringPrimary: [181, 116, 20],
+    ringSecondary: [168, 71, 93],
+    circleFill: [217, 146, 43],
+    circleAlt: [200, 94, 118],
+    circleStroke: [122, 74, 18],
+    waveColors: [
+      [181, 116, 20],
+      [168, 71, 93],
+      [96, 88, 152],
+      [217, 146, 43],
+    ],
+    dotBase: [181, 116, 20],
+    dotHighlight: [168, 71, 93],
+    auroraColors: [
+      [217, 146, 43],
+      [200, 94, 118],
+      [108, 100, 164],
+      [181, 116, 20],
+    ],
+    nodeColor: [181, 116, 20],
+    nodeHighlight: [168, 71, 93],
+    ripplePrimary: [181, 116, 20],
+    rippleSecondary: [168, 71, 93],
+    baseAlpha: 0.9,
+  },
+  moss: {
+    orbs: [
+      [95, 138, 98],
+      [192, 110, 77],
+      [70, 110, 73],
+      [166, 87, 58],
+      [148, 140, 108],
+    ],
+    ringPrimary: [70, 110, 73],
+    ringSecondary: [166, 87, 58],
+    circleFill: [95, 138, 98],
+    circleAlt: [192, 110, 77],
+    circleStroke: [58, 86, 58],
+    waveColors: [
+      [70, 110, 73],
+      [166, 87, 58],
+      [118, 148, 112],
+      [192, 110, 77],
+    ],
+    dotBase: [70, 110, 73],
+    dotHighlight: [166, 87, 58],
+    auroraColors: [
+      [95, 138, 98],
+      [192, 110, 77],
+      [134, 152, 114],
+      [166, 87, 58],
+    ],
+    nodeColor: [70, 110, 73],
+    nodeHighlight: [166, 87, 58],
+    ripplePrimary: [70, 110, 73],
+    rippleSecondary: [166, 87, 58],
+    baseAlpha: 0.9,
+  },
+  cobalt: {
+    orbs: [
+      [47, 104, 196],
+      [223, 177, 91],
+      [35, 82, 163],
+      [189, 140, 46],
+      [98, 138, 208],
+    ],
+    ringPrimary: [35, 82, 163],
+    ringSecondary: [189, 140, 46],
+    circleFill: [47, 104, 196],
+    circleAlt: [223, 177, 91],
+    circleStroke: [26, 62, 128],
+    waveColors: [
+      [35, 82, 163],
+      [189, 140, 46],
+      [82, 128, 204],
+      [212, 162, 68],
+    ],
+    dotBase: [35, 82, 163],
+    dotHighlight: [189, 140, 46],
+    auroraColors: [
+      [47, 104, 196],
+      [223, 177, 91],
+      [88, 132, 204],
+      [189, 140, 46],
+    ],
+    nodeColor: [35, 82, 163],
+    nodeHighlight: [189, 140, 46],
+    ripplePrimary: [35, 82, 163],
+    rippleSecondary: [189, 140, 46],
+    baseAlpha: 0.9,
+  },
+  jade: {
+    orbs: [
+      [45, 155, 131],
+      [224, 123, 110],
+      [29, 125, 104],
+      [194, 93, 80],
+      [98, 184, 166],
+    ],
+    ringPrimary: [29, 125, 104],
+    ringSecondary: [194, 93, 80],
+    circleFill: [45, 155, 131],
+    circleAlt: [224, 123, 110],
+    circleStroke: [22, 92, 78],
+    waveColors: [
+      [29, 125, 104],
+      [194, 93, 80],
+      [78, 172, 152],
+      [216, 112, 98],
+    ],
+    dotBase: [29, 125, 104],
+    dotHighlight: [194, 93, 80],
+    auroraColors: [
+      [45, 155, 131],
+      [224, 123, 110],
+      [86, 176, 156],
+      [194, 93, 80],
+    ],
+    nodeColor: [29, 125, 104],
+    nodeHighlight: [194, 93, 80],
+    ripplePrimary: [29, 125, 104],
+    rippleSecondary: [194, 93, 80],
+    baseAlpha: 0.9,
+  },
+  opal: {
+    orbs: [
+      [40, 184, 213],
+      [133, 87, 214],
+      [242, 168, 141],
+      [20, 140, 166],
+      [107, 63, 184],
+    ],
+    ringPrimary: [20, 140, 166],
+    ringSecondary: [107, 63, 184],
+    circleFill: [20, 140, 166],
+    circleAlt: [107, 63, 184],
+    circleStroke: [209, 123, 92],
+    waveColors: [
+      [20, 140, 166],
+      [107, 63, 184],
+      [209, 123, 92],
+      [40, 184, 213],
+    ],
+    dotBase: [107, 63, 184],
+    dotHighlight: [209, 123, 92],
+    auroraColors: [
+      [40, 184, 213],
+      [133, 87, 214],
+      [209, 123, 92],
+      [20, 140, 166],
+    ],
+    nodeColor: [20, 140, 166],
+    nodeHighlight: [107, 63, 184],
+    ripplePrimary: [20, 140, 166],
+    rippleSecondary: [209, 123, 92],
+    baseAlpha: 0.9,
+  },
+  solar: {
+    orbs: [
+      [194, 60, 88],
+      [224, 116, 56],
+      [201, 152, 36],
+      [163, 41, 68],
+      [196, 91, 32],
+    ],
+    ringPrimary: [163, 41, 68],
+    ringSecondary: [196, 91, 32],
+    circleFill: [194, 60, 88],
+    circleAlt: [224, 116, 56],
+    circleStroke: [201, 152, 36],
+    waveColors: [
+      [163, 41, 68],
+      [196, 91, 32],
+      [201, 152, 36],
+      [194, 60, 88],
+    ],
+    dotBase: [163, 41, 68],
+    dotHighlight: [201, 152, 36],
+    auroraColors: [
+      [194, 60, 88],
+      [224, 116, 56],
+      [201, 152, 36],
+      [163, 41, 68],
+    ],
+    nodeColor: [163, 41, 68],
+    nodeHighlight: [196, 91, 32],
+    ripplePrimary: [163, 41, 68],
+    rippleSecondary: [201, 152, 36],
+    baseAlpha: 0.9,
+  },
+  boreal: {
+    orbs: [
+      [62, 140, 199],
+      [46, 184, 138],
+      [123, 99, 191],
+      [40, 111, 166],
+      [31, 143, 105],
+    ],
+    ringPrimary: [40, 111, 166],
+    ringSecondary: [31, 143, 105],
+    circleFill: [40, 111, 166],
+    circleAlt: [31, 143, 105],
+    circleStroke: [123, 99, 191],
+    waveColors: [
+      [40, 111, 166],
+      [31, 143, 105],
+      [123, 99, 191],
+      [62, 140, 199],
+    ],
+    dotBase: [40, 111, 166],
+    dotHighlight: [123, 99, 191],
+    auroraColors: [
+      [62, 140, 199],
+      [46, 184, 138],
+      [123, 99, 191],
+      [40, 111, 166],
+    ],
+    nodeColor: [40, 111, 166],
+    nodeHighlight: [31, 143, 105],
+    ripplePrimary: [31, 143, 105],
+    rippleSecondary: [123, 99, 191],
+    baseAlpha: 0.9,
+  },
+  synthwave: {
+    orbs: [
+      [217, 62, 154],
+      [41, 199, 230],
+      [196, 134, 18],
+      [176, 36, 119],
+      [19, 139, 163],
+    ],
+    ringPrimary: [176, 36, 119],
+    ringSecondary: [19, 139, 163],
+    circleFill: [176, 36, 119],
+    circleAlt: [19, 139, 163],
+    circleStroke: [196, 134, 18],
+    waveColors: [
+      [176, 36, 119],
+      [19, 139, 163],
+      [196, 134, 18],
+      [134, 62, 198],
+    ],
+    dotBase: [176, 36, 119],
+    dotHighlight: [19, 139, 163],
+    auroraColors: [
+      [217, 62, 154],
+      [41, 199, 230],
+      [196, 134, 18],
+      [176, 36, 119],
+    ],
+    nodeColor: [176, 36, 119],
+    nodeHighlight: [19, 139, 163],
+    ripplePrimary: [176, 36, 119],
+    rippleSecondary: [19, 139, 163],
+    baseAlpha: 0.9,
+  },
+  botanical: {
+    orbs: [
+      [110, 168, 79],
+      [217, 132, 155],
+      [168, 140, 94],
+      [79, 130, 52],
+      [179, 92, 117],
+    ],
+    ringPrimary: [79, 130, 52],
+    ringSecondary: [179, 92, 117],
+    circleFill: [79, 130, 52],
+    circleAlt: [179, 92, 117],
+    circleStroke: [168, 140, 94],
+    waveColors: [
+      [79, 130, 52],
+      [179, 92, 117],
+      [168, 140, 94],
+      [110, 168, 79],
+    ],
+    dotBase: [79, 130, 52],
+    dotHighlight: [179, 92, 117],
+    auroraColors: [
+      [110, 168, 79],
+      [217, 132, 155],
+      [168, 140, 94],
+      [79, 130, 52],
+    ],
+    nodeColor: [79, 130, 52],
+    nodeHighlight: [179, 92, 117],
+    ripplePrimary: [79, 130, 52],
+    rippleSecondary: [179, 92, 117],
     baseAlpha: 0.9,
   },
 };
@@ -1404,6 +2064,411 @@ function drawRipples(
   }
 }
 
+function drawTopography(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  t: number,
+  palette: ThemePalette,
+  gain: number,
+  compact: boolean,
+  pointer?: PointerState
+): void {
+  const rings = compact ? 7 : 12;
+  const cx = width * 0.5 + (pointer?.active ? (pointer.nx - 0.5) * width * 0.08 : 0);
+  const cy = height * 0.5 + (pointer?.active ? (pointer.ny - 0.5) * height * 0.08 : 0);
+  const baseRadius = Math.min(width, height) * (compact ? 0.14 : 0.085);
+  const step = Math.max(width, height) * (compact ? 0.095 : 0.075);
+  const segments = compact ? 42 : 76;
+
+  ctx.save();
+  for (let i = 0; i < rings; i += 1) {
+    const color = palette.waveColors[i % palette.waveColors.length];
+    const rBase = baseRadius + i * step;
+    const phase = t * (0.28 + (i % 3) * 0.08) + i * 0.55;
+    ctx.beginPath();
+    for (let s = 0; s <= segments; s += 1) {
+      const a = (s / segments) * Math.PI * 2;
+      const wobble =
+        Math.sin(a * 3 + phase) * 0.12 +
+        Math.cos(a * 2 - phase * 0.7 + i * 0.4) * 0.08 +
+        Math.sin(a * 5 + phase * 0.4) * 0.035;
+      const r = rBase * (1 + wobble);
+      const px = cx + Math.cos(a) * r * (width > height ? 1.18 : 1);
+      const py = cy + Math.sin(a) * r * (height > width ? 1.18 : 0.92);
+      if (s === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    const alpha = Math.max(0.05, (0.24 - i * 0.011) * gain);
+    ctx.strokeStyle = rgba(color, alpha);
+    ctx.lineWidth = i % 3 === 0 ? (compact ? 1.4 : 1.7) : compact ? 0.9 : 1.1;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawNebula(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  t: number,
+  palette: ThemePalette,
+  gain: number,
+  compact: boolean,
+  pointer?: PointerState
+): void {
+  const clouds = compact ? 5 : 8;
+  const pxOff = pointer?.active ? (pointer.nx - 0.5) * 34 : 0;
+  const pyOff = pointer?.active ? (pointer.ny - 0.5) * 26 : 0;
+
+  ctx.save();
+  for (let i = 0; i < clouds; i += 1) {
+    const color = palette.orbs[i % palette.orbs.length];
+    const seed = i * 1.73;
+    const x =
+      width * (0.2 + ((i * 0.27) % 0.7) + Math.sin(t * 0.17 + seed) * 0.12) +
+      pxOff * ((i % 3) * 0.3 + 0.3);
+    const y =
+      height * (0.22 + ((i * 0.33) % 0.6) + Math.cos(t * 0.14 + seed * 1.3) * 0.11) +
+      pyOff * ((i % 3) * 0.25 + 0.25);
+    const r = Math.min(width, height) * (compact ? 0.58 : 0.42 + (i % 3) * 0.11);
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, rgba(color, 0.24 * gain));
+    grad.addColorStop(0.45, rgba(color, 0.1 * gain));
+    grad.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const stars = compact ? 18 : 54;
+  for (let s = 0; s < stars; s += 1) {
+    const sx = ((Math.sin(s * 127.1) * 43758.5453) % 1 + 1) % 1;
+    const sy = ((Math.sin(s * 311.7) * 43758.5453) % 1 + 1) % 1;
+    const twinkle = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * (1.2 + (s % 5) * 0.35) + s * 2.1));
+    const color = s % 3 === 0 ? palette.dotHighlight : palette.dotBase;
+    ctx.fillStyle = rgba(color, twinkle * 0.52 * gain);
+    ctx.beginPath();
+    ctx.arc(sx * width, sy * height, compact ? 1 : (s % 4 === 0 ? 1.8 : 1.1), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawCaustics(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  t: number,
+  palette: ThemePalette,
+  gain: number,
+  compact: boolean,
+  pointer?: PointerState
+): void {
+  const bands = compact ? 6 : 11;
+  const pShift = pointer?.active ? (pointer.ny - 0.5) * 0.16 : 0;
+  ctx.save();
+  for (let b = 0; b < bands; b += 1) {
+    const color = palette.auroraColors[b % palette.auroraColors.length];
+    const yBase = ((b + 0.5) / bands + pShift * ((b % 2) * 0.6 - 0.3)) * height;
+    const phase = t * (0.42 + (b % 4) * 0.08) + b * 0.9;
+    ctx.beginPath();
+    const step = compact ? 12 : 20;
+    for (let x = -step; x <= width + step; x += step) {
+      const nx = x / Math.max(1, width);
+      const wave =
+        Math.sin(nx * 5.2 + phase) * height * 0.065 +
+        Math.cos(nx * 9.6 - phase * 1.15 + b) * height * 0.032 +
+        Math.sin(nx * 14 + phase * 0.6) * height * 0.015;
+      const y = yBase + wave;
+      if (x === -step) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = rgba(color, (0.15 + (b % 3) * 0.05) * gain);
+    ctx.lineWidth = compact ? 3 : 6 + (b % 3) * 3;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    ctx.strokeStyle = rgba(palette.dotHighlight, 0.08 * gain);
+    ctx.lineWidth = compact ? 0.9 : 1.2;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawFireflies(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  t: number,
+  palette: ThemePalette,
+  gain: number,
+  compact: boolean,
+  pointer?: PointerState
+): void {
+  const count = compact ? 16 : 38;
+  ctx.save();
+  for (let i = 0; i < count; i += 1) {
+    const rx = ((Math.sin(i * 93.7) * 29431.73) % 1 + 1) % 1;
+    const ry = ((Math.sin(i * 217.3) * 18432.19) % 1 + 1) % 1;
+    let x = ((rx + Math.sin(t * (0.2 + (i % 5) * 0.04) + i * 1.7) * 0.14) % 1 + 1) % 1 * width;
+    let y = ((ry + Math.cos(t * (0.18 + (i % 4) * 0.05) + i * 2.3) * 0.12) % 1 + 1) % 1 * height;
+    let boost = 0;
+    if (pointer?.active) {
+      const dx = x - pointer.nx * width;
+      const dy = y - pointer.ny * height;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 180) {
+        boost = (1 - dist / 180) * 0.65;
+        x += (dx / Math.max(1, dist)) * boost * 18;
+        y += (dy / Math.max(1, dist)) * boost * 18;
+      }
+    }
+    const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * (1.1 + (i % 6) * 0.28) + i * 1.4));
+    const color = i % 3 === 0 ? palette.rippleSecondary : i % 2 === 0 ? palette.dotHighlight : palette.auroraColors[i % palette.auroraColors.length];
+    const haloR = (compact ? 10 : 18 + (i % 4) * 7) * (0.85 + boost * 0.5);
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, haloR);
+    grad.addColorStop(0, rgba(color, (0.42 + boost * 0.3) * pulse * gain));
+    grad.addColorStop(0.4, rgba(color, (0.14 + boost * 0.1) * pulse * gain));
+    grad.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, haloR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(palette.dotHighlight, Math.min(1, (0.72 + boost * 0.28) * pulse * gain));
+    ctx.beginPath();
+    ctx.arc(x, y, compact ? 1.4 : 2.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawRibbons(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  t: number,
+  palette: ThemePalette,
+  gain: number,
+  compact: boolean,
+  pointer?: PointerState
+): void {
+  const ribbons = compact ? 3 : 5;
+  const pBias = pointer?.active ? (pointer.ny - 0.5) * height * 0.12 : 0;
+  ctx.save();
+  for (let r = 0; r < ribbons; r += 1) {
+    const c1 = palette.waveColors[r % palette.waveColors.length];
+    const c2 = palette.waveColors[(r + 1) % palette.waveColors.length];
+    const c3 = palette.auroraColors[(r + 2) % palette.auroraColors.length];
+    const yMid = height * (0.25 + (r / Math.max(1, ribbons - 1)) * 0.5) + pBias * (r % 2 === 0 ? 1 : -0.7);
+    const thickness = height * (compact ? 0.18 : 0.13 + (r % 3) * 0.03);
+    const phase = t * (0.32 + r * 0.06) + r * 1.3;
+    const step = compact ? 10 : 18;
+
+    const grad = ctx.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, rgba(c1, 0.22 * gain));
+    grad.addColorStop(0.5, rgba(c2, 0.2 * gain));
+    grad.addColorStop(1, rgba(c3, 0.22 * gain));
+
+    ctx.beginPath();
+    for (let x = -step; x <= width + step; x += step) {
+      const nx = x / Math.max(1, width);
+      const yTop =
+        yMid -
+        thickness * 0.5 +
+        Math.sin(nx * 4.2 + phase) * height * 0.09 +
+        Math.cos(nx * 2.4 - phase * 0.7) * height * 0.05;
+      if (x === -step) ctx.moveTo(x, yTop);
+      else ctx.lineTo(x, yTop);
+    }
+    for (let x = width + step; x >= -step; x -= step) {
+      const nx = x / Math.max(1, width);
+      const yBot =
+        yMid +
+        thickness * 0.5 +
+        Math.sin(nx * 4.2 + phase + 0.55) * height * 0.09 +
+        Math.cos(nx * 2.4 - phase * 0.7 + 0.4) * height * 0.05;
+      ctx.lineTo(x, yBot);
+    }
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.strokeStyle = rgba(c2, 0.2 * gain);
+    ctx.lineWidth = compact ? 0.8 : 1.1;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawIsogrid(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  t: number,
+  palette: ThemePalette,
+  gain: number,
+  compact: boolean,
+  pointer?: PointerState
+): void {
+  const dx = compact ? 28 : 54;
+  const dy = dx * 0.577;
+  const cols = Math.ceil(width / dx) + 2;
+  const rows = Math.ceil(height / dy) + 2;
+
+  ctx.save();
+  for (let r = 0; r < rows; r += 1) {
+    const offset = r % 2 === 0 ? 0 : dx * 0.5;
+    for (let c = 0; c < cols; c += 1) {
+      const x = c * dx + offset - dx * 0.5;
+      const y = r * dy - dy * 0.5;
+      const wave = 0.5 + 0.5 * Math.sin(t * 0.9 + (c * 0.45 + r * 0.35));
+      let ptrBoost = 0;
+      if (pointer?.active) {
+        const d = Math.hypot(x - pointer.nx * width, y - pointer.ny * height);
+        if (d < 170) ptrBoost = 1 - d / 170;
+      }
+      const alpha = (0.05 + wave * 0.07 + ptrBoost * 0.22) * gain;
+      const color = ptrBoost > 0.3 ? palette.dotHighlight : palette.waveColors[(r + c) % palette.waveColors.length];
+      ctx.strokeStyle = rgba(color, alpha);
+      ctx.lineWidth = ptrBoost > 0.3 ? 1.3 : 0.85;
+      ctx.beginPath();
+      ctx.moveTo(x, y - dy);
+      ctx.lineTo(x + dx * 0.5, y);
+      ctx.lineTo(x, y + dy);
+      ctx.lineTo(x - dx * 0.5, y);
+      ctx.closePath();
+      ctx.stroke();
+
+      if (wave > 0.88 || ptrBoost > 0.45) {
+        ctx.fillStyle = rgba(palette.dotHighlight, (0.28 + ptrBoost * 0.4) * gain);
+        ctx.beginPath();
+        ctx.arc(x, y - dy, compact ? 1.2 : 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+function drawRaindrops(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  t: number,
+  palette: ThemePalette,
+  gain: number,
+  compact: boolean,
+  pointer?: PointerState
+): void {
+  const count = compact ? 14 : 30;
+  ctx.save();
+  for (let i = 0; i < count; i += 1) {
+    const seedX = ((Math.sin(i * 67.3) * 41231.17) % 1 + 1) % 1;
+    const seedY = ((Math.sin(i * 159.1) * 19283.41) % 1 + 1) % 1;
+    const speed = 0.045 + (i % 5) * 0.018;
+    const r = compact ? 6 + (i % 4) * 4 : 14 + (i % 5) * 11;
+    let x = seedX * width + Math.sin(t * 0.45 + i * 1.9) * (compact ? 6 : 16);
+    if (pointer?.active) {
+      x += (pointer.nx - 0.5) * (8 + (i % 3) * 10);
+    }
+    const y = (((seedY + t * speed) % 1.24) - 0.12) * height;
+    const color = palette.orbs[i % palette.orbs.length];
+
+    const grad = ctx.createRadialGradient(x - r * 0.25, y - r * 0.25, r * 0.1, x, y, r);
+    grad.addColorStop(0, rgba(palette.circleStroke, 0.26 * gain));
+    grad.addColorStop(0.55, rgba(color, 0.16 * gain));
+    grad.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = rgba(palette.circleStroke, 0.12 * gain);
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.arc(x, y, r * 0.86, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawOrbits(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  t: number,
+  palette: ThemePalette,
+  gain: number,
+  compact: boolean,
+  pointer?: PointerState
+): void {
+  const cx = width * 0.5 + (pointer?.active ? (pointer.nx - 0.5) * width * 0.06 : 0);
+  const cy = height * 0.5 + (pointer?.active ? (pointer.ny - 0.5) * height * 0.06 : 0);
+  const maxR = Math.min(width, height) * (compact ? 0.58 : 0.48);
+  const orbitSpecs = compact
+    ? [
+        { rx: 0.48, ry: 0.22, tilt: -0.35, speed: 0.55 },
+        { rx: 0.72, ry: 0.3, tilt: 0.45, speed: -0.38 },
+        { rx: 0.94, ry: 0.42, tilt: 0.08, speed: 0.28 },
+      ]
+    : [
+        { rx: 0.34, ry: 0.14, tilt: -0.45, speed: 0.62 },
+        { rx: 0.52, ry: 0.22, tilt: 0.38, speed: -0.42 },
+        { rx: 0.72, ry: 0.3, tilt: -0.18, speed: 0.31 },
+        { rx: 0.92, ry: 0.38, tilt: 0.58, speed: -0.22 },
+        { rx: 1.08, ry: 0.44, tilt: 0.06, speed: 0.16 },
+      ];
+
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  // Subtle central core
+  const coreR = compact ? 5 : 9;
+  const coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, coreR * 3.5);
+  coreGrad.addColorStop(0, rgba(palette.dotHighlight, 0.32 * gain));
+  coreGrad.addColorStop(1, rgba(palette.ringPrimary, 0));
+  ctx.fillStyle = coreGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, coreR * 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (let i = 0; i < orbitSpecs.length; i += 1) {
+    const spec = orbitSpecs[i];
+    const rx = maxR * spec.rx;
+    const ry = maxR * spec.ry;
+    const color = palette.waveColors[i % palette.waveColors.length];
+    ctx.save();
+    ctx.rotate(spec.tilt + Math.sin(t * 0.12 + i) * 0.06);
+    ctx.strokeStyle = rgba(color, (0.18 + (i % 2) * 0.07) * gain);
+    ctx.lineWidth = compact ? 0.9 : 1.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const angle = t * spec.speed + i * 1.65;
+    const nx = Math.cos(angle) * rx;
+    const ny = Math.sin(angle) * ry;
+    const nodeGlow = ctx.createRadialGradient(nx, ny, 0, nx, ny, compact ? 7 : 13);
+    nodeGlow.addColorStop(0, rgba(palette.dotHighlight, 0.52 * gain));
+    nodeGlow.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = nodeGlow;
+    ctx.beginPath();
+    ctx.arc(nx, ny, compact ? 7 : 13, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(palette.dotHighlight, 0.85 * gain);
+    ctx.beginPath();
+    ctx.arc(nx, ny, compact ? 1.8 : 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 export function drawBackgroundFrame(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -1450,6 +2515,30 @@ export function drawBackgroundFrame(
       break;
     case 'ripples':
       drawRipples(ctx, width, height, elapsedSeconds, palette, gain, compact, options.ripples);
+      break;
+    case 'topography':
+      drawTopography(ctx, width, height, elapsedSeconds, palette, gain, compact, options.pointer);
+      break;
+    case 'nebula':
+      drawNebula(ctx, width, height, elapsedSeconds, palette, gain, compact, options.pointer);
+      break;
+    case 'caustics':
+      drawCaustics(ctx, width, height, elapsedSeconds, palette, gain, compact, options.pointer);
+      break;
+    case 'fireflies':
+      drawFireflies(ctx, width, height, elapsedSeconds, palette, gain, compact, options.pointer);
+      break;
+    case 'ribbons':
+      drawRibbons(ctx, width, height, elapsedSeconds, palette, gain, compact, options.pointer);
+      break;
+    case 'isogrid':
+      drawIsogrid(ctx, width, height, elapsedSeconds, palette, gain, compact, options.pointer);
+      break;
+    case 'raindrops':
+      drawRaindrops(ctx, width, height, elapsedSeconds, palette, gain, compact, options.pointer);
+      break;
+    case 'orbits':
+      drawOrbits(ctx, width, height, elapsedSeconds, palette, gain, compact, options.pointer);
       break;
   }
 }

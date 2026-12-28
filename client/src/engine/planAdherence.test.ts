@@ -742,8 +742,8 @@ test('8. traceRequirementParts classifies short style/format requirements as sty
   assert.ok(lines.some((l) => l.includes('not word-checked (style or format)')));
 });
 
-test('9. ENGINE_RULES_VERSION is 17', () => {
-  assert.equal(ENGINE_RULES_VERSION, 17);
+test('9. ENGINE_RULES_VERSION is 18', () => {
+  assert.equal(ENGINE_RULES_VERSION, 18);
 });
 
 test('10. War tactics run fixes: description fallback, missing text error, exit wording, word-boundary truncation, and coverage_check export', () => {

@@ -842,6 +842,6 @@ test('7. checkHedging counts known phrases, enforces 10/1000 threshold, renders 
   assert.ok(html.includes('notice-warn'));
 });
 
-test('8. ENGINE_RULES_VERSION is 17', () => {
-  assert.equal(ENGINE_RULES_VERSION, 17);
+test('8. ENGINE_RULES_VERSION is 18', () => {
+  assert.equal(ENGINE_RULES_VERSION, 18);
 });

@@ -1668,6 +1668,45 @@ export interface AttributionSourceHint {
   title?: string | null;
   url?: string | null;
   domain?: string | null;
+  provider?: string | null;
+  action?: string | null;
+}
+
+const DATA_REQUIREMENT_PART_RE =
+  /\b(?:data|figures|statistics|numbers|rates|trends|annual|year-by-year|quantify|quantitative|compile\s+data|measure)\b/i;
+
+const FALLBACK_SEARCH_PROVIDERS = new Set(['wikipedia', 'duckduckgo']);
+
+export function isFallbackSearchProvider(provider: string | null | undefined): boolean {
+  if (!provider) return false;
+  return FALLBACK_SEARCH_PROVIDERS.has(provider.trim().toLowerCase());
+}
+
+/**
+ * Returns true when a requirement part asks for quantitative/data-heavy evidence.
+ */
+export function isDataRequirementPart(text: string): boolean {
+  if (!text || !text.trim()) return false;
+  return DATA_REQUIREMENT_PART_RE.test(text);
+}
+
+function shortenDataPartLabel(label: string, maxLen = 60): string {
+  const compact = label.replace(/\s+/g, ' ').trim();
+  if (compact.length <= maxLen) return compact;
+  return `${compact.slice(0, maxLen - 3).trimEnd()}...`;
+}
+
+export function formatSearchBackendLine(
+  backend: NonNullable<FinalOutputAutoChecks['search_backend']>
+): string {
+  return backend.limited ? `${backend.provider} (limited)` : backend.provider;
+}
+
+export function formatDataRequirementWarningLine(
+  warning: NonNullable<FinalOutputAutoChecks['data_requirement_warnings']>[number]
+): string {
+  const suffix = warning.no_pages_fetched ? ' (no pages were fetched)' : '';
+  return `Data requirement may be unmet: ${warning.label}: only ${warning.figure_count} figure(s) in the text${suffix}`;
 }
 
 const TITLE_STOPWORDS = new Set([
@@ -1746,6 +1785,7 @@ export interface ComputeAutoChecksOptions {
   expandedSections?: readonly ExpandedSectionRecord[] | null;
   researchSources?: readonly AttributionSourceHint[] | null;
   verifiedClaims?: readonly VerifiedClaimAuditItem[] | null;
+  researchEnabled?: boolean;
 }
 
 /**
@@ -1820,6 +1860,42 @@ export function computeFinalOutputAutoChecks(
         ? [...record.source.expanded_sections.architecture]
         : undefined;
 
+  const rawRunSources = (options.researchSources ?? record.source.research_sources ?? []) as readonly AttributionSourceHint[];
+  const providerList = Array.from(
+    new Set(
+      rawRunSources
+        .map((s) => (typeof s.provider === 'string' ? s.provider.trim().toLowerCase() : ''))
+        .filter((p) => p.length > 0 && p !== 'none' && p !== 'error' && p !== 'fetch')
+    )
+  );
+  const search_backend =
+    providerList.length > 0 && providerList.every((p) => isFallbackSearchProvider(p))
+      ? { provider: providerList[0], limited: true }
+      : undefined;
+
+  const rawReqParts = approvedReq ? listRequirementParts(approvedReq) : [];
+  const dataReqParts = rawReqParts
+    .map((text, idx) => ({ id: `R${idx + 1}`, text }))
+    .filter((p) => isDataRequirementPart(p.text));
+  let data_requirement_warnings: FinalOutputAutoChecks['data_requirement_warnings'];
+  if (dataReqParts.length > 0) {
+    const figureCandidates = scanClaimCandidates(bodyText, { max: 200 }).filter(
+      (c) => c.kind === 'figure' || c.kind === 'year' || c.kind === 'percentage'
+    );
+    const figureCount = figureCandidates.length;
+    if (figureCount < 3) {
+      const researchWasOn = Boolean(options.researchEnabled);
+      const anyPageFetched = rawRunSources.some((s) => s.action === 'fetch_page');
+      const noPagesFetched = researchWasOn && !anyPageFetched;
+      data_requirement_warnings = dataReqParts.map((p) => ({
+        part_id: p.id,
+        label: shortenDataPartLabel(p.text),
+        figure_count: figureCount,
+        ...(noPagesFetched ? { no_pages_fetched: true } : {}),
+      }));
+    }
+  }
+
   return {
     generated_at: now,
     length,
@@ -1835,6 +1911,10 @@ export function computeFinalOutputAutoChecks(
         }
       : {}),
     ...(source_attribution_examples ? { source_attribution_examples } : {}),
+    ...(search_backend ? { search_backend } : {}),
+    ...(data_requirement_warnings && data_requirement_warnings.length > 0
+      ? { data_requirement_warnings }
+      : {}),
     ...(waived_lenses && waived_lenses.length > 0 ? { waived_lenses } : {}),
     ...(sections && sections.length > 0 ? { sections } : {}),
     ...(spoken ? { spoken } : {}),
@@ -1955,6 +2035,12 @@ export function formatAutoChecksLines(autoChecks: FinalOutputAutoChecks): string
             (excerpt) => `  - Verify: "${excerpt}"`
           ),
         ]
+      : []),
+    ...(autoChecks.search_backend
+      ? [`Search backend: ${formatSearchBackendLine(autoChecks.search_backend)}`]
+      : []),
+    ...(autoChecks.data_requirement_warnings && autoChecks.data_requirement_warnings.length > 0
+      ? autoChecks.data_requirement_warnings.map((w) => formatDataRequirementWarningLine(w))
       : []),
     `Ledger ids: ${autoChecks.ids.removed} removed, ${autoChecks.ids.remaining} remaining in text`,
     `Requirement parts: ${trace.found} of ${trace.checked} parts found in the text`,

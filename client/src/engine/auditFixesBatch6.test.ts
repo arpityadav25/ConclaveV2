@@ -814,7 +814,7 @@ test('8. Final output and claims audit persist tokens, getProjectTokenTotals agg
   assert.match(collabSrc, /formatProjectTokensLine\(projectTokenTotals\)/);
 });
 
-// 9. ENGINE_RULES_VERSION is 17
-test('9. ENGINE_RULES_VERSION is 17', () => {
-  assert.equal(ENGINE_RULES_VERSION, 17);
+// 9. ENGINE_RULES_VERSION is 18
+test('9. ENGINE_RULES_VERSION is 18', () => {
+  assert.equal(ENGINE_RULES_VERSION, 18);
 });

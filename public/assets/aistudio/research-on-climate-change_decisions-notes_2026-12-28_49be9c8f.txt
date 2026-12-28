@@ -1,0 +1,94 @@
+RESEARCH ON CLIMATE CHANGE - DECISIONS & NOTES
+==============================================
+
+Exported: 2026-12-28
+Items: 10
+Engine rules: v17
+
+CONCERNS (4)
+------------
+
+O-001 | resolved | priority: high | R1->R2 | by Skeptic
+The proposal assumes that ISFR biennial data and Global Forest Watch metrics can be seamlessly synthesized without addressing their fundamentally conflicting definitions of 'forest' and 'tree cover'.
+  Target: P-001
+  Why: Global Forest Watch measures canopy cover loss regardless of legal status or tree type (including commercial plantations and oil palm), whereas the Forest Survey of India (ISFR) uses a canopy density threshold over legally notified forest lands plus Tree Cover Outside Forests (TOF), leading to widely divergent net change narratives.
+  Suggested fix: Modify the proposal to explicitly require a dedicated methodology subsection in the brief that contrasts GFW's pixel-based tree cover loss with ISFR's legal/biennial canopy definitions.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R2 updated (open): withdrawal ignored: not raised by Fact-checker
+  - R2 updated (resolved): Resolved by accepted proposal NEW-P1 mandating the methodology comparison subsection.
+
+O-002 | resolved | priority: high | R6->R8 | by Skeptic
+Implicit assumption that a single standardized dataset exists for both natural forest loss and commercial plantation replacement over the last decade in India. In practice, disparate definitions between Global Forest Watch (tree cover loss based on canopy height) and the Forest Survey of India (India State of Forest Report biannual assessments) use different metrics and time intervals, risking incompatible comparisons in a 1,000-word brief.
+  Why: Global Forest Watch measures annual tree cover loss via remote sensing, whereas the India State of Forest Report (ISFR) is published biennially by the Forest Survey of India with different categorization criteria for plantations versus natural forests.
+  Suggested fix: Explicitly define the data sources being reconciled in the brief's methodology section and acknowledge metric discrepancies rather than assuming direct comparability.
+  History:
+  - R6 created (open): Created by Skeptic in round 6
+  - R7 updated (open): withdrawal ignored: not raised by Researcher
+  - R8 updated (open): withdrawal ignored: not raised by Researcher
+  - R8 updated (resolved): Resolved by accepted proposal NEW-P1 addressing dataset reconciliation.
+
+O-003 | resolved | priority: high | R6->R8 | by Fact-checker
+The project plan assumes that a clean, unambiguous distinction between 'natural forests' and 'commercial plantations' over the last decade is consistently defined and reported across primary Indian forestry datasets (such as the India State of Forest Report) and global sources (like Global Forest Watch). In practice, definitions of 'forest cover' and 'tree cover' often conflate commercial monoculture plantations with natural dense forests, introducing a critical validity failure for an academic brief.
+  Why: Global Forest Watch defines tree cover broadly based on canopy height (>5m) without distinguishing natural forests from plantations, while national reports use varying canopy density classifications (Very Dense, Moderately Dense, Open Forest) that group commercial timber or orchards under forest cover.
+  Suggested fix: Explicitly acknowledge data definitions and discrepancies in the research brief's methodology section, clarifying how natural forests versus commercial plantations are differentiated or where reporting overlaps.
+  History:
+  - R6 created (open): Created by Fact-checker in round 6
+  - R7 updated (open): withdrawal ignored: not raised by Researcher
+  - R8 updated (open): withdrawal ignored: not raised by Researcher
+  - R8 updated (open): withdrawal ignored: not raised by Skeptic
+  - R8 updated (resolved): Resolved by accepted proposal NEW-P1 addressing definition and classification concerns.
+
+O-004 | resolved | priority: medium | R6->R8 | by Fact-checker
+Pre-mortem risk: The plan could fail due to a lack of temporally consistent annual metrics over the past decade. Official national assessments in India (like the India State of Forest Report) are published biennially (every two years), meaning annual loss and replacement data for every single year of the last decade relies on interpolation or disparate third-party datasets (e.g., Global Forest Watch) which use different satellite methodologies and definitions.
+  Why: Forest Survey of India publishes the ISFR biennially, creating data gaps for non-publication years within a strict 10-year annual timeline.
+  Suggested fix: Revise the methodology to state that biennial official data points will be used alongside annualized satellite estimates from Global Forest Watch to address non-publication years.
+  History:
+  - R6 created (open): Created by Fact-checker in round 6
+  - R7 updated (open): withdrawal ignored: not raised by Researcher
+  - R8 updated (open): withdrawal ignored: not raised by Researcher
+  - R8 updated (open): withdrawal ignored: not raised by Skeptic
+  - R8 updated (resolved): Resolved by accepted proposal NEW-P1 addressing temporal gaps between biennial and annual data.
+
+SUGGESTIONS (6)
+---------------
+
+P-001 | accepted | R1->R3 | by Researcher
+Propose structuring the 1,000-word research brief around two core data streams: India State of Forest Report (ISFR) biennial assessments by the Forest Survey of India, and satellite-based monitoring from Global Forest Watch (GFW), explicitly separating natural forest cover from commercial plantations and tree cover outside forests (TOF).
+  History:
+  - R1 created (open): Created by Researcher in round 1
+  - R2 updated (revised): Revised by NEW-P1 incorporating the methodology contrast.
+  - R3 updated (accepted): All agents unanimously approved the finalized dual-stream structural proposal incorporating ISFR and GFW datasets with a dedicated methodology subsection.
+
+P-002 | accepted | R1 | by Skeptic
+Incorporate an explicit data limitations section in the 1,000-word brief addressing discrepancies between satellite monitoring (GFW) and official governmental reporting (ISFR) over the last decade.
+  History:
+  - R1 created (open): Created by Skeptic in round 1
+  - R1 updated (accepted): accepted: all agents agreed (round 1)
+
+P-003 | accepted | R2 | by Researcher
+Revise P-001 to mandate a dedicated methodology subsection within the 1,000-word research brief that explicitly contrasts GFW's pixel-based canopy cover loss with ISFR's legal and biennial canopy definitions.
+  History:
+  - R2 created (open): Created by Researcher in round 2
+  - R2 updated (accepted): Accepted by all agents to resolve O-001.
+
+P-004 | accepted | R4->R5 | by Orchestrator
+Plan coverage gaps: the accepted plan does not yet explicitly address: R7 (Timeframe restricted to the last decade)
+  History:
+  - R4 created (open): Added automatically from coverage check in round 4. Coverage gap part IDs: R7
+  - R5 updated (open): revision ignored: not raised by Researcher
+  - R5 updated (open): revision ignored: not raised by Fact-checker
+  - R5 updated (open): revision ignored: not raised by Skeptic
+  - R5 updated (accepted): Accepted by all agents to explicitly incorporate the ten-year timeframe constraint (R7) into the research brief plan.
+
+P-005 | accepted | R6->R7 | by Fact-checker
+Add a pre-mortem risk mitigation note regarding biennial versus annual data reporting limits in the research brief framework.
+  History:
+  - R6 created (open): Created by Fact-checker in round 6
+  - R7 updated (accepted): Accepted unanimously by all agents in Round 7.
+
+P-006 | accepted | R8 | by Researcher
+Incorporate a dedicated methodology note in the research brief outlining the integration of biennial ISFR reports with annual GFW remote-sensing metrics, explicitly addressing canopy height versus density definitions and dataset reconciliation.
+  History:
+  - R8 created (open): Created by Researcher in round 8
+  - R8 updated (accepted): accepted: all agents agreed (round 8)

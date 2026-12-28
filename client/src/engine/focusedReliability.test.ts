@@ -480,6 +480,6 @@ test('6. claimsScan, source policies, and Automatic checks handle institution at
   );
 });
 
-test('7. ENGINE_RULES_VERSION is 17', () => {
-  assert.equal(ENGINE_RULES_VERSION, 17);
+test('7. ENGINE_RULES_VERSION is 18', () => {
+  assert.equal(ENGINE_RULES_VERSION, 18);
 });
