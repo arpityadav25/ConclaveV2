@@ -2641,7 +2641,9 @@ html[data-shimmer='off'] .brand-wordmark {
 }
 
 html[data-shimmer='off'] .btn-primary::after,
-html[data-shimmer='off'] .btn-primary::before {
+html[data-shimmer='off'] .btn-primary::before,
+html[data-shimmer='off'] .btn-success::after,
+html[data-shimmer='off'] .btn-danger::after {
   display: none !important;
 }
 
@@ -2817,23 +2819,13 @@ html[data-transitions='off'] .animate-msg-in {
 .btn-danger-outline,
 .btn-ghost {
   transition:
-    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    filter 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.btn-primary:active:not(:disabled),
-.btn-secondary:active:not(:disabled),
-.btn-soft:active:not(:disabled),
-.btn-success:active:not(:disabled),
-.btn-danger:active:not(:disabled),
-.btn-danger-outline:active:not(:disabled),
-.btn-ghost:active:not(:disabled) {
-  transform: scale(0.98);
+    background-color 190ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 190ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 190ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .btn-primary svg,
@@ -2849,19 +2841,23 @@ html[data-transitions='off'] .animate-msg-in {
 .btn-primary:hover:not(:disabled) svg,
 .btn-secondary:hover:not(:disabled) svg,
 .btn-soft:hover:not(:disabled) svg,
+.btn-success:hover:not(:disabled) svg,
+.btn-danger:hover:not(:disabled) svg,
+.btn-danger-outline:hover:not(:disabled) svg,
 .btn-ghost:hover:not(:disabled) svg {
   transform: scale(1.06);
 }
 
-.btn-primary {
+.btn-primary,
+.btn-success,
+.btn-danger {
   position: relative;
   overflow: hidden;
-  background: var(--accent);
-  color: var(--accent-ink);
-  border: 1px solid transparent;
 }
 
-.btn-primary::after {
+.btn-primary::after,
+.btn-success::after,
+.btn-danger::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -2872,18 +2868,26 @@ html[data-transitions='off'] .animate-msg-in {
     rgba(255, 255, 255, 0.24) 48%,
     transparent 74%
   );
-  transform: translateX(-120%) skewX(-18deg);
-  transition: transform 520ms cubic-bezier(0.16, 1, 0.3, 1);
+  transform: translate3d(-120%, 0, 0) skewX(-18deg);
+  transition: transform 580ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-primary:hover:not(:disabled)::after,
+.btn-success:hover:not(:disabled)::after,
+.btn-danger:hover:not(:disabled)::after {
+  transform: translate3d(130%, 0, 0) skewX(-18deg);
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: 1px solid transparent;
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
-  transform: translateY(-1px);
+  transform: translateY(-1.5px);
   box-shadow: 0 8px 20px -6px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-}
-
-.btn-primary:hover:not(:disabled)::after {
-  transform: translateX(130%) skewX(-18deg);
 }
 
 .btn-secondary {
@@ -2895,6 +2899,8 @@ html[data-transitions='off'] .animate-msg-in {
 .btn-secondary:hover:not(:disabled) {
   background: var(--glass-hover-bg);
   border-color: var(--focus-ring);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.16), inset 0 1px 0 var(--glass-highlight);
 }
 
 .btn-soft {
@@ -2906,6 +2912,8 @@ html[data-transitions='off'] .animate-msg-in {
 .btn-soft:hover:not(:disabled) {
   background: var(--glass-active-bg);
   border-color: var(--focus-ring);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.16), inset 0 1px 0 var(--glass-highlight);
 }
 
 .btn-success {
@@ -2916,7 +2924,8 @@ html[data-transitions='off'] .animate-msg-in {
 
 .btn-success:hover:not(:disabled) {
   background: var(--ok-hover);
-  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.22);
+  transform: translateY(-1.5px);
+  box-shadow: 0 8px 20px -6px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 .btn-danger {
@@ -2927,7 +2936,8 @@ html[data-transitions='off'] .animate-msg-in {
 
 .btn-danger:hover:not(:disabled) {
   background: var(--danger-hover);
-  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.25);
+  transform: translateY(-1.5px);
+  box-shadow: 0 8px 20px -6px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
   .btn-danger-outline {
@@ -2939,6 +2949,8 @@ html[data-transitions='off'] .animate-msg-in {
   .btn-danger-outline:hover:not(:disabled) {
     background: color-mix(in srgb, var(--danger-bg) 22%, transparent);
     border-color: var(--danger-text);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.16), inset 0 1px 0 var(--glass-highlight);
   }
 
   .btn-ghost {
@@ -2948,6 +2960,166 @@ html[data-transitions='off'] .animate-msg-in {
   .btn-ghost:hover:not(:disabled) {
     background: var(--glass-hover-bg);
     color: var(--text-primary);
+  }
+
+  /* Keep segmented/pill tabs and radio controls steady on hover */
+  :is(.btn-primary, .btn-secondary, .btn-soft, .btn-success, .btn-danger, .btn-danger-outline):is([role='tab'], [role='radio']):hover:not(:disabled) {
+    transform: none;
+  }
+
+  /* Press feedback declared after :hover so clicks compress reliably on desktop */
+  .btn-primary:active:not(:disabled),
+  .btn-secondary:active:not(:disabled),
+  .btn-soft:active:not(:disabled),
+  .btn-success:active:not(:disabled),
+  .btn-danger:active:not(:disabled),
+  .btn-danger-outline:active:not(:disabled),
+  .btn-ghost:active:not(:disabled) {
+    transform: scale(0.98);
+    transition-duration: 90ms;
+  }
+
+  /* Modern frosted pill dark/light theme switch */
+  .theme-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    width: 60px;
+    height: 32px;
+    padding: 0;
+    border-radius: 9999px;
+    border: 1px solid var(--glass-border-strong);
+    background: color-mix(in srgb, var(--glass-inset-bg) 82%, var(--glass-input-bg));
+    box-shadow:
+      inset 0 2px 5px rgba(0, 0, 0, 0.14),
+      inset 0 1px 1px rgba(0, 0, 0, 0.08),
+      0 1px 0 var(--glass-highlight);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition:
+      background-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .dark .theme-switch {
+    background: color-mix(in srgb, var(--glass-inset-bg) 92%, #000 12%);
+    box-shadow:
+      inset 0 2px 6px rgba(0, 0, 0, 0.42),
+      inset 0 1px 1px rgba(0, 0, 0, 0.28),
+      0 1px 0 var(--glass-highlight);
+  }
+
+  .theme-switch:hover {
+    border-color: var(--focus-ring);
+  }
+
+  .theme-switch:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .theme-switch-thumb {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 24px;
+    height: 24px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, #ffffff 94%, var(--glass-tint-strong));
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    box-shadow:
+      0 2px 6px -1px rgba(0, 0, 0, 0.22),
+      0 1px 2px rgba(0, 0, 0, 0.12),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    transform: translate3d(0, 0, 0);
+    transition:
+      transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+      width 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+  }
+
+  .dark .theme-switch-thumb {
+    background: color-mix(in srgb, var(--glass-bg-strong) 88%, var(--text-primary) 12%);
+    border-color: color-mix(in srgb, var(--text-primary) 28%, transparent);
+    box-shadow:
+      0 2px 8px -1px rgba(0, 0, 0, 0.5),
+      0 1px 2px rgba(0, 0, 0, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  }
+
+  .theme-switch[data-theme-state='dark'] .theme-switch-thumb {
+    transform: translate3d(28px, 0, 0);
+  }
+
+  /* Subtle tactile stretch while pressing the switch */
+  .theme-switch:active .theme-switch-thumb {
+    width: 27px;
+  }
+
+  .theme-switch[data-theme-state='dark']:active .theme-switch-thumb {
+    transform: translate3d(25px, 0, 0);
+  }
+
+  .theme-switch-slot {
+    position: absolute;
+    top: 3px;
+    width: 24px;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    transition:
+      color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .theme-switch-sun {
+    left: 3px;
+  }
+
+  .theme-switch-moon {
+    right: 3px;
+  }
+
+  /* Light mode active state: sun crisp inside thumb, moon muted on track */
+  .theme-switch[data-theme-state='light'] .theme-switch-sun {
+    color: var(--text-accent);
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+
+  .theme-switch[data-theme-state='light'] .theme-switch-moon {
+    color: var(--text-muted);
+    opacity: 0.58;
+    transform: scale(0.92) rotate(-14deg);
+  }
+
+  .theme-switch[data-theme-state='light']:hover .theme-switch-moon {
+    opacity: 0.85;
+  }
+
+  /* Dark mode active state: moon crisp inside thumb, sun muted on track */
+  .theme-switch[data-theme-state='dark'] .theme-switch-moon {
+    color: var(--text-primary);
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+
+  .theme-switch[data-theme-state='dark'] .theme-switch-sun {
+    color: var(--text-muted);
+    opacity: 0.52;
+    transform: scale(0.92) rotate(24deg);
+  }
+
+  .theme-switch[data-theme-state='dark']:hover .theme-switch-sun {
+    opacity: 0.85;
   }
 
   /* Interactive cards & panels (noticeable lift, border & shadow transitions, pressed state) */
@@ -2986,11 +3158,11 @@ html[data-transitions='off'] .animate-msg-in {
   .nav-item-3d {
     position: relative;
     transition:
-      transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
-      background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-      border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-      color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-      box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1);
+      transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 190ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 190ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 190ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .nav-item-3d:hover {
@@ -3627,7 +3799,8 @@ html[data-transitions='off'] .animate-msg-in {
   .live-dot::after,
   .typing-indicator > span,
   .progress-fill-active::after,
-  .conclave-orbit-3d > span {
+  .conclave-orbit-3d > span,
+  .btn-primary::before {
     animation: none !important;
   }
 
@@ -3650,7 +3823,9 @@ html[data-transitions='off'] .animate-msg-in {
   .btn-secondary,
   .btn-soft,
   .btn-success,
+  .btn-success::after,
   .btn-danger,
+  .btn-danger::after,
   .btn-danger-outline,
   .btn-ghost,
   .btn-primary svg,
@@ -3659,7 +3834,10 @@ html[data-transitions='off'] .animate-msg-in {
   .btn-success svg,
   .btn-danger svg,
   .btn-danger-outline svg,
-  .btn-ghost svg {
+  .btn-ghost svg,
+  .theme-switch,
+  .theme-switch-thumb,
+  .theme-switch-slot {
     transition-duration: 0.01ms !important;
   }
 
@@ -3670,15 +3848,23 @@ html[data-transitions='off'] .animate-msg-in {
   html:not([data-tilt='on']) .nav-item-3d:active,
   .btn-primary:hover:not(:disabled),
   .btn-primary:active:not(:disabled),
+  .btn-secondary:hover:not(:disabled),
   .btn-secondary:active:not(:disabled),
+  .btn-soft:hover:not(:disabled),
   .btn-soft:active:not(:disabled),
+  .btn-success:hover:not(:disabled),
   .btn-success:active:not(:disabled),
+  .btn-danger:hover:not(:disabled),
   .btn-danger:active:not(:disabled),
+  .btn-danger-outline:hover:not(:disabled),
   .btn-danger-outline:active:not(:disabled),
   .btn-ghost:active:not(:disabled),
   .btn-primary:hover:not(:disabled) svg,
   .btn-secondary:hover:not(:disabled) svg,
   .btn-soft:hover:not(:disabled) svg,
+  .btn-success:hover:not(:disabled) svg,
+  .btn-danger:hover:not(:disabled) svg,
+  .btn-danger-outline:hover:not(:disabled) svg,
   .btn-ghost:hover:not(:disabled) svg,
   button:hover:not(:disabled) svg.conclave-icon-comic,
   [data-icon-preview='comic']:hover svg.conclave-icon-comic,
@@ -3690,7 +3876,10 @@ html[data-transitions='off'] .animate-msg-in {
 
   html:not([data-tilt='on']) .tilt-3d::before,
   html:not([data-tilt='on']) .tilt-3d::after,
-  .btn-primary::after {
+  .btn-primary::before,
+  .btn-primary::after,
+  .btn-success::after,
+  .btn-danger::after {
     opacity: 0 !important;
   }
 }

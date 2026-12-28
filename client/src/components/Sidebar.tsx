@@ -422,16 +422,21 @@ export function Sidebar({
           </span>
           <button
             type="button"
+            role="switch"
+            aria-checked={theme === 'dark'}
             onClick={onToggleTheme}
             aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
             title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-            className="btn-secondary flex h-8 w-8 items-center justify-center rounded-xl"
+            data-theme-state={theme}
+            className="theme-switch"
           >
-            {theme === 'dark' ? (
-              <Sun key="sun" className="animate-theme-in h-3.5 w-3.5" />
-            ) : (
-              <Moon key="moon" className="animate-theme-in h-3.5 w-3.5" />
-            )}
+            <span className="theme-switch-thumb" aria-hidden="true" />
+            <span className="theme-switch-slot theme-switch-sun" aria-hidden="true">
+              <Sun className="h-3.5 w-3.5" />
+            </span>
+            <span className="theme-switch-slot theme-switch-moon" aria-hidden="true">
+              <Moon className="h-3.5 w-3.5" />
+            </span>
           </button>
         </div>
       </div>
