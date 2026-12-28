@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Send, Trash2, X } from '@/components/icons';
 import type {
   AgentRecord,
@@ -17,7 +17,7 @@ import {
   removeAgent,
   updateAgent,
 } from '@/agents';
-import { isAgentResearchAllowed } from '@/engine';
+import { isAgentResearchAllowed } from '@/engine/research';
 import {
   callModel,
   formatLocalResetTime,
@@ -28,9 +28,12 @@ import {
 } from '@/providers';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { TeamPresetsSection } from '@/components/TeamPresetsSection';
-import { SuggestTeamPanel } from '@/components/SuggestTeamPanel';
 import { LoadingBlock, LoadingButton } from '@/components/Loading';
 import { TiltCard } from '@/components/TiltCard';
+
+const SuggestTeamPanel = lazy(() =>
+  import('@/components/SuggestTeamPanel').then((m) => ({ default: m.SuggestTeamPanel }))
+);
 
 interface AgentsPageProps {
   project: ProjectRecord | null;
@@ -1029,13 +1032,15 @@ export function AgentsPage({
           presets={teamPresets}
           onRefresh={onRefresh}
         />
-        <SuggestTeamPanel
-          projectId={project.id}
-          tags={tags}
-          collabTestMode={collabTestMode}
-          hasOrchestratorModel={Boolean(orchestrator?.model_id)}
-          onApplied={onRefresh}
-        />
+        <Suspense fallback={null}>
+          <SuggestTeamPanel
+            projectId={project.id}
+            tags={tags}
+            collabTestMode={collabTestMode}
+            hasOrchestratorModel={Boolean(orchestrator?.model_id)}
+            onApplied={onRefresh}
+          />
+        </Suspense>
       </div>
 
       {/* Specialist Agent Slots */}

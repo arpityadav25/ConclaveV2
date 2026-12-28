@@ -1,5 +1,10 @@
 import { DEFAULT_AGENT_RULES, DEFAULT_ORCHESTRATOR_PROMPT } from '@seed/index';
 import {
+  getCollabTestMode,
+  isRequirementsLockedByRun,
+  setCollabTestMode,
+} from './runSettings';
+import {
   SETTING_KEYS,
   collabRunSettingKey,
   db,
@@ -545,14 +550,11 @@ async function resetDummyTestModelsIfPresent(): Promise<void> {
   });
 }
 
-export async function getCollabTestMode(): Promise<boolean> {
-  const val = await getSetting(SETTING_KEYS.COLLAB_TEST_MODE);
-  return val === 'true';
-}
-
-export async function setCollabTestMode(enabled: boolean): Promise<void> {
-  await setSetting(SETTING_KEYS.COLLAB_TEST_MODE, enabled ? 'true' : 'false');
-}
+export {
+  getCollabTestMode,
+  isRequirementsLockedByRun,
+  setCollabTestMode,
+};
 
 export async function getRunState(projectId: string): Promise<CollabRunRecord> {
   const raw = await getSetting(collabRunSettingKey(projectId));
@@ -564,11 +566,6 @@ export async function saveRunState(state: CollabRunRecord): Promise<void> {
     collabRunSettingKey(state.project_id),
     JSON.stringify({ ...withPersistedTicker(state), updated_at: Date.now() })
   );
-}
-
-export async function isRequirementsLockedByRun(projectId: string): Promise<boolean> {
-  const state = await getRunState(projectId);
-  return state.status === 'running' || state.status === 'paused';
 }
 
 export async function listRounds(projectId: string): Promise<RoundRecord[]> {

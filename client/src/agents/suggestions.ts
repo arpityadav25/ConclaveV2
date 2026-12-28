@@ -12,7 +12,7 @@ import { resolveContextWindow } from '@/engine/context';
 import { hasUsableFallbackModel } from '@/engine/failover';
 import { withProjectOperationLock } from '@/engine/locks';
 import { wrapUntrustedData } from '@/engine/untrusted';
-import { getCollabTestMode } from '@/engine/runner';
+import { getCollabTestMode } from '@/engine/runSettings';
 import { estimateTokens } from '@/orchestrator/context';
 import { formatRequirementsForContext } from '@/orchestrator/requirementsLogic';
 import { listRequirementsVersions } from '@/orchestrator/requirements';

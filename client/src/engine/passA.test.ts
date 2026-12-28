@@ -18,7 +18,6 @@ import {
   clampTickerLabel,
   clearProjectRunSnapshot,
   decideInterruptedRunRecovery,
-  deriveRunDisplayStatus,
   dismissCompletionBanner,
   formatElapsedShort,
   getProjectRunSnapshot,
@@ -32,6 +31,7 @@ import {
   subscribeToProjectRun,
   updateProjectRunSnapshot,
 } from './runStore.ts';
+import { deriveRunDisplayStatus } from './runStatus.ts';
 
 function makeRun(overrides: Partial<CollabRunRecord> = {}): CollabRunRecord {
   return {

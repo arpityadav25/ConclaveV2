@@ -280,8 +280,13 @@ export async function findAssignmentsForModel(modelId: string): Promise<ModelAss
   );
   if (primaryMatches.length === 0 && fallbackMatches.length === 0) return [];
 
-  const projects = await db.projects.toArray();
-  const projectNames = new Map(projects.map((p) => [p.id, p.name]));
+  const uniqueProjectIds = Array.from(
+    new Set([...primaryMatches, ...fallbackMatches].map((a) => a.project_id))
+  );
+  const projects = await db.projects.bulkGet(uniqueProjectIds);
+  const projectNames = new Map(
+    projects.filter((p): p is ProjectRecord => Boolean(p)).map((p) => [p.id, p.name])
+  );
 
   const refs: ModelAssignmentRef[] = primaryMatches.map((a) => ({
     agentId: a.id,

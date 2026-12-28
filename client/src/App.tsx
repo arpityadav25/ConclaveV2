@@ -22,14 +22,16 @@ import {
 import {
   getChatRetentionSetting,
   runAutoChatCleanup,
-} from '@/orchestrator';
+} from '@/orchestrator/retention';
 import {
-  cleanupProjectRunRuntime,
   getCollabTestMode,
   isRequirementsLockedByRun,
   setCollabTestMode,
-} from '@/engine/runner';
-import { subscribeToProjectRun } from '@/engine/runStore';
+} from '@/engine/runSettings';
+import {
+  clearProjectRunSnapshot,
+  subscribeToProjectRun,
+} from '@/engine/runStore';
 import { clearExpiredCooldowns, listModels } from '@/providers';
 import { listTags } from '@/tags';
 import { listTeamPresets } from '@/presets';
@@ -439,7 +441,8 @@ export function App() {
   }
 
   async function handleDeleteProject(projectId: string) {
-    cleanupProjectRunRuntime(projectId);
+    clearProjectRunSnapshot(projectId);
+    void import('@/engine/runner').then((m) => m.cleanupProjectRunRuntime(projectId));
     await deleteProject(projectId);
     await refreshWorkspace(null);
   }

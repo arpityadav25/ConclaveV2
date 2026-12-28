@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronRight, Download } from '@/components/icons';
 import type { LedgerItemRecord, MessageRecord, ResearchSourceRecord, RoundRecord } from '@/db/types';
 import { getRoundCoverageCheckLine } from '@/engine/focusedPass';
@@ -57,7 +57,10 @@ export function AgentDiscussionTab({
   expandedRawIds,
   onToggleRaw,
 }: AgentDiscussionTabProps) {
-  const roundByNumber = new Map<number, RoundRecord>(rounds.map((r) => [r.number, r]));
+  const roundByNumber = useMemo(
+    () => new Map<number, RoundRecord>(rounds.map((r) => [r.number, r])),
+    [rounds]
+  );
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(new Set());
@@ -65,7 +68,10 @@ export function AgentDiscussionTab({
   const prevCountRef = useRef(0);
   const nearBottomRef = useRef(true);
 
-  const totalMessageCount = groupedMessages.reduce((sum, g) => sum + g.items.length, 0);
+  const totalMessageCount = useMemo(
+    () => groupedMessages.reduce((sum, g) => sum + g.items.length, 0),
+    [groupedMessages]
+  );
   const isFiltered = discRoundFilter !== 'all' || discAgentFilter !== 'all';
   const toggleGroup = (key: string, currentlyOpen: boolean) => {
     if (currentlyOpen) {

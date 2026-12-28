@@ -64,6 +64,8 @@ export function SurfaceEffects({
     const layer = rippleLayerRef.current;
     if (!clickRipples || !layer || typeof window === 'undefined') return;
 
+    const activeTimers = new Set<number>();
+
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       const target = e.target instanceof Element ? e.target : null;
@@ -77,12 +79,14 @@ export function SurfaceEffects({
       const cleanup = () => {
         if (fallbackTimer !== null) {
           window.clearTimeout(fallbackTimer);
+          activeTimers.delete(fallbackTimer);
           fallbackTimer = null;
         }
         dot.remove();
       };
       dot.addEventListener('animationend', cleanup, { once: true });
       fallbackTimer = window.setTimeout(cleanup, 800);
+      activeTimers.add(fallbackTimer);
       layer.appendChild(dot);
 
       // Keep DOM bounded during rapid clicking
@@ -94,6 +98,10 @@ export function SurfaceEffects({
     window.addEventListener('pointerdown', onPointerDown, { passive: true });
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
+      for (const timer of activeTimers) {
+        window.clearTimeout(timer);
+      }
+      activeTimers.clear();
       layer.replaceChildren();
     };
   }, [clickRipples]);

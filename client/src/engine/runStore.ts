@@ -5,8 +5,6 @@ import type {
   FinalOutputRecord,
   MessageRecord,
 } from '../db/types.ts';
-import { deriveRunDisplayStatus } from './runStatus.ts';
-export { deriveRunDisplayStatus };
 
 export type CollabChangedStore =
   | 'run_state'

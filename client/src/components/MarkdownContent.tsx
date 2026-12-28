@@ -479,7 +479,11 @@ export interface MarkdownContentProps {
  * elements only (never dangerouslySetInnerHTML, no raw HTML tags, and only
  * http/https/mailto links).
  */
-export function MarkdownContent({ text, className = '', inline = false }: MarkdownContentProps) {
+export const MarkdownContent = React.memo(function MarkdownContent({
+  text,
+  className = '',
+  inline = false,
+}: MarkdownContentProps) {
   const clean = sanitizeModelOutput(text);
   if (!clean) return null;
 
@@ -618,4 +622,4 @@ export function MarkdownContent({ text, className = '', inline = false }: Markdo
       })}
     </div>
   );
-}
+});
