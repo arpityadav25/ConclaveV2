@@ -1097,7 +1097,7 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
                       idleIcon={<RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                       disabled={isFlagBusy || isCheckingDelete}
                       onClick={() => void handleRecheck(model)}
-                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                      className="btn-secondary inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1.5"
                     >
                       Re-check
                     </LoadingButton>
@@ -1109,7 +1109,7 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
                         setNewKeyInput('');
                         setReplaceError(null);
                       }}
-                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                      className="btn-secondary inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1.5"
                     >
                       <KeyRound className="h-3.5 w-3.5" />
                       <span>Replace key</span>
@@ -1122,7 +1122,7 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
                       disabled={isBusy}
                       onClick={() => void openDeleteConfirm(model)}
                       aria-label={`Delete model ${model.display_name}`}
-                      className="btn-danger-outline inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                      className="btn-danger-outline inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1.5"
                     >
                       Delete
                     </LoadingButton>
@@ -1156,7 +1156,7 @@ export function ModelsPage({ models, onRefresh }: ModelsPageProps) {
                 aria-label="Close dialog"
                 disabled={replaceBusy}
                 onClick={() => setReplaceTarget(null)}
-                className="btn-ghost rounded-lg p-1 disabled:opacity-50"
+                className="btn-ghost -mr-2 -mt-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg disabled:opacity-50 md:mr-0 md:mt-0 md:h-auto md:w-auto md:p-1"
               >
                 <X className="h-4 w-4" />
               </button>

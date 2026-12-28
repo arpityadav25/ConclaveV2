@@ -16,7 +16,7 @@ export function PreviewNextTurnModal({ previewData, onClose }: PreviewNextTurnMo
       onClose={onClose}
       ariaLabel="Preview next turn context"
       closeOnBackdrop={true}
-      backdropClassName="glass-backdrop fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] sm:p-4"
+      backdropClassName="glass-backdrop fixed inset-0 z-50 flex items-end md:items-center justify-center overflow-y-auto overscroll-contain p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] md:p-4"
       panelClassName="glass-modal flex max-h-[88dvh] w-full max-w-4xl min-w-0 flex-col overflow-hidden rounded-2xl"
     >
       {previewData && (
@@ -40,7 +40,7 @@ export function PreviewNextTurnModal({ previewData, onClose }: PreviewNextTurnMo
               type="button"
               onClick={onClose}
               aria-label="Close preview"
-              className="btn-ghost shrink-0 rounded-lg p-1"
+              className="btn-ghost -mr-1.5 -mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:mr-0 md:mt-0 md:h-auto md:w-auto md:p-1"
             >
               <X className="h-5 w-5" />
             </button>

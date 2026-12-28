@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import {
   AlertTriangle,
   Cpu,
@@ -21,6 +21,7 @@ import type { ProjectRecord } from '@/db/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LoadingButton } from './Loading';
 import { BrandMark } from './BrandMark';
+import { clamp01, resolveSwipeAxis, shouldCloseDrawerFromDrag } from '@/utils/mobileSwipe';
 
 export type NavRoute =
   | 'chat'
@@ -48,6 +49,7 @@ interface SidebarProps {
   collabTestMode?: boolean;
   collabActive?: boolean;
   mobileOpen: boolean;
+  mobileDragProgress?: number | null;
   onCloseMobile: () => void;
   desktopOpen?: boolean;
   onToggleDesktop?: () => void;
@@ -65,6 +67,15 @@ const NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.ComponentType<
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
+export const NAV_ROUTE_ORDER: readonly NavRoute[] = NAV_ITEMS.map((item) => item.id);
+export const NAV_ROUTE_LABELS: Record<NavRoute, string> = NAV_ITEMS.reduce(
+  (acc, item) => {
+    acc[item.id] = item.label;
+    return acc;
+  },
+  {} as Record<NavRoute, string>
+);
+
 export function Sidebar({
   activeRoute,
   onNavigate,
@@ -81,6 +92,7 @@ export function Sidebar({
   collabTestMode = false,
   collabActive = false,
   mobileOpen,
+  mobileDragProgress = null,
   onCloseMobile,
   desktopOpen = true,
   onToggleDesktop,
@@ -93,22 +105,137 @@ export function Sidebar({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [drawerRendered, setDrawerRendered] = useState(mobileOpen);
-  const [drawerClosing, setDrawerClosing] = useState(false);
+  const [drawerVisible, setDrawerVisible] = useState(mobileOpen);
+  const [closeDragProgress, setCloseDragProgress] = useState<number | null>(null);
+  const drawerPanelRef = React.useRef<HTMLDivElement | null>(null);
+  const wasDraggingOpenRef = React.useRef(false);
+  const swipeStartRef = React.useRef<{
+    x: number;
+    y: number;
+    currentX: number;
+    lastX: number;
+    lastTime: number;
+    velocity: number;
+    width: number;
+    axis: 'pending' | 'horizontal' | 'vertical';
+  } | null>(null);
 
-  useEffect(() => {
-    if (mobileOpen) {
-      setDrawerRendered(true);
-      setDrawerClosing(false);
+  const isDraggingOpen = mobileDragProgress !== null && !mobileOpen;
+  const isDraggingClose = closeDragProgress !== null && mobileOpen;
+  const activeProgress = isDraggingOpen
+    ? clamp01(mobileDragProgress)
+    : isDraggingClose
+      ? clamp01(closeDragProgress)
+      : drawerVisible
+        ? 1
+        : 0;
+  const isActivelyDragging = isDraggingOpen || isDraggingClose;
+
+  function handleDrawerTouchStart(e: React.TouchEvent<HTMLDivElement>) {
+    if (!mobileOpen || confirmDeleteOpen || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const width = drawerPanelRef.current?.getBoundingClientRect().width || Math.min(280, window.innerWidth * 0.84);
+    swipeStartRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      currentX: t.clientX,
+      lastX: t.clientX,
+      lastTime: performance.now(),
+      velocity: 0,
+      width,
+      axis: 'pending',
+    };
+  }
+
+  function handleDrawerTouchCancel() {
+    swipeStartRef.current = null;
+    if (closeDragProgress !== null) setCloseDragProgress(null);
+  }
+
+  function handleDrawerTouchMove(e: React.TouchEvent<HTMLDivElement>) {
+    const start = swipeStartRef.current;
+    if (!start) return;
+    if (e.touches.length !== 1 || confirmDeleteOpen) {
+      handleDrawerTouchCancel();
       return;
     }
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+
+    if (start.axis === 'pending') {
+      const axis = resolveSwipeAxis(dx, dy);
+      if (axis === 'pending') return;
+      if (axis === 'vertical' || dx > 0) {
+        swipeStartRef.current = null;
+        return;
+      }
+      start.axis = 'horizontal';
+    }
+
+    start.currentX = t.clientX;
+    const now = performance.now();
+    const dt = now - start.lastTime;
+    if (dt > 0) {
+      start.velocity = (t.clientX - start.lastX) / dt;
+      start.lastX = t.clientX;
+      start.lastTime = now;
+    }
+
+    setCloseDragProgress(clamp01(1 + Math.min(0, dx) / start.width));
+  }
+
+  function handleDrawerTouchEnd() {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || start.axis !== 'horizontal') {
+      if (closeDragProgress !== null) setCloseDragProgress(null);
+      return;
+    }
+    const dx = start.currentX - start.x;
+    const effectiveVelocity = performance.now() - start.lastTime > 120 ? 0 : start.velocity;
+    const progress = clamp01(1 + Math.min(0, dx) / start.width);
+    const shouldClose = shouldCloseDrawerFromDrag(progress, dx, effectiveVelocity);
+    setCloseDragProgress(null);
+    if (shouldClose) {
+      setDrawerVisible(false);
+      onCloseMobile();
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (mobileDragProgress !== null) {
+      wasDraggingOpenRef.current = !mobileOpen;
+      setDrawerRendered(true);
+      return;
+    }
+    if (mobileOpen && wasDraggingOpenRef.current) {
+      wasDraggingOpenRef.current = false;
+      setDrawerRendered(true);
+      setDrawerVisible(true);
+      return;
+    }
+    wasDraggingOpenRef.current = false;
+  }, [mobileOpen, mobileDragProgress]);
+
+  useEffect(() => {
+    if (mobileDragProgress !== null) {
+      return;
+    }
+    if (mobileOpen) {
+      setDrawerRendered(true);
+      const raf = window.requestAnimationFrame(() => {
+        setDrawerVisible(true);
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    setDrawerVisible(false);
     if (!drawerRendered) return;
-    setDrawerClosing(true);
     const timer = window.setTimeout(() => {
       setDrawerRendered(false);
-      setDrawerClosing(false);
-    }, 190);
+    }, 240);
     return () => window.clearTimeout(timer);
-  }, [mobileOpen, drawerRendered]);
+  }, [mobileOpen, mobileDragProgress, drawerRendered]);
 
   useEffect(() => {
     if (!mobileOpen || confirmDeleteOpen) return;
@@ -231,7 +358,7 @@ export function Sidebar({
           >
             Project
           </label>
-          <div className="flex items-center gap-1 md:gap-0.5">
+          <div className="flex items-center gap-0.5 md:gap-0.5">
             <button
               type="button"
               onClick={() => {
@@ -240,7 +367,7 @@ export function Sidebar({
               }}
               aria-label="Create new project"
               title="New project"
-              className="btn-ghost flex h-8 w-8 md:h-6 md:w-6 items-center justify-center rounded-md"
+              className="btn-ghost flex h-10 w-10 md:h-6 md:w-6 items-center justify-center rounded-md"
             >
               <Plus className="h-4 w-4 md:h-3.5 md:w-3.5" />
             </button>
@@ -255,18 +382,18 @@ export function Sidebar({
                   }}
                   aria-label={`Rename project ${activeProject.name}`}
                   title="Rename project"
-                  className="btn-ghost flex h-8 w-8 md:h-6 md:w-6 items-center justify-center rounded-md"
+                  className="btn-ghost flex h-10 w-10 md:h-6 md:w-6 items-center justify-center rounded-md"
                 >
-                  <Pencil className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                  <Pencil className="h-4 w-4 md:h-3 md:w-3" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteOpen(true)}
                   aria-label={`Delete project ${activeProject.name}`}
                   title="Delete project"
-                  className="flex h-8 w-8 md:h-6 md:w-6 items-center justify-center rounded-md ui-text-muted transition-colors hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)]"
+                  className="flex h-10 w-10 md:h-6 md:w-6 items-center justify-center rounded-md ui-text-muted transition-colors hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)]"
                 >
-                  <Trash2 className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                  <Trash2 className="h-4 w-4 md:h-3 md:w-3" />
                 </button>
               </>
             )}
@@ -278,7 +405,7 @@ export function Sidebar({
           value={activeProjectId ?? ''}
           onChange={(e) => onSelectProject(e.target.value)}
           disabled={projects.length === 0}
-          className="glass-input w-full rounded-xl px-2.5 py-2 text-sm font-medium disabled:opacity-60"
+          className="glass-input min-h-[44px] md:min-h-0 w-full rounded-xl px-2.5 py-2 text-sm font-medium disabled:opacity-60"
         >
           {projects.length === 0 ? (
             <option value="">No projects yet</option>
@@ -301,14 +428,14 @@ export function Sidebar({
               onChange={(e) => setNewName(e.target.value)}
               placeholder="Project name"
               aria-label="New project name"
-              className="glass-input w-full rounded-xl px-2.5 py-1.5 text-sm"
+              className="glass-input min-h-[42px] md:min-h-0 w-full rounded-xl px-2.5 py-2 md:py-1.5 text-sm"
             />
             <div className="flex items-center gap-1.5">
               <LoadingButton
                 type="submit"
                 loading={busy}
                 loadingLabel="Creating..."
-                className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                className="btn-primary inline-flex min-h-[40px] md:min-h-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 md:py-1.5 text-xs font-medium disabled:opacity-50"
               >
                 Create
               </LoadingButton>
@@ -318,7 +445,7 @@ export function Sidebar({
                   setCreating(false);
                   setNewName('');
                 }}
-                className="btn-secondary rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                className="btn-secondary min-h-[40px] md:min-h-0 rounded-xl px-3 md:px-2.5 py-2 md:py-1.5 text-xs font-medium"
               >
                 Cancel
               </button>
@@ -335,21 +462,21 @@ export function Sidebar({
               value={renameDraft}
               onChange={(e) => setRenameDraft(e.target.value)}
               aria-label="Rename project"
-              className="glass-input w-full rounded-xl px-2.5 py-1.5 text-sm"
+              className="glass-input min-h-[42px] md:min-h-0 w-full rounded-xl px-2.5 py-2 md:py-1.5 text-sm"
             />
             <div className="flex items-center gap-1.5">
               <LoadingButton
                 type="submit"
                 loading={busy}
                 loadingLabel="Saving..."
-                className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                className="btn-primary inline-flex min-h-[40px] md:min-h-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 md:py-1.5 text-xs font-medium disabled:opacity-50"
               >
                 Save
               </LoadingButton>
               <button
                 type="button"
                 onClick={() => setRenaming(false)}
-                className="btn-secondary rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                className="btn-secondary min-h-[40px] md:min-h-0 rounded-xl px-3 md:px-2.5 py-2 md:py-1.5 text-xs font-medium"
               >
                 Cancel
               </button>
@@ -463,18 +590,33 @@ export function Sidebar({
           {sidebarBody}
         </div>
       </aside>
-      {drawerRendered && (
-        <div className="fixed inset-0 z-40 flex md:hidden">
+      {(drawerRendered || mobileDragProgress !== null) && (
+        <div
+          className={`fixed inset-0 z-40 flex md:hidden ${
+            !mobileOpen && mobileDragProgress === null ? 'pointer-events-none' : ''
+          }`}
+          onTouchStart={handleDrawerTouchStart}
+          onTouchMove={handleDrawerTouchMove}
+          onTouchEnd={handleDrawerTouchEnd}
+          onTouchCancel={handleDrawerTouchCancel}
+        >
           <div
-            className={`glass-backdrop fixed inset-0 ${
-              drawerClosing ? 'animate-backdrop-out pointer-events-none' : 'animate-backdrop-in'
+            style={{ opacity: activeProgress }}
+            className={`glass-backdrop fixed inset-0 motion-reduce:transition-none ${
+              isActivelyDragging
+                ? 'transition-none'
+                : 'transition-opacity duration-[240ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
             }`}
             onClick={onCloseMobile}
             aria-hidden="true"
           />
           <div
-            className={`relative z-10 h-dvh ${
-              drawerClosing ? 'animate-drawer-out' : 'animate-drawer-in'
+            ref={drawerPanelRef}
+            style={{ transform: `translate3d(${(activeProgress - 1) * 100}%, 0, 0)` }}
+            className={`relative z-10 h-dvh touch-pan-y will-change-transform motion-reduce:transition-none ${
+              isActivelyDragging
+                ? 'transition-none'
+                : 'transition-transform duration-[240ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
             }`}
           >
             {sidebarBody}

@@ -668,11 +668,11 @@ export function AgentDiscussionTab({
       )}
 
       {showJumpToLatest && totalMessageCount > 0 && (
-        <div className="sticky bottom-3 z-20 flex justify-center px-2">
+        <div className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-20 flex justify-center px-2 md:bottom-3">
           <button
             type="button"
             onClick={handleJumpToLatest}
-            className="btn-primary inline-flex max-w-full items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium shadow-lg"
+            className="btn-primary inline-flex min-h-[42px] max-w-full items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium shadow-lg md:min-h-0"
           >
             <ArrowDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="truncate">Jump to latest</span>

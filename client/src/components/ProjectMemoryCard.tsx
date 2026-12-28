@@ -205,8 +205,8 @@ export function ProjectMemoryCard({
   return (
     <>
     <TiltCard as="section" maxTilt={3.5} flattenOnFocus className="glass-panel rounded-2xl p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-start md:justify-between">
+        <div className="w-full min-w-0 md:w-auto md:flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="ui-text text-sm font-semibold sm:text-base">
               Project memory (rolling brief)

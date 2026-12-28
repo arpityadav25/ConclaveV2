@@ -193,6 +193,21 @@ export function normalizeSnippet(raw: string, maxChars = 420): string {
   return `${cleaned.slice(0, maxChars - 3).trimEnd()}...`;
 }
 
+function normalizePlainText(raw: string, maxChars = 3500): string {
+  const cleaned = String(raw ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, maxChars - 3).trimEnd()}...`;
+}
+
+function hasHeaderControlChars(value: string | undefined): boolean {
+  return typeof value === 'string' && /[\x00-\x1f\x7f]/.test(value);
+}
+
 export function parseResearchPayload(
   body: unknown
 ): { ok: true; payload: ResearchRequestPayload } | { ok: false; error: string } {
@@ -972,7 +987,7 @@ export function createResearchHandler(options: ResearchHandlerOptions = {}) {
           ? extractReadableTextFromHtml(fetched.body, payload.maxChars ?? 3500)
           : {
               title: new URL(fetched.finalUrl).hostname,
-              text: normalizeSnippet(fetched.body, payload.maxChars ?? 3500),
+              text: normalizePlainText(fetched.body, payload.maxChars ?? 3500),
             };
         const finalHost = new URL(fetched.finalUrl).hostname;
         const pageTitle = extracted.title || finalHost;
@@ -999,6 +1014,15 @@ export function createResearchHandler(options: ResearchHandlerOptions = {}) {
       const headerCseId = Array.isArray(rawCseId) ? rawCseId[0] : rawCseId;
       const rawVaultProvider = req.headers['x-research-vault-provider'];
       const vaultProvider = Array.isArray(rawVaultProvider) ? rawVaultProvider[0] : rawVaultProvider;
+
+      if (
+        hasHeaderControlChars(headerKey) ||
+        hasHeaderControlChars(headerCseId) ||
+        hasHeaderControlChars(vaultProvider)
+      ) {
+        res.status(400).json({ error: 'Invalid control characters in research header.' });
+        return;
+      }
 
       const resolved = resolveConfiguredProviders(
         env,

@@ -115,9 +115,12 @@ export function ProgressTicker({
     typeof maxRounds === 'number' &&
     maxRounds > 0 &&
     currentRound > 0;
-  const roundPct = hasRoundProgress
-    ? Math.min(100, Math.max(4, Math.round((currentRound / maxRounds) * 100)))
-    : 0;
+  const roundPct =
+    displayStatus === 'finished'
+      ? 100
+      : hasRoundProgress
+        ? Math.min(100, Math.max(4, Math.round((currentRound / maxRounds) * 100)))
+        : 0;
 
   return (
     <TiltCard
@@ -128,11 +131,11 @@ export function ProgressTicker({
         isBusy ? 'agent-active-ring' : ''
       }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+      <div className="flex flex-col items-stretch gap-y-1.5 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-x-3">
         <div
           role="status"
           aria-live="polite"
-          className="flex min-w-0 flex-1 items-center gap-2"
+          className="flex min-w-0 items-center gap-2 md:flex-1"
         >
           {isBusy ? (
             <span className="conclave-orbit-3d ui-text-accent" aria-hidden="true">
@@ -205,7 +208,7 @@ export function ProgressTicker({
         <div
           role="progressbar"
           aria-label="Review round progress"
-          aria-valuenow={currentRound}
+          aria-valuenow={displayStatus === 'finished' ? maxRounds : currentRound}
           aria-valuemin={0}
           aria-valuemax={maxRounds}
           className="progress-track mt-2.5"

@@ -648,32 +648,32 @@ function SlotCard({
                         )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-0.5 md:gap-1">
                         <button
                           type="button"
                           disabled={idx === 0}
                           onClick={() => void handleMoveFallback(idx, -1)}
                           aria-label={`Move fallback ${fbModel?.display_name ?? fbId} up`}
-                          className="btn-ghost rounded-md p-1 disabled:cursor-not-allowed disabled:opacity-40"
+                          className="btn-ghost flex h-9 w-9 items-center justify-center rounded-md disabled:cursor-not-allowed disabled:opacity-40 md:h-auto md:w-auto md:p-1"
                         >
-                          <ArrowUp className="h-3.5 w-3.5" />
+                          <ArrowUp className="h-4 w-4 md:h-3.5 md:w-3.5" />
                         </button>
                         <button
                           type="button"
                           disabled={idx === fallbackIds.length - 1}
                           onClick={() => void handleMoveFallback(idx, 1)}
                           aria-label={`Move fallback ${fbModel?.display_name ?? fbId} down`}
-                          className="btn-ghost rounded-md p-1 disabled:cursor-not-allowed disabled:opacity-40"
+                          className="btn-ghost flex h-9 w-9 items-center justify-center rounded-md disabled:cursor-not-allowed disabled:opacity-40 md:h-auto md:w-auto md:p-1"
                         >
-                          <ArrowDown className="h-3.5 w-3.5" />
+                          <ArrowDown className="h-4 w-4 md:h-3.5 md:w-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleRemoveFallback(fbId)}
                           aria-label={`Remove fallback ${fbModel?.display_name ?? fbId}`}
-                          className="rounded-md p-1 ui-text-muted hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)]"
+                          className="flex h-9 w-9 items-center justify-center rounded-md ui-text-muted hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)] md:h-auto md:w-auto md:p-1"
                         >
-                          <X className="h-3.5 w-3.5" />
+                          <X className="h-4 w-4 md:h-3.5 md:w-3.5" />
                         </button>
                       </div>
                     </li>

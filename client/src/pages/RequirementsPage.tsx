@@ -910,7 +910,7 @@ export function RequirementsPage({
             type="button"
             onClick={() => setFeedback(null)}
             aria-label="Dismiss message"
-            className="rounded-lg p-0.5 opacity-75 hover:opacity-100"
+            className="-mr-1 -mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg opacity-75 hover:opacity-100 md:mr-0 md:mt-0 md:h-auto md:w-auto md:p-0.5"
           >
             <X className="h-4 w-4" />
           </button>
@@ -1013,7 +1013,7 @@ export function RequirementsPage({
                                 : `Approve Draft v${ver.version} to use it for review`
                           }
                           onClick={() => void handleActivateVersion(ver)}
-                          className="ui-text-accent inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--glass-hover-bg)] disabled:cursor-not-allowed disabled:opacity-50"
+                          className="ui-text-accent inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--glass-hover-bg)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:px-2 md:py-0.5"
                         >
                           <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
                           <span>
@@ -1623,9 +1623,9 @@ export function RequirementsPage({
                           return (
                             <li
                               key={`${idx}-${item}`}
-                              className="glass-inset flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm"
+                              className="glass-inset flex flex-col gap-2.5 rounded-xl px-3 py-2.5 text-sm md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-2 md:py-2"
                             >
-                              <div className="min-w-0 flex-1 space-y-1">
+                              <div className="w-full min-w-0 space-y-1 md:w-auto md:flex-1">
                                 <span>{sanitizeModelOutput(item)}</span>
                                 {ungrounded && (
                                   <div>
@@ -1635,13 +1635,13 @@ export function RequirementsPage({
                                   </div>
                                 )}
                               </div>
-                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              <div className="flex w-full shrink-0 flex-wrap items-center gap-1.5 md:w-auto">
                                 <button
                                   type="button"
                                   disabled={requirementsLocked || savingDraft}
                                   title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
                                   onClick={() => void handleAssumptionAction(idx, 'confirm')}
-                                  className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                                  className="btn-secondary min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1"
                                 >
                                   Confirm
                                 </button>
@@ -1652,7 +1652,7 @@ export function RequirementsPage({
                                   onClick={() =>
                                     void handleAssumptionAction(idx, 'move_to_questions')
                                   }
-                                  className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                                  className="btn-secondary min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1"
                                 >
                                   Move to open questions
                                 </button>
@@ -1661,7 +1661,7 @@ export function RequirementsPage({
                                   disabled={requirementsLocked || savingDraft}
                                   title={requirementsLocked ? LOCKED_ACTION_TITLE : undefined}
                                   onClick={() => void handleAssumptionAction(idx, 'delete')}
-                                  className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-50"
+                                  className="btn-secondary min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1"
                                 >
                                   Delete
                                 </button>

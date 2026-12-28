@@ -276,8 +276,8 @@ function ToggleRow({
 }: ToggleRowProps) {
   return (
     <div className="space-y-2.5 py-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className={disabled ? 'opacity-60' : ''}>
+      <div className="flex flex-nowrap items-start justify-between gap-3 md:flex-wrap md:items-center">
+        <div className={`min-w-0 flex-1 md:flex-initial ${disabled ? 'opacity-60' : ''}`}>
           <h3 className="ui-text text-sm font-semibold">{title}</h3>
           <p className="ui-text-muted mt-0.5 text-xs">{description}</p>
         </div>
@@ -288,7 +288,7 @@ function ToggleRow({
           aria-label={ariaLabel}
           disabled={disabled}
           onClick={onToggle}
-          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+          className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 md:mt-0 ${
             checked
               ? 'border-transparent bg-[var(--accent)]'
               : 'border-[var(--glass-border-strong)] bg-[var(--glass-inset-bg)]'
@@ -319,7 +319,7 @@ function StrengthChips({ label, value, onChange }: StrengthChipsProps) {
       <div
         role="radiogroup"
         aria-label={label}
-        className="glass-inset inline-flex items-center gap-0.5 rounded-lg p-0.5"
+        className="glass-inset flex w-full items-center gap-0.5 rounded-lg p-0.5 md:inline-flex md:w-auto"
       >
         {EFFECT_STRENGTH_OPTIONS.map((opt) => {
           const selected = value === opt.id;
@@ -330,7 +330,7 @@ function StrengthChips({ label, value, onChange }: StrengthChipsProps) {
               role="radio"
               aria-checked={selected}
               onClick={() => onChange(opt.id)}
-              className={`whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] transition-colors ${
+              className={`inline-flex min-h-[36px] flex-1 items-center justify-center whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] transition-colors md:min-h-0 md:flex-none md:py-1 ${
                 selected
                   ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-sm'
                   : 'ui-text-secondary hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)]'
@@ -420,29 +420,29 @@ function CollapsibleCard({
   collapsed,
   onToggle,
   headerAction,
-  bodyClassName = 'p-5',
+  bodyClassName = 'p-4 md:p-5',
   children,
 }: CollapsibleCardProps) {
   const panelId = `appearance-section-${id}`;
   return (
     <TiltCard as="section" maxTilt={3} flattenOnFocus className="glass-panel rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+      <div className="flex flex-col gap-3 px-4 py-3.5 md:flex-row md:flex-wrap md:items-center md:justify-between md:px-5 md:py-4">
         <button
           type="button"
           aria-expanded={!collapsed}
           aria-controls={panelId}
           onClick={onToggle}
-          className="group flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 rounded-xl text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          className="group flex w-full min-w-0 cursor-pointer items-center justify-between gap-3 rounded-xl text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] md:w-auto md:flex-1"
         >
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <h2 className="ui-text text-base font-semibold leading-snug">{title}</h2>
-            <p className="ui-text-muted mt-0.5 text-xs">
+            <p className="ui-text-muted mt-0.5 text-xs leading-relaxed">
               {collapsed ? summary : description}
             </p>
           </div>
           <span
             aria-hidden="true"
-            className="ui-text-muted group-hover:text-[var(--text-primary)] flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors group-hover:bg-[var(--glass-hover-bg)]"
+            className="ui-text-muted group-hover:text-[var(--text-primary)] flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors group-hover:bg-[var(--glass-hover-bg)] md:h-7 md:w-7"
           >
             <ChevronDown
               className={`h-4 w-4 transition-transform duration-200 ${
@@ -451,7 +451,7 @@ function CollapsibleCard({
             />
           </span>
         </button>
-        {headerAction && <div className="shrink-0">{headerAction}</div>}
+        {headerAction && <div className="w-full shrink-0 md:w-auto">{headerAction}</div>}
       </div>
       {!collapsed && (
         <div id={panelId} className={`border-t border-[var(--glass-border)] ${bodyClassName}`}>
@@ -550,11 +550,11 @@ export function AppearancePage({
             Pick a theme, color palette, icon style, glass finish, and calm background motion.
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex w-full shrink-0 items-center gap-2 md:w-auto">
           <button
             type="button"
             onClick={toggleAllSections}
-            className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs"
+            className="btn-secondary inline-flex min-h-[42px] flex-1 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs md:min-h-0 md:flex-none md:px-3 md:py-1.5"
           >
             <ChevronDown
               className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
@@ -568,7 +568,7 @@ export function AppearancePage({
             type="button"
             disabled={atDefaults}
             onClick={() => onChangeAppearance({ ...DEFAULT_APPEARANCE })}
-            className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs disabled:opacity-45"
+            className="btn-secondary inline-flex min-h-[42px] flex-1 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs disabled:opacity-45 md:min-h-0 md:flex-none md:px-3 md:py-1.5"
           >
             <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             Reset defaults
@@ -594,7 +594,7 @@ export function AppearancePage({
           <div
             role="radiogroup"
             aria-label="Theme mode"
-            className="glass-inset inline-flex shrink-0 items-center gap-1 rounded-xl p-1"
+            className="glass-inset flex w-full shrink-0 items-center gap-1 rounded-xl p-1 md:inline-flex md:w-auto"
           >
             {THEME_MODE_OPTIONS.map((option) => {
               const selected = appearance.themeMode === option.id;
@@ -605,7 +605,7 @@ export function AppearancePage({
                   role="radio"
                   aria-checked={selected}
                   onClick={() => update({ themeMode: option.id })}
-                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors ${
+                  className={`inline-flex min-h-[40px] flex-1 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs transition-colors md:min-h-0 md:flex-none md:px-3 ${
                     selected
                       ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-sm'
                       : 'ui-text-secondary hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)]'
@@ -854,9 +854,9 @@ export function AppearancePage({
         summary={`${glassLabel} · ${intensityLabel} · ${speedLabel}`}
         collapsed={collapsed.motion}
         onToggle={() => toggleSection('motion')}
-        bodyClassName="divide-y divide-[var(--glass-border)] px-5"
+        bodyClassName="divide-y divide-[var(--glass-border)] px-4 md:px-5"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+        <div className="flex flex-col items-stretch gap-2.5 py-4 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-3">
           <div>
             <h3 className="ui-text text-sm font-semibold">Glass finish</h3>
             <p className="ui-text-muted mt-0.5 text-xs">
@@ -866,7 +866,7 @@ export function AppearancePage({
           <div
             role="radiogroup"
             aria-label="Glass finish"
-            className="glass-inset inline-flex shrink-0 items-center gap-1 rounded-xl p-1"
+            className="glass-inset flex w-full shrink-0 items-center gap-1 rounded-xl p-1 md:inline-flex md:w-auto"
           >
             {GLASS_FINISH_OPTIONS.map((option) => {
               const selected = appearance.glassFinish === option.id;
@@ -877,7 +877,7 @@ export function AppearancePage({
                   role="radio"
                   aria-checked={selected}
                   onClick={() => update({ glassFinish: option.id })}
-                  className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors ${
+                  className={`inline-flex min-h-[40px] flex-1 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors md:min-h-0 md:flex-none ${
                     selected
                       ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-sm'
                       : 'ui-text-secondary hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)]'
@@ -890,7 +890,7 @@ export function AppearancePage({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+        <div className="flex flex-col items-stretch gap-2.5 py-4 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-3">
           <div className={animationEnabled ? '' : 'opacity-60'}>
             <h3 className="ui-text text-sm font-semibold">Intensity</h3>
             <p className="ui-text-muted mt-0.5 text-xs">
@@ -900,7 +900,7 @@ export function AppearancePage({
           <div
             role="radiogroup"
             aria-label="Animation intensity"
-            className={`glass-inset inline-flex shrink-0 items-center gap-1 rounded-xl p-1 ${
+            className={`glass-inset flex w-full shrink-0 items-center gap-1 rounded-xl p-1 md:inline-flex md:w-auto ${
               animationEnabled ? '' : 'opacity-50'
             }`}
           >
@@ -914,7 +914,7 @@ export function AppearancePage({
                   aria-checked={selected}
                   disabled={!animationEnabled}
                   onClick={() => update({ intensity: option.id })}
-                  className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors disabled:cursor-not-allowed ${
+                  className={`inline-flex min-h-[40px] flex-1 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors disabled:cursor-not-allowed md:min-h-0 md:flex-none ${
                     selected
                       ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-sm'
                       : 'ui-text-secondary hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)]'
@@ -927,7 +927,7 @@ export function AppearancePage({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+        <div className="flex flex-col items-stretch gap-2.5 py-4 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-3">
           <div className={animationEnabled ? '' : 'opacity-60'}>
             <h3 className="ui-text text-sm font-semibold">Speed</h3>
             <p className="ui-text-muted mt-0.5 text-xs">
@@ -937,7 +937,7 @@ export function AppearancePage({
           <div
             role="radiogroup"
             aria-label="Animation speed"
-            className={`glass-inset inline-flex shrink-0 items-center gap-1 rounded-xl p-1 ${
+            className={`glass-inset flex w-full shrink-0 items-center gap-1 rounded-xl p-1 md:inline-flex md:w-auto ${
               animationEnabled ? '' : 'opacity-50'
             }`}
           >
@@ -951,7 +951,7 @@ export function AppearancePage({
                   aria-checked={selected}
                   disabled={!animationEnabled}
                   onClick={() => update({ speed: option.id })}
-                  className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors disabled:cursor-not-allowed ${
+                  className={`inline-flex min-h-[40px] flex-1 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors disabled:cursor-not-allowed md:min-h-0 md:flex-none ${
                     selected
                       ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-sm'
                       : 'ui-text-secondary hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)]'
@@ -981,7 +981,7 @@ export function AppearancePage({
           <div
             role="radiogroup"
             aria-label="Surface effects preset"
-            className="glass-inset inline-flex shrink-0 items-center gap-1 rounded-xl p-1"
+            className="glass-inset flex w-full shrink-0 items-center gap-1 rounded-xl p-1 md:inline-flex md:w-auto"
           >
             {SURFACE_PRESET_OPTIONS.map((preset) => {
               const selected = activeSurfacePreset === preset.id;
@@ -992,7 +992,7 @@ export function AppearancePage({
                   role="radio"
                   aria-checked={selected}
                   onClick={() => update({ ...SURFACE_PRESETS[preset.id] })}
-                  className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs transition-colors ${
+                  className={`inline-flex min-h-[40px] flex-1 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors md:min-h-0 md:flex-none md:px-2.5 md:py-1 ${
                     selected
                       ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-sm'
                       : 'ui-text-secondary hover:bg-[var(--glass-hover-bg)] hover:text-[var(--text-primary)]'
@@ -1004,7 +1004,7 @@ export function AppearancePage({
             })}
           </div>
         }
-        bodyClassName="divide-y divide-[var(--glass-border)] px-5"
+        bodyClassName="divide-y divide-[var(--glass-border)] px-4 md:px-5"
       >
         <ToggleRow
           title="Cursor glow"

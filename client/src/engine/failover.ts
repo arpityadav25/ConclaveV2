@@ -529,6 +529,19 @@ export function isAgentModelReady(
       reason: `Assigned model "${primary.display_name}" is exhausted (cooldown active)`,
     };
   }
+  const primaryRunFail = options.runFailedModels?.[primary.id];
+  if (primaryRunFail && isFailedInRun(primary.id)) {
+    const cooldownActive =
+      primaryRunFail.cooldown_until !== null && primaryRunFail.cooldown_until > now;
+    return {
+      ready: false,
+      model: primary,
+      usingFallback: false,
+      reason: cooldownActive
+        ? `Assigned model "${primary.display_name}" failed earlier in this run (cooldown until ${formatCooldownTimestamp(primaryRunFail.cooldown_until!)})`
+        : `Assigned model "${primary.display_name}" failed earlier in this run (${primaryRunFail.reason.replace(/_/g, ' ')})`,
+    };
+  }
   return {
     ready: false,
     model: primary,

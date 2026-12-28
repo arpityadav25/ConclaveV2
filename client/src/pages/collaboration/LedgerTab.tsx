@@ -154,7 +154,7 @@ export function LedgerTab({
             aria-label="Filter ledger by status"
             value={ledgerStatusFilter}
             onChange={(e) => onStatusFilterChange(e.target.value)}
-            className="glass-input rounded-xl px-2.5 py-1.5 text-xs"
+            className="glass-input min-h-[40px] rounded-xl px-2.5 py-2 text-xs md:min-h-0 md:py-1.5"
           >
             <option value="all">All statuses</option>
             {ledgerStatuses.map((s) => (
@@ -168,7 +168,7 @@ export function LedgerTab({
             aria-label="Filter ledger by severity"
             value={ledgerSeverityFilter}
             onChange={(e) => onSeverityFilterChange(e.target.value)}
-            className="glass-input rounded-xl px-2.5 py-1.5 text-xs"
+            className="glass-input min-h-[40px] rounded-xl px-2.5 py-2 text-xs md:min-h-0 md:py-1.5"
           >
             <option value="all">All priorities</option>
             <option value="critical">critical</option>
@@ -181,7 +181,7 @@ export function LedgerTab({
             aria-label="Filter ledger by round"
             value={ledgerRoundFilter}
             onChange={(e) => onRoundFilterChange(e.target.value)}
-            className="glass-input rounded-xl px-2.5 py-1.5 text-xs"
+            className="glass-input min-h-[40px] rounded-xl px-2.5 py-2 text-xs md:min-h-0 md:py-1.5"
           >
             <option value="all">All rounds</option>
             {roundNumbers.map((n) => (
@@ -195,7 +195,7 @@ export function LedgerTab({
             aria-label="Filter ledger by author"
             value={ledgerAuthorFilter}
             onChange={(e) => onAuthorFilterChange(e.target.value)}
-            className="glass-input rounded-xl px-2.5 py-1.5 text-xs"
+            className="glass-input min-h-[40px] rounded-xl px-2.5 py-2 text-xs md:min-h-0 md:py-1.5"
           >
             <option value="all">All speakers</option>
             {ledgerAuthors.map((name) => (
@@ -212,7 +212,7 @@ export function LedgerTab({
             disabled={!canDownload}
             title={canDownload ? 'Download all decisions & notes as plain text' : 'No decisions or notes to download yet.'}
             onClick={handleDownloadTxt}
-            className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            className="btn-secondary inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1.5"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Download .txt</span>
@@ -222,7 +222,7 @@ export function LedgerTab({
               type="button"
               title="Download replayable run fixture JSON (no secrets or real model IDs)"
               onClick={onDownloadFixture}
-              className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
+              className="btn-secondary inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium md:min-h-0 md:px-2.5 md:py-1.5"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Run fixture (.json)</span>

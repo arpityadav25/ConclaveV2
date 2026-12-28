@@ -300,3 +300,86 @@ test('fetch_page sanitizes HTML and blocks redirects to private hosts or DNS SSR
     await server.close();
   }
 });
+
+test('fetch_page preserves angle brackets for text/plain and JSON and rejects control chars in research headers', async () => {
+  const env = { ACCESS_TOKEN: 'secret-token-123' } as NodeJS.ProcessEnv;
+  const handler = createResearchHandler({
+    env,
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    requestFn: makeFakeHttpsRequest((opts) => {
+      if (String(opts.path ?? '').includes('plain')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+          body: 'Use Array<string> when x < 5 &amp; y > 2.',
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: '{"expr":"a < b && c > d","type":"List<Item>"}',
+      };
+    }),
+  });
+  const server = await startTestServer({
+    status: createResearchStatusHandler({ env }),
+    research: handler,
+  });
+
+  try {
+    const plainRes = await fetch(`http://127.0.0.1:${server.port}/api/research`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer secret-token-123',
+      },
+      body: JSON.stringify({ action: 'fetch_page', url: 'https://example.org/plain.txt' }),
+    });
+    assert.equal(plainRes.status, 200);
+    const plainJson = (await plainRes.json()) as { text: string };
+    assert.equal(plainJson.text, 'Use Array<string> when x < 5 &amp; y > 2.');
+
+    const jsonRes = await fetch(`http://127.0.0.1:${server.port}/api/research`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer secret-token-123',
+      },
+      body: JSON.stringify({ action: 'fetch_page', url: 'https://example.org/data.json' }),
+    });
+    assert.equal(jsonRes.status, 200);
+    const dataJson = (await jsonRes.json()) as { text: string };
+    assert.equal(dataJson.text, '{"expr":"a < b && c > d","type":"List<Item>"}');
+
+    let statusCode = 0;
+    let bodyOut: unknown = null;
+    await handler(
+      {
+        headers: {
+          authorization: 'Bearer secret-token-123',
+          'x-research-api-key': 'good\r\ninjected',
+        },
+        body: { action: 'search_web', query: 'climate change', provider: 'brave' },
+        ip: '127.0.0.1',
+        socket: { remoteAddress: '127.0.0.1' },
+      } as never,
+      {
+        setHeader: () => undefined,
+        clearCookie: () => undefined,
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json(payload: unknown) {
+          bodyOut = payload;
+          return this;
+        },
+      } as never
+    );
+    assert.equal(statusCode, 400);
+    assert.match(String((bodyOut as { error?: string })?.error ?? ''), /control characters/i);
+  } finally {
+    await server.close();
+  }
+});
+

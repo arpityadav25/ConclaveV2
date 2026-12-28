@@ -3783,6 +3783,18 @@ html[data-transitions='off'] .animate-msg-in {
     animation: conclave-pulse 1.4s ease-in-out infinite;
   }
 
+  .conclave-orbit-3d {
+    animation: conclave-pulse 1.4s ease-in-out infinite;
+  }
+
+  .conclave-orbit-3d > span:first-child {
+    transform: rotateX(68deg) rotateY(18deg);
+  }
+
+  .conclave-orbit-3d > span:last-child {
+    transform: rotateX(68deg) rotateY(-38deg);
+  }
+
   .animate-backdrop-in,
   .animate-backdrop-out,
   .animate-modal-in,
@@ -3914,13 +3926,57 @@ html[data-transitions='off'] .animate-msg-in {
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
     }
+
+    /* Android swipeable tab strips: smooth snap without clipping short segmented controls */
+    .mobile-scroll-tabs {
+      scroll-snap-type: x proximity;
+      scroll-padding-inline: 0.75rem;
+    }
+
+    .mobile-scroll-tabs > button,
+    .mobile-scroll-tabs > [role='tab'] {
+      scroll-snap-align: start;
+    }
   }
 }
 
 /* Android / mobile phone optimizations: smoother scroll, safe areas, no auto-zoom on focus */
 @media (max-width: 767px) {
+  html {
+    scroll-padding-top: calc(4.75rem + env(safe-area-inset-top));
+  }
+
+  html,
+  body {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  /* Keep the mobile-only sticky header crisp and legible so scrolled titles never bleed through */
+  .glass-header {
+    background-color: var(--bg-base);
+    background-color: color-mix(in srgb, var(--bg-base) 97%, transparent);
+    background-image: none;
+    border-bottom-color: var(--glass-border-strong, var(--glass-border));
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    backdrop-filter: blur(20px) saturate(160%);
+    box-shadow: 0 8px 24px -16px rgba(0, 0, 0, 0.55);
+  }
+
   .app-canvas {
     background-attachment: scroll;
+    overflow-x: clip;
+  }
+
+  /* Smooth native momentum scrolling for tables and scrollable dialogs on Android */
+  .overflow-x-auto,
+  .overflow-y-auto {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Keep horizontal tables contained so they don't bounce the whole page */
+  .overflow-x-auto {
+    overscroll-behavior-x: contain;
   }
 
   /* Prevent Android/mobile browsers from zooming in on focused form fields */
@@ -3935,6 +3991,59 @@ html[data-transitions='off'] .animate-msg-in {
   select {
     font-size: 16px;
   }
+
+  /* Comfortable thumb sizing on checkboxes without altering desktop */
+  input[type='checkbox'] {
+    min-width: 1.0625rem;
+    min-height: 1.0625rem;
+  }
+
+  /* Android bottom-sheet style slide-up motion for modals */
+  .animate-modal-in {
+    transform-origin: bottom center;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .mobile-sheet-in {
+      animation: conclave-modal-in 240ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+      transform-origin: bottom center;
+    }
+
+    @keyframes conclave-mobile-slide-next {
+      from {
+        opacity: 0.72;
+        transform: translate3d(26px, 0, 0);
+      }
+      to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+      }
+    }
+
+    @keyframes conclave-mobile-slide-prev {
+      from {
+        opacity: 0.72;
+        transform: translate3d(-26px, 0, 0);
+      }
+      to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+      }
+    }
+
+    .mobile-route-slide-next {
+      animation: conclave-mobile-slide-next 210ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    }
+
+    .mobile-route-slide-prev {
+      animation: conclave-mobile-slide-prev 210ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    }
+  }
+
+  /* Slimmer, less intrusive scrollbars inside scrollable feeds/panels on phones */
+  * {
+    scrollbar-width: thin;
+  }
 }
 
 @media (hover: none) and (pointer: coarse) {
@@ -3945,5 +4054,17 @@ html[data-transitions='off'] .animate-msg-in {
   .nav-item-3d:hover {
     transform: none;
     box-shadow: none;
+  }
+
+  /* Crisp tactile press feedback on Android touchscreens instead of sticky hover states */
+  .btn-primary:active:not(:disabled),
+  .btn-secondary:active:not(:disabled),
+  .btn-danger:active:not(:disabled),
+  .btn-danger-outline:active:not(:disabled),
+  .btn-soft:active:not(:disabled),
+  .btn-ghost:active:not(:disabled),
+  .nav-item-3d:active:not(:disabled) {
+    transform: scale(0.97);
+    transition-duration: 80ms;
   }
 }

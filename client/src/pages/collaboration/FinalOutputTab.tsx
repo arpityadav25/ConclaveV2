@@ -1124,7 +1124,7 @@ export function FinalOutputTab({
                       : 'No prompt written yet.'
                 }
                 onClick={handleExportPromptTxt}
-                className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                className="btn-secondary inline-flex min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1.5"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>
@@ -1148,7 +1148,7 @@ export function FinalOutputTab({
                     }
                     setMoreFormatsOpen((prev) => !prev);
                   }}
-                  className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                  className="btn-secondary inline-flex min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium md:min-h-0 md:px-2.5 md:py-1.5"
                 >
                   <span>More formats</span>
                   <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1191,7 +1191,7 @@ export function FinalOutputTab({
                       role="menuitem"
                       disabled={!hasAnyPlanContent}
                       onClick={handleExportFullMd}
-                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] focus:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] focus:bg-[var(--glass-hover-bg)] flex min-h-[42px] w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1.5"
                     >
                       <Download className="h-3.5 w-3.5 shrink-0" />
                       <span>Full plan (.md)</span>
@@ -1204,7 +1204,7 @@ export function FinalOutputTab({
                       role="menuitem"
                       disabled={!primaryText.trim()}
                       onClick={handleExportPromptMd}
-                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] focus:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] focus:bg-[var(--glass-hover-bg)] flex min-h-[42px] w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1.5"
                     >
                       <Download className="h-3.5 w-3.5 shrink-0" />
                       <span>
@@ -1218,7 +1218,7 @@ export function FinalOutputTab({
                       type="button"
                       role="menuitem"
                       onClick={handleExportJson}
-                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] focus:bg-[var(--glass-hover-bg)] flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs focus:outline-none"
+                      className="ui-text-secondary hover:bg-[var(--glass-hover-bg)] focus:bg-[var(--glass-hover-bg)] flex min-h-[42px] w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs focus:outline-none md:min-h-0 md:px-2.5 md:py-1.5"
                     >
                       <Download className="h-3.5 w-3.5 shrink-0" />
                       <span>Data (.json)</span>
@@ -1265,7 +1265,7 @@ export function FinalOutputTab({
                           requestPartChange(FINAL_OUTPUT_PART_KEYS[nextIdx], true);
                         }
                       }}
-                      className={`shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                      className={`min-h-[42px] shrink-0 whitespace-nowrap border-b-2 px-3.5 py-2 text-xs font-medium transition-colors md:min-h-0 md:px-3 ${
                         active
                           ? 'border-[var(--accent)] ui-text-accent'
                           : 'border-transparent ui-text-muted hover:ui-text'

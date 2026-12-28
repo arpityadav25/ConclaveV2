@@ -39,8 +39,8 @@ export function ConfirmDialog({
       labelledBy={titleId}
       busy={busy}
       closeOnBackdrop={!busy}
-      backdropClassName="glass-backdrop fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] sm:p-4"
-      panelClassName="glass-modal max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-5 sm:max-h-[calc(100dvh-2rem)] sm:p-6"
+      backdropClassName="glass-backdrop fixed inset-0 z-50 flex items-end md:items-center justify-center overflow-y-auto overscroll-contain p-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] md:p-4"
+      panelClassName="glass-modal max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-5 md:max-h-[calc(100dvh-2rem)] md:p-6"
     >
       <div className="flex items-start justify-between gap-4">
         <h2
@@ -54,7 +54,7 @@ export function ConfirmDialog({
           onClick={onCancel}
           disabled={busy}
           aria-label="Close dialog"
-          className="btn-ghost rounded-lg p-1 disabled:opacity-50"
+          className="btn-ghost -mr-2 -mt-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg disabled:opacity-50 md:mr-0 md:mt-0 md:h-auto md:w-auto md:p-1"
         >
           <X className="h-4 w-4" />
         </button>
@@ -74,13 +74,13 @@ export function ConfirmDialog({
         </ul>
       )}
 
-      <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
+      <div className="mt-6 flex flex-col-reverse items-stretch justify-end gap-2 md:flex-row md:flex-wrap md:items-center">
         <button
           type="button"
           data-modal-autofocus
           onClick={onCancel}
           disabled={busy}
-          className="btn-secondary whitespace-nowrap shrink-0 rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
+          className="btn-secondary min-h-[44px] w-full whitespace-nowrap shrink-0 rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50 md:min-h-0 md:w-auto"
         >
           {cancelLabel}
         </button>
@@ -89,7 +89,7 @@ export function ConfirmDialog({
           onClick={onConfirm}
           loading={busy}
           loadingLabel={busyLabel}
-          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50 ${
+          className={`inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50 md:min-h-0 md:w-auto ${
             tone === 'danger' ? 'btn-danger' : 'btn-primary'
           }`}
         >

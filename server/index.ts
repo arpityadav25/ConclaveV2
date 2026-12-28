@@ -79,9 +79,15 @@ async function startServer(): Promise<void> {
   });
 
   // Handle oversized JSON payloads and malformed JSON cleanly without leaking stack traces
-  app.use((err: { status?: number; type?: string }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  app.use((err: { status?: number; type?: string }, req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (err?.type === 'entity.too.large') {
-      res.status(413).json({ error: 'Request payload exceeds the 5 MB limit.' });
+      const isSmallRoute =
+        req.path === '/api/auth/login' || req.path === '/api/research';
+      res.status(413).json({
+        error: isSmallRoute
+          ? 'Request payload exceeds the 64 KB limit.'
+          : 'Request payload exceeds the 5 MB limit.',
+      });
       return;
     }
     if (err?.type === 'entity.parse.failed') {

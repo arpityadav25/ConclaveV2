@@ -46,8 +46,8 @@ export function Modal({
   labelledBy,
   busy = false,
   closeOnBackdrop = true,
-  backdropClassName = 'glass-backdrop fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] sm:p-4',
-  panelClassName = 'glass-modal max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-5 sm:max-h-[calc(100dvh-2rem)] sm:p-6',
+  backdropClassName = 'glass-backdrop fixed inset-0 z-50 flex items-end md:items-center justify-center overflow-y-auto overscroll-contain p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] md:p-4',
+  panelClassName = 'glass-modal max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-5 md:max-h-[calc(100dvh-2rem)] md:p-6',
   children,
 }: ModalProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);

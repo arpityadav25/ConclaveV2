@@ -112,22 +112,28 @@ export function convertInlineMarkdown(input: string, options: { uppercaseText?: 
     return `\u0000URL${idx}\u0000`;
   };
 
-  // Images: ![alt](url) -> alt (url) or url
-  text = text.replace(/!\[([^\]]*)\]\(([^)\s]+(?:\s+"[^"]*")?)\)/g, (_m, alt: string, rawUrl: string) => {
-    const url = rawUrl.replace(/\s+"[^"]*"$/, '').trim();
-    const token = stashUrl(url);
-    const cleanAlt = alt.trim();
-    return cleanAlt ? `${cleanAlt} (${token})` : token;
-  });
+  // Images: ![alt](url) -> alt (url) or url (supports balanced parens in URLs)
+  text = text.replace(
+    /!\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?)\)/g,
+    (_m, alt: string, rawUrl: string) => {
+      const url = rawUrl.replace(/\s+"[^"]*"$/, '').trim();
+      const token = stashUrl(url);
+      const cleanAlt = alt.trim();
+      return cleanAlt ? `${cleanAlt} (${token})` : token;
+    }
+  );
 
-  // Links: [text](url) -> text (url) or url
-  text = text.replace(/\[([^\]]+)\]\(([^)\s]+(?:\s+"[^"]*")?)\)/g, (_m, label: string, rawUrl: string) => {
-    const url = rawUrl.replace(/\s+"[^"]*"$/, '').trim();
-    const cleanLabel = label.trim();
-    const token = stashUrl(url);
-    if (!cleanLabel || cleanLabel === url) return token;
-    return `${cleanLabel} (${token})`;
-  });
+  // Links: [text](url) -> text (url) or url (supports balanced parens in URLs)
+  text = text.replace(
+    /\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?)\)/g,
+    (_m, label: string, rawUrl: string) => {
+      const url = rawUrl.replace(/\s+"[^"]*"$/, '').trim();
+      const cleanLabel = label.trim();
+      const token = stashUrl(url);
+      if (!cleanLabel || cleanLabel === url) return token;
+      return `${cleanLabel} (${token})`;
+    }
+  );
 
   // Bold + italic, bold, strikethrough, italic (avoid mangling snake_case identifiers)
   text = text.replace(/\*\*\*([^*\n]+?)\*\*\*/g, '$1');

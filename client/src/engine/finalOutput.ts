@@ -154,6 +154,35 @@ function buildFinalOutputSwapMessage(
   };
 }
 
+/**
+ * Filters persisted per-run failures for manual Final Output runs and retries:
+ * - Always keeps models with an active cooldown (cooldown_until > now).
+ * - Always keeps non-transient failures (e.g. auth_error, quota_exhausted) with no cooldown.
+ * - Drops stale transient failures (network_error / rate_limit with cooldown_until === null)
+ *   so an otherwise active model is not permanently locked out on manual retry.
+ */
+export function filterFinalOutputRunFailedModels(
+  runFailedModels: Record<string, RunFailedModelEntry> | null | undefined,
+  now = Date.now()
+): Record<string, RunFailedModelEntry> {
+  if (!runFailedModels) return {};
+  const filtered: Record<string, RunFailedModelEntry> = {};
+  for (const [id, entry] of Object.entries(runFailedModels)) {
+    if (!entry) continue;
+    const hasActiveCooldown = entry.cooldown_until !== null && entry.cooldown_until > now;
+    const cooldownExpired = entry.cooldown_until !== null && entry.cooldown_until <= now;
+    if (cooldownExpired) continue;
+    if (
+      !hasActiveCooldown &&
+      (entry.reason === 'network_error' || entry.reason === 'rate_limit')
+    ) {
+      continue;
+    }
+    filtered[id] = entry;
+  }
+  return filtered;
+}
+
 function createFinalOutputSwapHooks(
   projectId: string,
   roundNumber: number | null,
@@ -189,26 +218,29 @@ function createFinalOutputSwapHooks(
     callbacks.getRunFailedModels ??
     (async () => {
       const fresh = await getRunState(projectId);
-      return fresh.tried_failed_models ?? {};
+      return filterFinalOutputRunFailedModels(fresh.tried_failed_models);
     });
 
   const onModelFailedInRun =
     callbacks.onModelFailedInRun ??
     (async (modelId: string, entry: RunFailedModelEntry) => {
-      const fresh = await getRunState(projectId);
-      if (fresh.status !== 'ended') return;
-      const next: CollabRunRecord = {
-        ...fresh,
-        tried_failed_models: {
-          ...(fresh.tried_failed_models ?? {}),
-          [modelId]: { ...entry, at: Date.now() },
-        },
-        updated_at: Date.now(),
-      };
-      await db.settings.put({
-        key: collabRunSettingKey(projectId),
-        value: JSON.stringify(next),
-        updated_at: next.updated_at,
+      await db.transaction('rw', [db.settings], async () => {
+        const fresh = await getRunState(projectId);
+        if (fresh.status !== 'ended') return;
+        const now = Date.now();
+        const next: CollabRunRecord = {
+          ...fresh,
+          tried_failed_models: {
+            ...(fresh.tried_failed_models ?? {}),
+            [modelId]: { ...entry, at: now },
+          },
+          updated_at: now,
+        };
+        await db.settings.put({
+          key: collabRunSettingKey(projectId),
+          value: JSON.stringify(next),
+          updated_at: next.updated_at,
+        });
       });
     });
 
@@ -453,9 +485,13 @@ async function loadGenerationContext(projectId: string) {
 
   if (!testMode) {
     const now = Date.now();
+    const effectiveRunFailedModels = filterFinalOutputRunFailedModels(
+      runState.tried_failed_models,
+      now
+    );
     const readiness = isAgentModelReady(orchestrator, allModels, now, {
       hasModelKey: defaultHasModelKey,
-      runFailedModels: runState.tried_failed_models ?? undefined,
+      runFailedModels: effectiveRunFailedModels,
     });
     if (!readiness.ready) {
       const candidatePool =
@@ -471,7 +507,7 @@ async function loadGenerationContext(projectId: string) {
         if (m.status === 'exhausted' && m.cooldown_until !== null && m.cooldown_until > now) {
           cooldownEntries.push({ cooldown_until: m.cooldown_until });
         }
-        const rf = runState.tried_failed_models?.[m.id];
+        const rf = effectiveRunFailedModels[m.id];
         if (rf && rf.cooldown_until !== null && rf.cooldown_until > now) {
           cooldownEntries.push({ cooldown_until: rf.cooldown_until });
         }
@@ -988,6 +1024,9 @@ export async function regenerateFinalOutputPart(
       const expandedSectionsByPart: Partial<Record<FinalOutputPartKey, ExpandedSectionRecord[]>> = {
         ...(sourceRecord.source.expanded_sections ?? {}),
       };
+      const persistedSources =
+        sourceRecord.source.research_sources ??
+        toFinalOutputResearchSources(ctx.runState.research_sources, 15);
       const buildMeta = () => ({
         ...sourceMeta,
         sanitized_ids: { ...sanitizedIdsByPart },
@@ -996,6 +1035,7 @@ export async function regenerateFinalOutputPart(
         ...(Object.keys(expandedSectionsByPart).length > 0
           ? { expanded_sections: { ...expandedSectionsByPart } }
           : {}),
+        ...(persistedSources ? { research_sources: persistedSources } : {}),
       });
       const partLabel = partLabels[part];
       updateProjectRunSnapshot(
@@ -1323,6 +1363,9 @@ export async function retryMissingFinalOutputParts(
       const expandedSectionsByPart: Partial<Record<FinalOutputPartKey, ExpandedSectionRecord[]>> = {
         ...(sourceRecord.source.expanded_sections ?? {}),
       };
+      const persistedSources =
+        sourceRecord.source.research_sources ??
+        toFinalOutputResearchSources(ctx.runState.research_sources, 15);
       const buildMeta = () => ({
         ...sourceMeta,
         sanitized_ids: { ...sanitizedIdsByPart },
@@ -1331,6 +1374,7 @@ export async function retryMissingFinalOutputParts(
         ...(Object.keys(expandedSectionsByPart).length > 0
           ? { expanded_sections: { ...expandedSectionsByPart } }
           : {}),
+        ...(persistedSources ? { research_sources: persistedSources } : {}),
       });
       const overallTickerKey = `final-retry-overall-${idFn()}`;
       updateProjectRunSnapshot(

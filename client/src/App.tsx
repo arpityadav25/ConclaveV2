@@ -37,8 +37,25 @@ import { listTags } from '@/tags';
 import { listTeamPresets } from '@/presets';
 import { checkAuthSession, signOutDevice, type AuthSessionState } from '@/auth';
 import { loadKeyStore, onAuthInvalidated } from '@/vault';
-import { Sidebar, type NavRoute } from '@/components/Sidebar';
+import {
+  NAV_ROUTE_LABELS,
+  NAV_ROUTE_ORDER,
+  Sidebar,
+  type NavRoute,
+} from '@/components/Sidebar';
+import { hasOpenModal } from '@/components/Modal';
 import { LoadingBlock, Spinner } from '@/components/Loading';
+import {
+  DRAWER_EDGE_ZONE_PX,
+  applyTabDragResistance,
+  clamp01,
+  getNextRouteBySwipe,
+  isMobileSwipeViewport,
+  isTouchTargetExcludedFromTabSwipe,
+  resolveSwipeAxis,
+  shouldCommitTabSwipe,
+  shouldOpenDrawerFromDrag,
+} from '@/utils/mobileSwipe';
 import { UnlockScreen } from '@/components/UnlockScreen';
 import { AmbientCursorGlow } from '@/components/AmbientCursorGlow';
 import { SurfaceEffects } from '@/components/SurfaceEffects';
@@ -100,10 +117,173 @@ export function App() {
 
   const [activeRoute, setActiveRoute] = useState<NavRoute>('agents');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [drawerDragProgress, setDrawerDragProgress] = useState<number | null>(null);
+  const [tabDragX, setTabDragX] = useState(0);
+  const [swipePreview, setSwipePreview] = useState<{ direction: 'next' | 'prev'; label: string } | null>(null);
+  const [routeSwipeDir, setRouteSwipeDir] = useState<'next' | 'prev' | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const expandBtnRef = useRef<HTMLButtonElement | null>(null);
   const collapseBtnRef = useRef<HTMLButtonElement | null>(null);
   const sidebarToggledRef = useRef(false);
+  const mainSwipeRef = useRef<{
+    x: number;
+    y: number;
+    currentX: number;
+    lastX: number;
+    lastTime: number;
+    velocity: number;
+    startedInEdge: boolean;
+    startedInHeader: boolean;
+    drawerWidth: number;
+    mode: 'pending' | 'drawer-open' | 'tab-switch';
+  } | null>(null);
+
+  const navigateFromUI = useCallback((route: NavRoute) => {
+    setRouteSwipeDir(null);
+    setActiveRoute(route);
+  }, []);
+
+  const handleMainTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (
+        typeof window === 'undefined' ||
+        !isMobileSwipeViewport(window.innerWidth) ||
+        mobileMenuOpen ||
+        hasOpenModal() ||
+        e.touches.length !== 1
+      ) {
+        mainSwipeRef.current = null;
+        return;
+      }
+      const touch = e.touches[0];
+      const target = e.target;
+      // Never start edge drawer-open or tab-swipe inside an explicit no-swipe overlay (e.g. mobile bottom sheets)
+      if (target instanceof Element && target.closest('[data-no-swipe]')) {
+        mainSwipeRef.current = null;
+        return;
+      }
+      const startedInEdge = touch.clientX <= DRAWER_EDGE_ZONE_PX;
+      const startedInHeader =
+        target instanceof Element && Boolean(target.closest('header.glass-header'));
+      if (!startedInEdge && !startedInHeader && isTouchTargetExcludedFromTabSwipe(target)) {
+        mainSwipeRef.current = null;
+        return;
+      }
+      mainSwipeRef.current = {
+        x: touch.clientX,
+        y: touch.clientY,
+        currentX: touch.clientX,
+        lastX: touch.clientX,
+        lastTime: performance.now(),
+        velocity: 0,
+        startedInEdge,
+        startedInHeader,
+        drawerWidth: Math.min(280, window.innerWidth * 0.84),
+        mode: 'pending',
+      };
+    },
+    [mobileMenuOpen]
+  );
+
+  const handleMainTouchCancel = useCallback(() => {
+    mainSwipeRef.current = null;
+    setDrawerDragProgress(null);
+    setTabDragX(0);
+    setSwipePreview(null);
+  }, []);
+
+  const handleMainTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const state = mainSwipeRef.current;
+      if (!state) return;
+      if (e.touches.length !== 1 || mobileMenuOpen || hasOpenModal()) {
+        handleMainTouchCancel();
+        return;
+      }
+      const touch = e.touches[0];
+      const dx = touch.clientX - state.x;
+      const dy = touch.clientY - state.y;
+
+      if (state.mode === 'pending') {
+        const axis = resolveSwipeAxis(dx, dy);
+        if (axis === 'pending') return;
+        if (axis === 'vertical') {
+          mainSwipeRef.current = null;
+          return;
+        }
+        const prevRoute = getNextRouteBySwipe(NAV_ROUTE_ORDER, activeRoute, 'prev');
+        if (dx > 0 && (state.startedInEdge || state.startedInHeader || prevRoute === null)) {
+          state.mode = 'drawer-open';
+        } else if (state.startedInHeader) {
+          // Only swipe-right opens the drawer from the mobile top header
+          mainSwipeRef.current = null;
+          return;
+        } else {
+          state.mode = 'tab-switch';
+        }
+      }
+
+      state.currentX = touch.clientX;
+      const now = performance.now();
+      const dt = now - state.lastTime;
+      if (dt > 0) {
+        state.velocity = (touch.clientX - state.lastX) / dt;
+        state.lastX = touch.clientX;
+        state.lastTime = now;
+      }
+
+      if (state.mode === 'drawer-open') {
+        setDrawerDragProgress(clamp01(Math.max(0, dx) / state.drawerWidth));
+        if (tabDragX !== 0) setTabDragX(0);
+        if (swipePreview !== null) setSwipePreview(null);
+        return;
+      }
+
+      const direction = dx < 0 ? 'next' : 'prev';
+      const targetRoute = getNextRouteBySwipe(NAV_ROUTE_ORDER, activeRoute, direction);
+      setTabDragX(applyTabDragResistance(dx, Boolean(targetRoute)));
+      if (targetRoute && Math.abs(dx) >= 18) {
+        setSwipePreview({ direction, label: NAV_ROUTE_LABELS[targetRoute] });
+      } else {
+        setSwipePreview(null);
+      }
+    },
+    [activeRoute, handleMainTouchCancel, mobileMenuOpen, swipePreview, tabDragX]
+  );
+
+  const handleMainTouchEnd = useCallback(() => {
+    const state = mainSwipeRef.current;
+    mainSwipeRef.current = null;
+    if (!state) return;
+
+    const dx = state.currentX - state.x;
+    const effectiveVelocity = performance.now() - state.lastTime > 120 ? 0 : state.velocity;
+
+    if (state.mode === 'drawer-open') {
+      const progress = clamp01(Math.max(0, dx) / state.drawerWidth);
+      const shouldOpen = shouldOpenDrawerFromDrag(progress, dx, effectiveVelocity);
+      if (shouldOpen) {
+        setMobileMenuOpen(true);
+      }
+      setDrawerDragProgress(null);
+      return;
+    }
+
+    setTabDragX(0);
+    setSwipePreview(null);
+
+    if (state.mode === 'tab-switch') {
+      const commitDir = shouldCommitTabSwipe(dx, effectiveVelocity);
+      if (commitDir) {
+        const targetRoute = getNextRouteBySwipe(NAV_ROUTE_ORDER, activeRoute, commitDir);
+        if (targetRoute) {
+          setRouteSwipeDir(commitDir);
+          setActiveRoute(targetRoute);
+          window.scrollTo({ top: 0, behavior: 'auto' });
+        }
+      }
+    }
+  }, [activeRoute]);
 
   const handleToggleDesktopSidebar = useCallback(() => {
     sidebarToggledRef.current = true;
@@ -432,7 +612,7 @@ export function App() {
     const { project } = await createProject(name);
     await setSetting(SETTING_KEYS.ACTIVE_PROJECT_ID, project.id);
     await refreshWorkspace(project.id);
-    setActiveRoute('agents');
+    navigateFromUI('agents');
   }
 
   async function handleRenameProject(projectId: string, name: string) {
@@ -540,7 +720,7 @@ export function App() {
       />
       <Sidebar
         activeRoute={activeRoute}
-        onNavigate={setActiveRoute}
+        onNavigate={navigateFromUI}
         projects={projects}
         activeProjectId={activeProjectId}
         onSelectProject={handleSelectProject}
@@ -554,6 +734,7 @@ export function App() {
         collabTestMode={collabTestMode}
         collabActive={collabActive}
         mobileOpen={mobileMenuOpen}
+        mobileDragProgress={drawerDragProgress}
         onCloseMobile={() => setMobileMenuOpen(false)}
         desktopOpen={sidebarOpen}
         onToggleDesktop={handleToggleDesktopSidebar}
@@ -579,23 +760,48 @@ export function App() {
         <Menu className="h-4 w-4" />
       </button>
 
-      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+      <div
+        className="relative z-10 flex min-w-0 flex-1 flex-col"
+        onTouchStart={handleMainTouchStart}
+        onTouchMove={handleMainTouchMove}
+        onTouchEnd={handleMainTouchEnd}
+        onTouchCancel={handleMainTouchCancel}
+      >
         {/* Mobile header bar */}
-        <header className="glass-header sticky top-0 z-30 flex min-h-14 items-center justify-between border-b px-3 pt-[env(safe-area-inset-top)] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] md:hidden">
+        <header className="glass-header sticky top-0 z-30 isolate flex min-h-14 items-center justify-between gap-2 border-b px-3 pt-[env(safe-area-inset-top)] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] md:hidden">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
             aria-label="Open navigation menu"
-            className="btn-ghost flex h-10 w-10 items-center justify-center rounded-xl"
+            className="btn-ghost flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
           >
             <Menu className="h-5 w-5" />
           </button>
-          <div className="brand-lockup flex min-w-0 items-center gap-2">
-            <BrandMark size="sm" busy={collabActive} />
-            <span className="brand-wordmark truncate text-base">Conclave</span>
+          <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 py-1.5">
+            <div className="brand-lockup flex min-w-0 items-center gap-2">
+              <BrandMark size="sm" busy={collabActive} />
+              <span className="brand-wordmark truncate text-base leading-tight">Conclave</span>
+            </div>
+            {activeProject && (
+              <span className="ui-text-muted max-w-full truncate text-[11px] leading-tight">
+                {activeProject.name}
+              </span>
+            )}
           </div>
-          <span className="w-10" aria-hidden="true" />
+          <span className="w-11 shrink-0" aria-hidden="true" />
         </header>
+
+        {/* Subtle mobile-only swipe navigation preview pill */}
+        {swipePreview && (
+          <div
+            aria-hidden="true"
+            className={`glass-modal pointer-events-none fixed top-[calc(4.25rem+env(safe-area-inset-top))] z-30 flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ui-text shadow-lg md:hidden ${
+              swipePreview.direction === 'next' ? 'right-3' : 'left-3'
+            }`}
+          >
+            <span>{swipePreview.direction === 'next' ? `${swipePreview.label} →` : `← ${swipePreview.label}`}</span>
+          </div>
+        )}
 
         <main
           className={`flex-1 px-3.5 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] transition-[padding] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none sm:px-8 sm:py-8 ${
@@ -609,7 +815,21 @@ export function App() {
               </div>
             }
           >
-            <div key={activeRoute} className="animate-view-in">
+            <div
+              key={activeRoute}
+              style={
+                tabDragX !== 0
+                  ? { transform: `translate3d(${tabDragX}px, 0, 0)`, transition: 'none' }
+                  : undefined
+              }
+              className={
+                routeSwipeDir === 'next'
+                  ? 'animate-view-in mobile-route-slide-next'
+                  : routeSwipeDir === 'prev'
+                    ? 'animate-view-in mobile-route-slide-prev'
+                    : 'animate-view-in'
+              }
+            >
             {activeRoute === 'chat' && (
               <OrchestratorChatPage
                 project={activeProject}
@@ -618,10 +838,10 @@ export function App() {
                 requirementsLocked={requirementsLocked}
                 prefillMessage={chatPrefill}
                 onConsumePrefill={() => setChatPrefill(null)}
-                onOpenAgents={() => setActiveRoute('agents')}
+                onOpenAgents={() => navigateFromUI('agents')}
                 onOpenRequirements={(versionId) => {
                   setFocusReqVersionId(versionId ?? null);
-                  setActiveRoute('requirements');
+                  navigateFromUI('requirements');
                 }}
                 onRefreshWorkspace={() => refreshWorkspace(activeProjectId)}
               />
@@ -634,9 +854,9 @@ export function App() {
                 requirementsLocked={requirementsLocked}
                 onRequestChangesInChat={(text) => {
                   setChatPrefill(text);
-                  setActiveRoute('chat');
+                  navigateFromUI('chat');
                 }}
-                onOpenChat={() => setActiveRoute('chat')}
+                onOpenChat={() => navigateFromUI('chat')}
                 onRefreshWorkspace={() => refreshWorkspace(activeProjectId)}
               />
             )}
@@ -647,9 +867,9 @@ export function App() {
                 agents={agents}
                 models={models}
                 collabTestMode={collabTestMode}
-                onOpenRequirements={() => setActiveRoute('requirements')}
-                onOpenAgents={() => setActiveRoute('agents')}
-                onOpenSettings={() => setActiveRoute('settings')}
+                onOpenRequirements={() => navigateFromUI('requirements')}
+                onOpenAgents={() => navigateFromUI('agents')}
+                onOpenSettings={() => navigateFromUI('settings')}
                 onRefreshWorkspace={() => refreshWorkspace(activeProjectId)}
               />
             )}

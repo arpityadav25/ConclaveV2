@@ -561,7 +561,7 @@ export function SettingsPage({
             idleIcon={<RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
             disabled={savingOrch}
             onClick={() => void resetOrchPrompt()}
-            className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            className="btn-secondary inline-flex min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50 md:min-h-0 md:py-1.5"
           >
             Reset default
           </LoadingButton>
@@ -605,7 +605,7 @@ export function SettingsPage({
             idleIcon={<RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
             disabled={savingRules}
             onClick={() => void resetAgentRules()}
-            className="btn-secondary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            className="btn-secondary inline-flex min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50 md:min-h-0 md:py-1.5"
           >
             Reset default
           </LoadingButton>

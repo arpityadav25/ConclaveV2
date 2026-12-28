@@ -346,6 +346,17 @@ export function normalizeHttpError(
     type = 'quota_exhausted';
   } else if (status === 429) {
     type = QUOTA_BODY_PATTERN.test(bodyText) ? 'quota_exhausted' : 'rate_limit';
+  } else if (status === 413) {
+    if (QUOTA_BODY_PATTERN.test(bodyText)) {
+      type = 'quota_exhausted';
+    } else if (
+      RATE_LIMIT_BODY_PATTERN.test(bodyText) ||
+      /\btokens?\b|\bcontext\b|\btpm\b|\btpd\b/i.test(bodyText)
+    ) {
+      type = 'rate_limit';
+    } else {
+      type = 'bad_request';
+    }
   } else if (status === 400) {
     type = 'bad_request';
   } else if (status >= 500 || status === 408) {

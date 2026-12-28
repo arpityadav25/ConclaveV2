@@ -53,10 +53,20 @@ registerHooks({
   },
 });
 
-const { generateFinalOutput } = await import('./finalOutput');
+const {
+  filterFinalOutputRunFailedModels,
+  generateFinalOutput,
+  regenerateFinalOutputPart,
+  retryMissingFinalOutputParts,
+} = await import('./finalOutput');
+const { callAgentModel } = await import('./callAgentModel');
+const { isAgentModelReady } = await import('./failover');
+const { normalizeHttpError } = await import('@/providers/errors');
 const { getRunState, recoverInterruptedRunIfNeeded, stopCollaborationRun } = await import('./runner');
 const { ProgressTicker } = await import('@/pages/collaboration/ProgressTicker');
 const { getFinalPlanFailureBannerText } = await import('@/pages/collaboration/FinalOutputTab');
+const { parseMarkdownToBlocks } = await import('@/utils/documentExport');
+const { markdownToPlainText } = await import('@/utils/plainText');
 
 const PROJECT_ID = 'proj-ticker-failover';
 
@@ -555,3 +565,268 @@ test('Final Output reports All models unavailable with earliest retry time when 
   });
   assert.match(banner, /All models unavailable, earliest retry at 04:00:00/i);
 });
+
+test('filterFinalOutputRunFailedModels drops stale transient errors without cooldown while keeping active cooldowns and auth errors', () => {
+  const now = 100_000;
+  const filtered = filterFinalOutputRunFailedModels(
+    {
+      netTransient: { reason: 'network_error', cooldown_until: null },
+      rateTransient: { reason: 'rate_limit', cooldown_until: null },
+      expired: { reason: 'quota_exhausted', cooldown_until: now - 1000 },
+      cooling: { reason: 'rate_limit', cooldown_until: now + 60_000 },
+      auth: { reason: 'auth_error', cooldown_until: null },
+    },
+    now
+  );
+  assert.deepEqual(Object.keys(filtered).sort(), ['auth', 'cooling']);
+});
+
+test('isAgentModelReady explains runFailedModels block instead of saying "is active"', () => {
+  const now = 100_000;
+  const active = makeModel({ id: 'm-active', display_name: 'gemini-flash-lite-latest-1', status: 'active' });
+  const orch = makeOrchestrator({ model_id: active.id, fallback_model_ids: [active.id] });
+  const readiness = isAgentModelReady(orch, [active], now, {
+    hasModelKey: () => true,
+    runFailedModels: {
+      [active.id]: { reason: 'auth_error', cooldown_until: null },
+    },
+  });
+  assert.equal(readiness.ready, false);
+  assert.doesNotMatch(readiness.reason, /is active/i);
+  assert.match(readiness.reason, /failed earlier in this run/i);
+});
+
+test('ProgressTicker fills progress bar to 100% when finished early (e.g. round 9 of 10)', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ProgressTicker, {
+      displayStatus: 'finished',
+      currentRound: 9,
+      maxRounds: 10,
+      snapshot: {
+        ...getProjectRunSnapshot(PROJECT_ID),
+        active: false,
+        starting: false,
+        finalOutputActive: false,
+        ticker: [],
+      },
+    })
+  );
+  assert.match(html, /width:100%/);
+  assert.match(html, /aria-valuenow="10"/);
+});
+
+test('normalizeHttpError classifies HTTP 413 token-limit errors and 503 high demand as failover-eligible', () => {
+  const tpm413 = normalizeHttpError(
+    413,
+    '{"error":{"message":"Request too large for model on tokens per minute (TPM): Limit 6000"}}'
+  );
+  assert.equal(tpm413.type, 'rate_limit');
+
+  const tpd413 = normalizeHttpError(
+    413,
+    '{"error":{"message":"Request exceeds tokens per day (TPD) limit"}}'
+  );
+  assert.equal(tpd413.type, 'quota_exhausted');
+
+  const highDemand503 = normalizeHttpError(
+    503,
+    '{"error":{"message":"This model is currently experiencing high demand."}}'
+  );
+  assert.equal(highDemand503.type, 'network_error');
+});
+
+test('callAgentModel chains primary -> backup1 -> backup2 across high demand and token-limit errors in both manual and all_models modes', async () => {
+  const m1 = makeModel({ id: 'm-1', display_name: 'Primary', is_free: true });
+  const m2 = makeModel({ id: 'm-2', display_name: 'Backup 1', is_free: true });
+  const m3 = makeModel({ id: 'm-3', display_name: 'Backup 2', is_free: true });
+
+  const makeRunner = (agent: AgentRecord) => {
+    const called: string[] = [];
+    let currentAgent = agent;
+    const promise = callAgentModel({
+      agent,
+      initialModel: m1,
+      round: 2,
+      step: 'agent_turn',
+      buildRequest: () => ({
+        ok: true,
+        messages: [{ role: 'user', content: 'hi' }],
+        brief: { estimated_tokens: 10, context_window: 32_000, trimmed_sections: [] },
+      }),
+      getMinimumContextTokens: () => 10,
+      deps: {
+        loadModels: async () => [m1, m2, m3],
+        hasModelKey: () => true,
+        sleep: async () => true,
+        markExhausted: async () => {},
+        commitSwap: async (_agentId, newModelId) => {
+          currentAgent = { ...currentAgent, model_id: newModelId };
+          return {
+            agent: currentAgent,
+            swap: {
+              id: `swap-${called.length}`,
+              project_id: PROJECT_ID,
+              agent_id: agent.id,
+              agent_name: agent.name,
+              from_model_id: 'prev',
+              from_model_name: 'Prev',
+              to_model_id: newModelId ?? 'none',
+              to_model_name: newModelId ?? 'none',
+              reason: 'network_error',
+              detail: '',
+              round: 2,
+              step: 'agent_turn',
+              at: Date.now(),
+            },
+          };
+        },
+        invokeModel: async (modelId) => {
+          called.push(modelId);
+          if (modelId === 'm-1') {
+            return {
+              text: '',
+              usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+              modelId,
+              modelDisplayName: 'Primary',
+              latencyMs: 5,
+              error: normalizeHttpError(503, 'This model is currently experiencing high demand.'),
+            };
+          }
+          if (modelId === 'm-2') {
+            return {
+              text: '',
+              usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+              modelId,
+              modelDisplayName: 'Backup 1',
+              latencyMs: 5,
+              error: normalizeHttpError(413, 'Request too large on tokens per minute (TPM)'),
+            };
+          }
+          return {
+            text: 'ok from backup 2',
+            usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+            modelId,
+            modelDisplayName: 'Backup 2',
+            latencyMs: 5,
+            error: null,
+          };
+        },
+      },
+    });
+    return { promise, called };
+  };
+
+  // Specific backup list (manual mode)
+  const manual = makeRunner(
+    makeOrchestrator({ model_id: 'm-1', fallback_mode: 'manual', fallback_model_ids: ['m-2', 'm-3'] })
+  );
+  const manualRes = await manual.promise;
+  assert.equal(manualRes.kind, 'ok');
+  assert.equal(manualRes.model?.id, 'm-3');
+  assert.equal(manualRes.swapsPerformed.length, 2);
+  assert.ok(manual.called.includes('m-1'));
+  assert.ok(manual.called.includes('m-2'));
+  assert.equal(manual.called.at(-1), 'm-3');
+
+  // All-models mode
+  const auto = makeRunner(
+    makeOrchestrator({ model_id: 'm-1', fallback_mode: 'all_models', fallback_model_ids: [] })
+  );
+  const autoRes = await auto.promise;
+  assert.equal(autoRes.kind, 'ok');
+  assert.equal(autoRes.model?.id, 'm-3');
+  assert.equal(autoRes.swapsPerformed.length, 2);
+  assert.ok(auto.called.includes('m-1'));
+  assert.ok(auto.called.includes('m-2'));
+  assert.equal(auto.called.at(-1), 'm-3');
+});
+
+test('regenerateFinalOutputPart and retryMissingFinalOutputParts preserve research_sources', async () => {
+  const sampleSources = [
+    {
+      id: 'S-001',
+      title: 'Example Official Report',
+      url: 'https://example.org/report',
+      domain: 'example.org',
+      snippet: 'Verified statistic: 42.',
+      query: 'official report',
+      provider: 'wikipedia',
+      action: 'search_web' as const,
+      retrieved_at: 1000,
+    },
+  ];
+  await seedFixture({
+    runState: { research_sources: sampleSources },
+  });
+
+  const deps = {
+    callAgentModelDeps: {
+      loadModels: async () => [makeModel()],
+      hasModelKey: () => true,
+      invokeModel: async (modelId: string, msgs: Array<{ content: string }>) => ({
+        text: okText(msgs[0]?.content ?? ''),
+        usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 },
+        modelId,
+        modelDisplayName: 'gemini-2.5-pro',
+        latencyMs: 5,
+        error: null,
+      }),
+    },
+  };
+
+  const v1 = await generateFinalOutput(PROJECT_ID, {}, { ...deps, newId: () => 'out-v1' });
+  assert.equal(v1.source.research_sources?.length, 1);
+
+  const v2 = await regenerateFinalOutputPart(PROJECT_ID, v1.id, 'architecture', {}, {
+    ...deps,
+    newId: () => 'out-v2',
+  });
+  assert.equal(v2.source.research_sources?.length, 1);
+  assert.equal(v2.source.research_sources?.[0]?.url, 'https://example.org/report');
+
+  // Seed a partial record missing unresolved_tradeoffs and verify retry preserves research_sources
+  const partialId = 'out-partial';
+  await db.final_outputs.put({
+    ...v1,
+    id: partialId,
+    version: 3,
+    status: 'partial',
+    unresolved_tradeoffs: '',
+    part_status: {
+      architecture: 'complete',
+      unresolved_tradeoffs: 'failed',
+      development_prompt: 'complete',
+    },
+  });
+  const retried = await retryMissingFinalOutputParts(PROJECT_ID, partialId, {}, {
+    ...deps,
+    newId: () => 'out-v4',
+  });
+  assert.equal(retried.source.research_sources?.length, 1);
+  assert.equal(retried.source.research_sources?.[0]?.id, 'S-001');
+});
+
+test('parseMarkdownToBlocks stops leading-pipe tables before non-table pipe lines and markdownToPlainText preserves balanced-paren URLs', () => {
+  const md = [
+    '| Key | Value |',
+    '| --- | --- |',
+    '| A | 1 |',
+    'Note: X | Y is a separate paragraph.',
+  ].join('\n');
+  const blocks = parseMarkdownToBlocks(md);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].kind, 'table');
+  assert.equal(blocks[1].kind, 'paragraph');
+  assert.equal(blocks[1].text, 'Note: X | Y is a separate paragraph.');
+
+  const wiki = markdownToPlainText(
+    'See [Foo](https://en.wikipedia.org/wiki/Foo_(bar) "Title") and [https://en.wikipedia.org/wiki/Baz_(qux)](https://en.wikipedia.org/wiki/Baz_(qux)).'
+  );
+  assert.equal(
+    wiki.trim(),
+    'See Foo (https://en.wikipedia.org/wiki/Foo_(bar)) and https://en.wikipedia.org/wiki/Baz_(qux).'
+  );
+});
+
+
+

@@ -726,17 +726,27 @@ export function OrchestratorChatPage({
             Saved in this browser
           </p>
         </div>
-        <LoadingButton
-          type="button"
-          onClick={() => projectFileInputRef.current?.click()}
-          loading={uploading && uploadScope === 'project'}
-          loadingLabel="Reading..."
-          idleIcon={<FileUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-          disabled={uploading}
-          className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
-        >
-          Add file
-        </LoadingButton>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <LoadingButton
+            type="button"
+            onClick={() => projectFileInputRef.current?.click()}
+            loading={uploading && uploadScope === 'project'}
+            loadingLabel="Reading..."
+            idleIcon={<FileUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+            disabled={uploading}
+            className="btn-secondary inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50 md:min-h-0 md:px-2.5 md:py-1.5"
+          >
+            Add file
+          </LoadingButton>
+          <button
+            type="button"
+            onClick={() => setMobileFilesOpen(false)}
+            aria-label="Close files panel"
+            className="btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-xl md:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
         <input
           ref={projectFileInputRef}
           type="file"
@@ -780,7 +790,7 @@ export function OrchestratorChatPage({
                       type="button"
                       onClick={() => setFileToDelete(file)}
                       aria-label={`Delete file ${file.filename}`}
-                      className="rounded-md p-1 ui-text-muted hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)]"
+                      className="-mr-1 -mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-md ui-text-muted hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)] md:mr-0 md:mt-0 md:h-auto md:w-auto md:p-1"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -829,7 +839,7 @@ export function OrchestratorChatPage({
                       type="button"
                       onClick={() => setFileToDelete(file)}
                       aria-label={`Delete attachment ${file.filename}`}
-                      className="rounded-md p-1 ui-text-muted hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)]"
+                      className="-mr-1 -mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-md ui-text-muted hover:bg-[var(--danger-soft-bg)] hover:text-[var(--danger-text)] md:mr-0 md:mt-0 md:h-auto md:w-auto md:p-1"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -845,7 +855,7 @@ export function OrchestratorChatPage({
                     loadingLabel="Saving..."
                     idleIcon={<ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />}
                     onClick={() => void handlePromoteFile(file.id)}
-                    className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium ui-text-accent hover:underline disabled:opacity-50"
+                    className="mt-2 inline-flex min-h-[36px] items-center gap-1 text-[11px] font-medium ui-text-accent hover:underline disabled:opacity-50 md:min-h-0"
                   >
                     Save as project reference
                   </LoadingButton>
@@ -904,7 +914,7 @@ export function OrchestratorChatPage({
               loadingLabel="Summarizing..."
               idleIcon={<Layers className="h-4 w-4 shrink-0" aria-hidden="true" />}
               disabled={sending}
-              className="btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium disabled:opacity-50"
+              className="btn-secondary inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium disabled:opacity-50 md:min-h-0"
             >
               Summarize older
             </LoadingButton>
@@ -926,7 +936,7 @@ export function OrchestratorChatPage({
                 txt
               );
             }}
-            className="btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium disabled:opacity-50"
+            className="btn-secondary inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium disabled:opacity-50 md:min-h-0"
           >
             <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Download .txt</span>
@@ -947,7 +957,7 @@ export function OrchestratorChatPage({
           <button
             type="button"
             onClick={() => setMobileFilesOpen((v) => !v)}
-            className="btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium lg:hidden"
+            className="btn-secondary inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium md:min-h-0 lg:hidden"
           >
             <FileText className="h-4 w-4" />
             <span>Files ({files.length})</span>
@@ -976,7 +986,7 @@ export function OrchestratorChatPage({
                   aria-checked={selected}
                   onClick={() => void handleChangeDraftPermission(opt.id)}
                   title={opt.description}
-                  className={`rounded-xl px-3 py-1 text-xs font-medium transition-colors ${
+                  className={`min-h-[38px] rounded-xl px-3.5 py-1.5 text-xs font-medium transition-colors md:min-h-0 md:px-3 md:py-1 ${
                     selected
                       ? 'btn-primary'
                       : 'btn-secondary opacity-85 hover:opacity-100'
@@ -1062,7 +1072,7 @@ export function OrchestratorChatPage({
           liftPx={2}
           scaleOnHover={1.003}
           flattenOnFocus
-          className="glass-panel flex h-[calc(100dvh-8.75rem)] min-h-[260px] flex-col overflow-hidden rounded-2xl sm:h-[calc(100dvh-10.5rem)] md:h-[calc(100dvh-10rem)] md:min-h-[360px] [@media(min-height:760px)]:md:min-h-[560px]"
+          className="glass-panel flex h-[calc(100dvh-7.75rem)] min-h-[240px] flex-col overflow-hidden rounded-2xl sm:h-[calc(100dvh-10.5rem)] md:h-[calc(100dvh-10rem)] md:min-h-[360px] [@media(min-height:760px)]:md:min-h-[560px]"
         >
           {/* Messages feed */}
           <div ref={messagesFeedRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-3.5 py-4 sm:px-6 sm:py-5">
@@ -1136,7 +1146,7 @@ export function OrchestratorChatPage({
                             type="button"
                             onClick={() => void handleCopyMessage(msg.id, msg.content)}
                             aria-label={copiedMsgId === msg.id ? 'Copied message' : 'Copy message'}
-                            className={`btn-ghost -mr-1 inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] transition-opacity duration-150 ${
+                            className={`btn-ghost -mr-1 inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] transition-opacity duration-150 md:min-h-0 md:px-1.5 md:py-0.5 ${
                               copiedMsgId === msg.id
                                 ? 'opacity-100 text-[var(--ok-text)]'
                                 : 'opacity-70 hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100'
@@ -1208,7 +1218,7 @@ export function OrchestratorChatPage({
                                     type="button"
                                     disabled={requirementsLocked || Boolean(draftingMessageId)}
                                     onClick={() => void handleAcceptDraftProposal(msg.id)}
-                                    className="btn-primary rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                                    className="btn-primary min-h-[40px] rounded-xl px-3.5 py-2 text-xs font-medium disabled:opacity-50 md:min-h-0 md:px-3 md:py-1.5"
                                   >
                                     Create draft
                                   </button>
@@ -1216,7 +1226,7 @@ export function OrchestratorChatPage({
                                     type="button"
                                     disabled={draftingMessageId === msg.id}
                                     onClick={() => void handleDismissDraftProposal(msg.id)}
-                                    className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                                    className="btn-secondary min-h-[40px] rounded-xl px-3.5 py-2 text-xs font-medium disabled:opacity-50 md:min-h-0 md:px-3 md:py-1.5"
                                   >
                                     Not now
                                   </button>
@@ -1354,7 +1364,7 @@ export function OrchestratorChatPage({
           {/* Composer */}
           <form
             onSubmit={handleSend}
-            className="glass-divider space-y-2.5 border-t p-4"
+            className="glass-divider space-y-2 border-t p-3 md:space-y-2.5 md:p-4"
           >
             {pendingAttachmentIds.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1364,19 +1374,19 @@ export function OrchestratorChatPage({
                   return (
                     <span
                       key={id}
-                      className="glass-inset inline-flex items-center gap-1.5 rounded-lg px-2 py-1 ui-text-secondary"
+                      className="glass-inset inline-flex items-center gap-1.5 rounded-lg py-1 pl-2 pr-1 ui-text-secondary md:px-2"
                     >
-                      <Paperclip className="h-3 w-3" />
-                      <span title={file.filename} className="max-w-[180px] truncate">{file.filename}</span>
+                      <Paperclip className="h-3 w-3 shrink-0" />
+                      <span title={file.filename} className="max-w-[160px] truncate md:max-w-[180px]">{file.filename}</span>
                       <button
                         type="button"
                         onClick={() =>
                           setPendingAttachmentIds((prev) => prev.filter((item) => item !== id))
                         }
                         aria-label={`Remove pending attachment ${file.filename}`}
-                        className="ui-text-muted hover:text-[var(--text-primary)]"
+                        className="flex h-7 w-7 items-center justify-center rounded-md ui-text-muted hover:text-[var(--text-primary)] md:h-auto md:w-auto md:rounded-none"
                       >
-                        <X className="h-3 w-3" />
+                        <X className="h-3.5 w-3.5 md:h-3 md:w-3" />
                       </button>
                     </span>
                   );
@@ -1386,7 +1396,7 @@ export function OrchestratorChatPage({
 
             <textarea
               ref={composerRef}
-              rows={4}
+              rows={2}
               value={composerText}
               onChange={(e) => setComposerText(e.target.value)}
               onKeyDown={(e) => {
@@ -1398,7 +1408,7 @@ export function OrchestratorChatPage({
               }}
               aria-label="Message orchestrator"
               placeholder="Write your ideas, questions, or decisions... (Enter to send, Shift+Enter for a new line)"
-              className="glass-input [field-sizing:content] min-h-[108px] max-h-[280px] w-full resize-y rounded-xl px-4 py-3 text-sm leading-relaxed"
+              className="glass-input [field-sizing:content] min-h-[52px] max-h-[150px] w-full resize-y rounded-xl px-3.5 py-2.5 text-sm leading-relaxed md:min-h-[108px] md:max-h-[280px] md:px-4 md:py-3"
             />
 
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1419,7 +1429,7 @@ export function OrchestratorChatPage({
                   loadingLabel="Adding..."
                   idleIcon={<Paperclip className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                   disabled={uploading}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                  className="btn-secondary inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium disabled:opacity-50 md:min-h-0 md:px-3 md:py-1.5"
                 >
                   Attach file
                 </LoadingButton>
@@ -1434,7 +1444,7 @@ export function OrchestratorChatPage({
                 loadingLabel="Sending..."
                 idleIcon={<Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                 disabled={summarizing || composerText.trim().length === 0}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-sm font-medium disabled:opacity-50"
+                className="btn-primary inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-5 py-2 text-sm font-medium disabled:opacity-50 md:min-h-0 md:px-4 md:py-1.5"
               >
                 Send
               </LoadingButton>
@@ -1448,9 +1458,21 @@ export function OrchestratorChatPage({
         )}
       </div>
 
-      {/* Mobile Files drawer */}
+      {/* Mobile Files drawer (bottom sheet on <768px phones, inline on md tablet) */}
       {mobileFilesOpen && (
-        <div className="lg:hidden">{filesPanel}</div>
+        <div
+          data-no-swipe
+          className="max-md:fixed max-md:inset-0 max-md:z-40 max-md:flex max-md:items-end max-md:justify-center max-md:p-2 max-md:pb-[calc(0.5rem+env(safe-area-inset-bottom))] lg:hidden"
+        >
+          <div
+            className="glass-backdrop animate-backdrop-in fixed inset-0 md:hidden"
+            onClick={() => setMobileFilesOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="mobile-sheet-in relative z-10 w-full max-md:max-h-[80dvh] max-md:overflow-y-auto max-md:overscroll-contain max-md:rounded-2xl">
+            {filesPanel}
+          </div>
+        </div>
       )}
 
       <ConfirmDialog

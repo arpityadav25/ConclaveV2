@@ -1308,20 +1308,23 @@ export async function runClaimsAudit(
       return fresh.tried_failed_models ?? {};
     };
     const onModelFailedInRun = async (modelId: string, entry: RunFailedModelEntry) => {
-      const fresh = await getRunState(projectId);
-      if (fresh.status !== 'ended') return;
-      const next: CollabRunRecord = {
-        ...fresh,
-        tried_failed_models: {
-          ...(fresh.tried_failed_models ?? {}),
-          [modelId]: { ...entry, at: nowFn() },
-        },
-        updated_at: nowFn(),
-      };
-      await db.settings.put({
-        key: collabRunSettingKey(projectId),
-        value: JSON.stringify(next),
-        updated_at: next.updated_at,
+      await db.transaction('rw', [db.settings], async () => {
+        const fresh = await getRunState(projectId);
+        if (fresh.status !== 'ended') return;
+        const now = nowFn();
+        const next: CollabRunRecord = {
+          ...fresh,
+          tried_failed_models: {
+            ...(fresh.tried_failed_models ?? {}),
+            [modelId]: { ...entry, at: now },
+          },
+          updated_at: now,
+        };
+        await db.settings.put({
+          key: collabRunSettingKey(projectId),
+          value: JSON.stringify(next),
+          updated_at: next.updated_at,
+        });
       });
     };
 
@@ -1968,20 +1971,23 @@ export async function softenFlaggedClaims(
       return fresh.tried_failed_models ?? {};
     };
     const onModelFailedInRun = async (modelId: string, entry: RunFailedModelEntry) => {
-      const fresh = await getRunState(projectId);
-      if (fresh.status !== 'ended') return;
-      const next: CollabRunRecord = {
-        ...fresh,
-        tried_failed_models: {
-          ...(fresh.tried_failed_models ?? {}),
-          [modelId]: { ...entry, at: nowFn() },
-        },
-        updated_at: nowFn(),
-      };
-      await db.settings.put({
-        key: collabRunSettingKey(projectId),
-        value: JSON.stringify(next),
-        updated_at: next.updated_at,
+      await db.transaction('rw', [db.settings], async () => {
+        const fresh = await getRunState(projectId);
+        if (fresh.status !== 'ended') return;
+        const now = nowFn();
+        const next: CollabRunRecord = {
+          ...fresh,
+          tried_failed_models: {
+            ...(fresh.tried_failed_models ?? {}),
+            [modelId]: { ...entry, at: now },
+          },
+          updated_at: now,
+        };
+        await db.settings.put({
+          key: collabRunSettingKey(projectId),
+          value: JSON.stringify(next),
+          updated_at: next.updated_at,
+        });
       });
     };
 

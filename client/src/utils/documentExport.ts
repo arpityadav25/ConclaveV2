@@ -224,9 +224,17 @@ export function parseMarkdownToBlocks(markdown: string): DocumentBlock[] {
 
     if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
       flushParagraph();
+      const headerStartsWithPipe = trimmed.startsWith('|');
       const rows: string[][] = [parseTableRow(trimmed)];
       i += 1; // skip separator
-      while (i + 1 < lines.length && lines[i + 1].trim().includes('|')) {
+      while (i + 1 < lines.length) {
+        const nextTrimmed = lines[i + 1].trim();
+        if (!nextTrimmed || !nextTrimmed.includes('|')) break;
+        if (headerStartsWithPipe) {
+          if (!nextTrimmed.startsWith('|')) break;
+        } else if (/^(?:#{1,6}\s|>\s|[-*+]\s|\d+\.\s|```|~~~)/.test(nextTrimmed)) {
+          break;
+        }
         i += 1;
         rows.push(parseTableRow(lines[i]));
       }

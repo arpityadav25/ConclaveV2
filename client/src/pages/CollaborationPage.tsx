@@ -1849,7 +1849,7 @@ function CollaborationPageInner({
                         disabled={isRunning || isPaused || heldInOtherTab}
                         onChange={(e) => setResearchMaxPerRunDraft(e.target.value)}
                         onBlur={() => commitResearchMaxDraft()}
-                        className="glass-input h-8 w-full rounded-lg px-2 text-xs tabular-nums disabled:opacity-50"
+                        className="glass-input h-10 md:h-8 w-full rounded-lg px-2 text-xs tabular-nums disabled:opacity-50"
                       />
                     </label>
                     <label className="ui-text-secondary flex flex-col gap-1 text-[11px] font-medium">
@@ -1863,7 +1863,7 @@ function CollaborationPageInner({
                         }
                         disabled={isRunning || isPaused || heldInOtherTab}
                         onChange={(e) => setResearchRoleMode(e.target.value as ResearchRoleMode)}
-                        className="glass-input h-8 w-full rounded-lg px-2.5 text-xs disabled:opacity-50"
+                        className="glass-input h-10 md:h-8 w-full rounded-lg px-2.5 text-xs disabled:opacity-50"
                       >
                         <option value="tagged">Research &amp; fact-check roles</option>
                         <option value="all">All specialists</option>
@@ -1904,7 +1904,7 @@ function CollaborationPageInner({
                       }
                       disabled={isRunning || isPaused || heldInOtherTab}
                       onChange={(e) => setSelectedReqId(e.target.value || null)}
-                      className="glass-input h-9 w-full rounded-xl px-2.5 text-sm disabled:opacity-50"
+                      className="glass-input h-11 md:h-9 w-full rounded-xl px-2.5 text-sm disabled:opacity-50"
                     >
                       {requirementsVersions.map((ver) => (
                         <option key={ver.id} value={ver.id}>
@@ -1949,7 +1949,7 @@ function CollaborationPageInner({
                     value={depth}
                     disabled={isRunning || isPaused || heldInOtherTab}
                     onChange={(e) => applyDepthPreset(e.target.value as CollabDepth)}
-                    className="glass-input h-9 w-full rounded-xl px-2.5 text-sm disabled:opacity-50"
+                    className="glass-input h-11 md:h-9 w-full rounded-xl px-2.5 text-sm disabled:opacity-50"
                   >
                     {DEPTH_PRESET_ORDER.map((id) => (
                       <option key={id} value={id}>
@@ -1970,7 +1970,7 @@ function CollaborationPageInner({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
               <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
                 <span>Min rounds</span>
                 <input
@@ -1981,7 +1981,7 @@ function CollaborationPageInner({
                   disabled={isRunning || isPaused || heldInOtherTab}
                   onChange={(e) => setMinRoundsDraft(e.target.value)}
                   onBlur={() => commitMinRoundsDraft()}
-                  className="glass-input h-9 w-full rounded-xl px-2.5 text-sm tabular-nums disabled:opacity-50"
+                  className="glass-input h-11 md:h-9 w-full rounded-xl px-2.5 text-sm tabular-nums disabled:opacity-50"
                 />
               </label>
 
@@ -1995,11 +1995,11 @@ function CollaborationPageInner({
                   disabled={isRunning || isPaused || heldInOtherTab}
                   onChange={(e) => setMaxRoundsDraft(e.target.value)}
                   onBlur={() => commitMaxRoundsDraft()}
-                  className="glass-input h-9 w-full rounded-xl px-2.5 text-sm tabular-nums disabled:opacity-50"
+                  className="glass-input h-11 md:h-9 w-full rounded-xl px-2.5 text-sm tabular-nums disabled:opacity-50"
                 />
               </label>
 
-              <label className="ui-text-secondary flex flex-col gap-1 text-xs font-medium">
+              <label className="ui-text-secondary col-span-2 flex flex-col gap-1 text-xs font-medium md:col-span-1">
                 <span>Token cap</span>
                 <input
                   type="number"
@@ -2010,7 +2010,7 @@ function CollaborationPageInner({
                   title="0 means no token cap"
                   onChange={(e) => setTokenBudgetDraft(e.target.value)}
                   onBlur={() => commitTokenBudgetDraft()}
-                  className="glass-input h-9 w-full rounded-xl px-2.5 text-sm tabular-nums disabled:opacity-50"
+                  className="glass-input h-11 md:h-9 w-full rounded-xl px-2.5 text-sm tabular-nums disabled:opacity-50"
                 />
               </label>
             </div>
@@ -2032,7 +2032,7 @@ function CollaborationPageInner({
                     Extra checks
                   </span>
                   <label
-                    className="ui-text-secondary inline-flex cursor-pointer items-center gap-1.5 text-xs"
+                    className="ui-text-secondary inline-flex min-h-[40px] cursor-pointer items-center gap-2 text-xs md:min-h-0 md:gap-1.5"
                     title="Run a focused claims & sources pass before final drafting"
                   >
                     <input
@@ -2040,12 +2040,12 @@ function CollaborationPageInner({
                       checked={claimsChecked}
                       disabled={lensDisabled}
                       onChange={(e) => setClaimsLensOverride(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-[color:var(--glass-border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
+                      className="h-4 w-4 rounded border-[color:var(--glass-border-strong)] accent-[color:var(--accent)] disabled:opacity-50 md:h-3.5 md:w-3.5"
                     />
                     <span>Claims</span>
                   </label>
                   <label
-                    className="ui-text-secondary inline-flex cursor-pointer items-center gap-1.5 text-xs"
+                    className="ui-text-secondary inline-flex min-h-[40px] cursor-pointer items-center gap-2 text-xs md:min-h-0 md:gap-1.5"
                     title="Run a focused consistency check across accepted items and requirements"
                   >
                     <input
@@ -2053,7 +2053,7 @@ function CollaborationPageInner({
                       checked={consistencyChecked}
                       disabled={lensDisabled}
                       onChange={(e) => setConsistencyLensOverride(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-[color:var(--glass-border-strong)] accent-[color:var(--accent)] disabled:opacity-50"
+                      className="h-4 w-4 rounded border-[color:var(--glass-border-strong)] accent-[color:var(--accent)] disabled:opacity-50 md:h-3.5 md:w-3.5"
                     />
                     <span>Consistency</span>
                   </label>
@@ -2101,7 +2101,7 @@ function CollaborationPageInner({
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex w-full shrink-0 flex-wrap items-center gap-2 md:w-auto md:flex-nowrap">
             {isRunning && !heldInOtherTab ? (
               <>
                 <button
@@ -2109,7 +2109,7 @@ function CollaborationPageInner({
                   onClick={() => void handlePause()}
                   disabled={isPauseDisabled}
                   aria-busy={isPauseDisabled || undefined}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                  className="btn-secondary inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:flex-none"
                 >
                   <Pause className="h-4 w-4" />
                   <span>{isPauseDisabled ? 'Pausing...' : 'Pause'}</span>
@@ -2119,7 +2119,7 @@ function CollaborationPageInner({
                   onClick={() => setConfirmStopOpen(true)}
                   disabled={stopping}
                   aria-busy={stopping || undefined}
-                  className="btn-danger-outline inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                  className="btn-danger-outline inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:flex-none"
                 >
                   <Square className="h-4 w-4" />
                   <span>{stopping ? 'Stopping...' : 'Stop'}</span>
@@ -2136,7 +2136,7 @@ function CollaborationPageInner({
                     ? prereq.reasons.join(' ')
                     : 'Discard paused review and start over'
                 }
-                className="btn-danger-outline inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                className="btn-danger-outline inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:w-auto"
               >
                 <RotateCcw className="h-4 w-4" />
                 <span>Discard &amp; restart</span>
@@ -2154,7 +2154,7 @@ function CollaborationPageInner({
                       ? prereq.reasons.join(' ')
                       : 'Start team review'
                 }
-                className="btn-primary inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-5 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                className="btn-primary inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-5 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:w-auto"
               >
                 <Play className="h-4 w-4" />
                 <span>Start review</span>
@@ -2239,7 +2239,7 @@ function CollaborationPageInner({
                     capAssessment.severity === 'needs_more_rounds'
                       ? 'btn-primary'
                       : 'btn-secondary'
-                  } inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50`}
+                  } inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:w-auto`}
                 >
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Continue +{capAssessment.recommendedExtraRounds} rounds</span>
@@ -2340,7 +2340,7 @@ function CollaborationPageInner({
                       mainTabRefs.current[nextTab]?.focus();
                     }
                   }}
-                  className={`tab-underline shrink-0 whitespace-nowrap px-3 py-2.5 text-sm font-medium transition-colors duration-150 active:scale-[0.98] sm:px-4 ${
+                  className={`tab-underline min-h-[44px] shrink-0 whitespace-nowrap px-3.5 py-2.5 text-sm font-medium transition-colors duration-150 active:scale-[0.98] md:min-h-0 md:px-4 ${
                     active
                       ? 'ui-text-accent'
                       : 'ui-text-muted hover:ui-text'
@@ -2510,8 +2510,8 @@ function CollaborationPageInner({
         labelledBy="reset-collab-dialog-title"
         busy={resetting}
         closeOnBackdrop={!resetting}
-        backdropClassName="glass-backdrop fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] sm:p-4"
-        panelClassName="glass-modal max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-5 sm:max-h-[calc(100dvh-2rem)] sm:p-6"
+        backdropClassName="glass-backdrop fixed inset-0 z-50 flex items-end md:items-center justify-center overflow-y-auto overscroll-contain p-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))] md:p-4"
+        panelClassName="glass-modal max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-5 md:max-h-[calc(100dvh-2rem)] md:p-6"
       >
         <div className="flex items-start justify-between gap-4">
           <h2 id="reset-collab-dialog-title" className="ui-text text-base font-semibold">
@@ -2522,7 +2522,7 @@ function CollaborationPageInner({
             onClick={() => setConfirmResetOpen(false)}
             disabled={resetting}
             aria-label="Close dialog"
-            className="btn-ghost rounded-lg p-1 disabled:opacity-50"
+            className="btn-ghost -mr-2 -mt-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg disabled:opacity-50 md:mr-0 md:mt-0 md:h-auto md:w-auto md:p-1"
           >
             <X className="h-4 w-4" />
           </button>
@@ -2548,7 +2548,7 @@ function CollaborationPageInner({
             onClick={() => void handleResetConfirm(false)}
             loading={resetting}
             loadingLabel="Resetting..."
-            className="btn-primary inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-medium disabled:opacity-50"
+            className="btn-primary inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-medium disabled:opacity-50 md:min-h-0"
           >
             Keep project memory
           </LoadingButton>
@@ -2556,7 +2556,7 @@ function CollaborationPageInner({
             type="button"
             onClick={() => void handleResetConfirm(true)}
             disabled={resetting}
-            className="btn-danger-outline w-full rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
+            className="btn-danger-outline min-h-[44px] w-full rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50 md:min-h-0"
           >
             Clear everything (including memory)
           </button>
@@ -2564,7 +2564,7 @@ function CollaborationPageInner({
             type="button"
             onClick={() => setConfirmResetOpen(false)}
             disabled={resetting}
-            className="btn-secondary w-full rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
+            className="btn-secondary min-h-[44px] w-full rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50 md:min-h-0"
           >
             Cancel
           </button>

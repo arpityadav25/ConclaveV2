@@ -353,7 +353,7 @@ export function TagsPage({ tags, onRefresh }: TagsPageProps) {
         <div
           role="group"
           aria-label="Filter roles by category"
-          className="glass-inset flex flex-wrap items-center gap-1 rounded-xl p-1"
+          className="glass-inset mobile-scroll-tabs flex flex-nowrap items-center gap-1 overflow-x-auto rounded-xl p-1 md:flex-wrap md:overflow-visible"
         >
           {categories.map((cat) => {
             const active = selectedCategory === cat;
@@ -363,7 +363,7 @@ export function TagsPage({ tags, onRefresh }: TagsPageProps) {
                 type="button"
                 aria-pressed={active}
                 onClick={() => setSelectedCategory(cat)}
-                className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors md:min-h-0 md:px-3 md:py-1.5 ${
                   active
                     ? 'bg-[var(--glass-active-bg)] ui-text font-semibold'
                     : 'ui-text-muted hover:ui-text hover:bg-[var(--glass-hover-bg)]'
